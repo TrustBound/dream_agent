@@ -4,6 +4,7 @@
 
 ### Added
 
+- Build standalone agent values, scope managed starts to a principal and map typed execution outcomes and errors. Reason constructors now live in dream_agent/outcome.
 - Round-trip typed message parts, provider data and tool outcomes through private journal JSON.
 - Decode JSON against the same closed schema and locate failures by field and array index.
 - Generate JSON Schema for typed records, optional fields, lists and string enums.

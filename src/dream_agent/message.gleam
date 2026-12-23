@@ -2,8 +2,11 @@
 //// and provider metadata. The harness checks provenance and current access
 //// before sending any part to an adapter or revealing content to a user.
 
-import dream_agent/error.{type AgentError, AgentError, MessageInvalid}
-import dream_errors.{type Error, Invalid}
+import dream_agent/error.{
+  type AgentError, AgentError, agent_error_to_dream_error,
+}
+import dream_agent/outcome.{MessageInvalid}
+import dream_errors.{type Error}
 import gleam/bit_array.{base64_decode, base64_encode, bit_size}
 import gleam/dynamic/decode.{
   type Decoder, failure, field, identity, list, map, one_of, optional, recursive,
@@ -205,10 +208,7 @@ pub fn deserialize_message(
 }
 
 fn message_fault_to_error(reason: DecodeError) -> Error(AgentError) {
-  Invalid(
-    "Invalid journal message",
-    AgentError(None, None, MessageInvalid(reason)),
-  )
+  agent_error_to_dream_error(AgentError(None, None, MessageInvalid(reason)))
 }
 
 fn message_to_json(message: Message) -> Json {

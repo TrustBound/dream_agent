@@ -1,11 +1,12 @@
 //// Compare the emitted JSON with independently written wire expectations.
 
-import dream_agent/error.{AgentError, AnswerInvalid, ConfigInvalid}
+import dream_agent/error.{AgentError}
 import dream_agent/failure.{
   ChangedDefinition, DuplicateChoice, DuplicateField, Field, Index,
   InvalidFieldContinuation, MalformedJson, MissingField, SchemaFault,
   UnexpectedField, UnknownChoice, WrongType,
 }
+import dream_agent/outcome.{AnswerInvalid, ConfigInvalid}
 import dream_agent/schema.{
   type Schema, add_optional_field, build_schema, enum_schema, field,
   integer_schema, list_schema, parse_input, schema_to_json, string_schema,

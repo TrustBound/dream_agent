@@ -1,22 +1,95 @@
-//// Public failure context. Validation can fail before a run exists.
+//// Public failure context. Keep private causes out of display text.
 
-import dream_agent/failure.{type ConfigFault, type SchemaFault}
 import dream_agent/identity.{type RunId}
-import gleam/json.{type DecodeError}
+import dream_agent/outcome.{
+  AnswerInvalid, AnswerRefused, BudgetNotSet, ConfigInvalid, ContentRemoved,
+  DecisionChanged, DecisionClosed, DecisionNotFound, DefinitionUnavailable,
+  EditDoesNotFit, ExposureUnbounded, InvalidStepReply, LimitReached,
+  MessageInvalid, MigrationConflict, OwnershipLost, PriceNotSet,
+  RealModelCallRefused, RecordingMismatch, RunChanged, RunFinished, RunNotFound,
+  SchemaOutOfDate, UnknownAgent, UnknownProvider,
+}
+import dream_errors.{
+  type Error, Conflict, Failed, Invalid, NotFound, get_message,
+}
 import gleam/option.{type Option}
 
-/// The original cause carried inside a shared Dream error.
+/// A failure from an execution or standalone operation.
 pub type AgentError {
-  /// Standalone definition checks have no run or agent identity.
+  /// A standalone check may have neither a run nor an agent.
   AgentError(run_id: Option(RunId), agent: Option(String), reason: Reason)
 }
 
-/// The typed reason an operation could not complete.
-pub type Reason {
-  /// A caller-supplied definition is not usable.
-  ConfigInvalid(ConfigFault)
-  /// An answer failed validation against its typed schema.
-  AnswerInvalid(SchemaFault)
-  /// A stored message is malformed or contains an unsupported part.
-  MessageInvalid(DecodeError)
+/// Execution causes and their constructors live in dream_agent/outcome.
+pub type Reason =
+  outcome.Reason
+
+/// Convert a typed failure without losing its provenance or payload.
+///
+/// ### Report the category of a refusal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/refusal.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{AgentError, agent_error_to_dream_error, format_error}
+/// import dream_agent/outcome.{AnswerRefused, WrongOrganization}
+/// import dream_errors.{get_kind_name}
+/// import gleam/option.{None}
+///
+/// pub fn refusal() -> #(String, String) {
+///   let cause = AgentError(None, None, AnswerRefused(WrongOrganization))
+///   let error = agent_error_to_dream_error(cause)
+///   #(get_kind_name(error), format_error(cause))
+/// }
+/// ```
+pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
+  case error.reason {
+    ConfigInvalid(_) -> Invalid("Invalid schema definition", error)
+    AnswerInvalid(_) -> Invalid("Invalid schema input", error)
+    MessageInvalid(_) -> Invalid("Invalid journal message", error)
+    RunNotFound -> NotFound("Run not found", error)
+    DecisionNotFound -> NotFound("Decision not found", error)
+    RunFinished(_) -> Conflict("Run already finished", error)
+    RunChanged -> Conflict("Run state changed", error)
+    DecisionClosed(_) -> Conflict("Decision already closed", error)
+    DecisionChanged -> Conflict("Decision changed", error)
+    MigrationConflict ->
+      Conflict("Definition migration conflicted with current state", error)
+    OwnershipLost -> Conflict("Run ownership changed", error)
+    AnswerRefused(_) -> Failed("Decision answer refused", error)
+    InvalidStepReply(_) ->
+      Invalid("Step reply does not match the request", error)
+    EditDoesNotFit(_, _) ->
+      Invalid("Edit does not match the recorded step", error)
+    BudgetNotSet -> Invalid("Budget not set", error)
+    PriceNotSet(_, _) -> Invalid("Price not set", error)
+    UnknownAgent(_) -> Failed("Unknown agent", error)
+    UnknownProvider(_) -> Failed("Unknown provider", error)
+    SchemaOutOfDate(_, _) -> Failed("Storage schema is out of date", error)
+    DefinitionUnavailable -> Failed("Definition unavailable", error)
+    ContentRemoved -> Failed("Content removed", error)
+    ExposureUnbounded -> Failed("Cost exposure has no trustworthy bound", error)
+    LimitReached(_) -> Failed("Execution reached a limit", error)
+    RealModelCallRefused -> Failed("Real model call refused", error)
+    RecordingMismatch(_, _) ->
+      Failed("Recording does not match the request", error)
+  }
+}
+
+/// Describe the category without interpolating private data.
+///
+/// ### Report the category of a refusal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/refusal.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{AgentError, agent_error_to_dream_error, format_error}
+/// import dream_agent/outcome.{AnswerRefused, WrongOrganization}
+/// import dream_errors.{get_kind_name}
+/// import gleam/option.{None}
+///
+/// pub fn refusal() -> #(String, String) {
+///   let cause = AgentError(None, None, AnswerRefused(WrongOrganization))
+///   let error = agent_error_to_dream_error(cause)
+///   #(get_kind_name(error), format_error(cause))
+/// }
+/// ```
+pub fn format_error(error: AgentError) -> String {
+  agent_error_to_dream_error(error) |> get_message
 }

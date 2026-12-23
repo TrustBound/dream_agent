@@ -1,6 +1,6 @@
 //// Exercise the private wire format through the public journal interface.
 
-import dream_agent/error.{type AgentError, AgentError, MessageInvalid}
+import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/message.{
   type Message, AssistantMessage, AssistantText, Cancelled, Denied, Failed,
   Notice, OutcomeUnknown, ProviderItem, Reasoning, ResultDocument, ResultImage,
@@ -8,6 +8,7 @@ import dream_agent/message.{
   UserImage, UserMessage, UserText, create_provider_data, deserialize_message,
   get_provider_payload, serialize_message,
 }
+import dream_agent/outcome.{MessageInvalid}
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
