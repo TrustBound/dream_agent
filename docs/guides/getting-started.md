@@ -2261,3 +2261,51 @@ pub fn playback_mode() -> Mode {
   Playback(MessagesAndTools)
 }
 ```
+
+Use create_test_config for offline tests or pipe a configuration through set_offline before validation. Resolve the provider from this registry with find_provider. The guard follows that provider into run_request and run_attempt, including summary calls. RealModelCallRefused stops live adapters before a turn or budget is acquired. The built-in script and playback adapters remain available. A custom adapter is treated as live even if its name matches a fixture.
+
+The guard applies to model dispatch through the protected provider. It cannot sandbox a separately retained provider, a capability description callback, arbitrary harness code or direct live callbacks to run_recorded. Use the playback provider below to avoid supplying any live fallback. Keep capability descriptions pure.
+
+### Start a test with live calls disabled <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/offline_test.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{type Config, add_provider, create_test_config}
+import dream_agent/provider.{type Provider}
+
+pub fn offline_test(fixture: Provider) -> Config(Nil) {
+  create_test_config() |> add_provider(fixture)
+}
+```
+
+### Guard an existing configuration <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/offline_registry.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{
+  type Config, type Registry, set_offline, validate_config,
+}
+import dream_agent/error.{type AgentError}
+import dream_errors.{type Error}
+
+pub fn offline_registry(
+  config: Config(services),
+) -> Result(Registry(services), Error(AgentError)) {
+  config |> set_offline() |> validate_config()
+}
+```
+
+
+Pass a recorder opened in Playback mode to create_playback_provider. Register it for the selected model's provider name in place of the live adapter. The adapter never accepts a live sender. A mismatch leaves the exchange available. An exhausted or stopped recording returns its own typed failure. A recorder opened for live traffic returns RealModelCallRefused through this adapter. Stop the recorder when finished.
+
+### Serve a recording without a live fallback <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/playback_provider.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/provider.{type Capabilities, type Provider}
+import dream_agent/recorder.{type Recorder, create_playback_provider}
+
+pub fn playback_provider(
+  active: Recorder,
+  describe: fn(String) -> Capabilities,
+) -> Provider {
+  create_playback_provider(active, name: "example", describe:)
+}
+```

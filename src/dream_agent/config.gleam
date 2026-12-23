@@ -6,11 +6,10 @@ import dream_agent/agent.{
   type AgentBinding, type ModelDefinition, get_agent, get_agent_ref, get_tools,
   validate_agent,
 }
-import dream_agent/error.{
-  type AgentError, type Reason, AgentError, agent_error_to_dream_error,
-}
+import dream_agent/error.{type AgentError}
 import dream_agent/failure.{DuplicateAgentName, DuplicateProvider}
 import dream_agent/identity.{type DefinitionVersion}
+import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/limit.{
   type Budget, type InheritedBudget, type Limits, type ResolvedControls,
   ResolvedControls, apply_limits, create_limits,
@@ -29,7 +28,7 @@ import dream_errors.{type Error}
 import gleam/dict.{type Dict, get, has_key, insert, new}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json.{type DecodeError, type Json, parse, to_string}
-import gleam/list.{reverse, try_fold}
+import gleam/list.{map, reverse, try_fold}
 import gleam/option.{type Option, None, Some, or}
 import gleam/result.{map_error, try}
 import gleam/set.{type Set, contains}
@@ -79,6 +78,7 @@ pub opaque type Config(services) {
   /// Service types must agree across all registered tools.
   Config(
     providers: List(Provider),
+    offline: Bool,
     candidates: List(Candidate(services)),
     secrets: Secrets,
     defaults: Controls,
@@ -162,7 +162,46 @@ type Index(services) {
 /// }
 /// ```
 pub fn create_config() -> Config(services) {
-  Config([], [], create_secrets(), create_controls())
+  Config([], False, [], create_secrets(), create_controls())
+}
+
+/// Start with the offline guard enabled. Add local fixtures with add_provider.
+///
+/// ### Start a test with live calls disabled <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/offline_test.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{type Config, add_provider, create_test_config}
+/// import dream_agent/provider.{type Provider}
+///
+/// pub fn offline_test(fixture: Provider) -> Config(Nil) {
+///   create_test_config() |> add_provider(fixture)
+/// }
+/// ```
+pub fn create_test_config() -> Config(services) {
+  create_config() |> set_offline()
+}
+
+/// Refuse live model dispatch for every provider resolved from this config.
+/// This applies to registrations before and after this step. Keep the original
+/// provider private. An independent provider or callback has its own effects.
+///
+/// ### Guard an existing configuration <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/offline_registry.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   type Config, type Registry, set_offline, validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn offline_registry(
+///   config: Config(services),
+/// ) -> Result(Registry(services), Error(AgentError)) {
+///   config |> set_offline() |> validate_config()
+/// }
+/// ```
+pub fn set_offline(config: Config(services)) -> Config(services) {
+  Config(..config, offline: True)
 }
 
 /// Supply an adapter under its own name. The builder never sends requests.
@@ -348,7 +387,7 @@ pub fn add_historical_agent(
 pub fn validate_config(
   config: Config(services),
 ) -> Result(Registry(services), Error(AgentError)) {
-  use providers <- try(try_fold(reverse(config.providers), new(), add_adapter))
+  use providers <- try(try_fold(get_providers(config), new(), add_adapter))
   let index =
     Index(
       set.new(),
@@ -838,6 +877,14 @@ fn serialize_output(
   )
 }
 
+fn get_providers(config: Config(services)) -> List(Provider) {
+  let registered = reverse(config.providers)
+  case config.offline {
+    True -> map(registered, provider.set_offline)
+    False -> registered
+  }
+}
+
 fn add_adapter(
   providers: Dict(String, Provider),
   provider: Provider,
@@ -922,8 +969,4 @@ fn input_failure_to_error(failure: DecodeError) -> Error(AgentError) {
 
 fn output_failure_to_error(failure: DecodeError) -> Error(AgentError) {
   create_error(StoredOutputInvalid(failure))
-}
-
-fn create_error(reason: Reason) -> Error(AgentError) {
-  agent_error_to_dream_error(AgentError(None, None, reason))
 }

@@ -3,21 +3,20 @@
 //// own capabilities. This module schedules no work and makes no policy choices.
 
 import dream_agent/action.{type AttemptId}
-import dream_agent/error.{
-  type AgentError, AgentError, agent_error_to_dream_error,
-}
+import dream_agent/error.{type AgentError}
 import dream_agent/failure.{
   type ProviderFailure, ConnectionFailed, CredentialsRejected, InvalidRequest,
   Overloaded, ProviderMismatch, RateLimited, RequestRejected, ResponseFailed,
   ResponseUnreadable, SpendCapReached, StateMismatch, StreamBroken,
   StreamRejected,
 }
+import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/internal/provider/sse.{
   type Frame, type Reader, create_reader, parse_chunk, validate_end,
 }
 import dream_agent/limit.{type SpendMode}
 import dream_agent/message.{type AssistantPart, type Message}
-import dream_agent/outcome.{ProviderFailed}
+import dream_agent/outcome.{type Reason, ProviderFailed, RealModelCallRefused}
 import dream_agent/protection.{type Secrets, add_text}
 import dream_agent/usage.{type Usage}
 import dream_errors.{type Error, get_cause}
@@ -92,14 +91,27 @@ pub type AttemptResult(budget) {
   Unreconciled(outcome: AttemptOutcome(budget), error: Error(AgentError))
 }
 
+type Route {
+  Route(destination: Destination, settings: ProviderSettings)
+}
+
+type Destination {
+  Live(
+    fn(ProviderSettings, ModelRequest, Subject(ModelEvent)) ->
+      Result(ModelResponse, ProviderFailure),
+  )
+  Fixture(
+    fn(ModelRequest) -> Result(Result(ModelResponse, ProviderFailure), Reason),
+  )
+}
+
 /// A named integration with separate configuration and adapter callbacks.
 pub opaque type Provider {
   /// Use named functions and pass secrets only in the settings.
   Provider(
     name: String,
     settings: ProviderSettings,
-    send: fn(ProviderSettings, ModelRequest, Subject(ModelEvent)) ->
-      Result(ModelResponse, ProviderFailure),
+    destination: Option(Destination),
     describe: fn(String) -> Capabilities,
   )
 }
@@ -487,7 +499,28 @@ pub fn provider(
     Result(ModelResponse, ProviderFailure),
   describe describe: fn(String) -> Capabilities,
 ) -> Provider {
-  Provider(name, settings, send, describe)
+  Provider(name, settings, Some(Live(send)), describe)
+}
+
+// Only this module can set the destination of the opaque provider. The
+// built-in script and playback modules supply local responses.
+@internal
+pub fn create_fixture_provider(
+  name name: String,
+  answer answer: fn(ModelRequest) ->
+    Result(Result(ModelResponse, ProviderFailure), Reason),
+  describe describe: fn(String) -> Capabilities,
+) -> Provider {
+  Provider(name, create_settings(), Some(Fixture(answer)), describe)
+}
+
+// Only the opaque provider can discard a live sender during configuration.
+@internal
+pub fn set_offline(provider: Provider) -> Provider {
+  case provider.destination {
+    Some(Live(_)) -> Provider(..provider, destination: None)
+    _ -> provider
+  }
 }
 
 /// Return the adapter name used for registry lookup without exposing credentials.
@@ -688,8 +721,8 @@ pub fn run_request(
   provider: Provider,
   events events: Subject(ModelEvent),
 ) -> Result(ModelReceipt, Error(AgentError)) {
-  use Nil <- try(validate_route(request, provider))
-  run_adapter(request, provider, events)
+  use route <- try(validate_route(request, provider))
+  run_adapter(request, route, events)
 }
 
 /// Coordinate one attempt through a provider turn and budget admission.
@@ -724,7 +757,7 @@ pub fn run_attempt(
 ) -> AttemptResult(budget) {
   case validate_route(attempt.request, provider) {
     Error(reason) -> NotAdmitted(reason)
-    Ok(Nil) -> handle_turn(attempt, provider, admission, events)
+    Ok(route) -> handle_turn(attempt, route, admission, events)
   }
 }
 
@@ -756,28 +789,50 @@ pub fn add_header_secrets(secrets: Secrets, provider: Provider) -> Secrets {
 fn validate_route(
   request: ModelRequest,
   provider: Provider,
-) -> Result(Nil, Error(AgentError)) {
+) -> Result(Route, Error(AgentError)) {
   case
     request.model.provider == provider.name,
     match_state(request.state, request)
   {
     False, _ -> Error(create_failure(request, ProviderMismatch))
     True, False -> Error(create_failure(request, StateMismatch))
-    True, True -> Ok(Nil)
+    True, True -> validate_destination(provider)
+  }
+}
+
+fn validate_destination(
+  provider: Provider,
+) -> Result(Route, Error(AgentError)) {
+  case provider.destination {
+    None -> Error(create_error(RealModelCallRefused))
+    Some(destination) -> Ok(Route(destination, provider.settings))
   }
 }
 
 fn run_adapter(
   request: ModelRequest,
-  provider: Provider,
+  route: Route,
   events: Subject(ModelEvent),
 ) -> Result(ModelReceipt, Error(AgentError)) {
-  apply_adapter(provider.send(provider.settings, request, events), request)
+  case route.destination {
+    Live(send) -> apply_adapter(send(route.settings, request, events), request)
+    Fixture(answer) -> apply_fixture(answer(request), request)
+  }
+}
+
+fn apply_fixture(
+  result: Result(Result(ModelResponse, ProviderFailure), Reason),
+  request: ModelRequest,
+) -> Result(ModelReceipt, Error(AgentError)) {
+  case result {
+    Error(reason) -> Error(create_error(reason))
+    Ok(reply) -> apply_adapter(reply, request)
+  }
 }
 
 fn handle_turn(
   attempt: ModelAttempt,
-  provider: Provider,
+  route: Route,
   admission: Admission(turn, budget),
   events: Subject(ModelEvent),
 ) -> AttemptResult(budget) {
@@ -787,7 +842,7 @@ fn handle_turn(
       let result =
         apply_admission(
           attempt.request,
-          provider,
+          route,
           events,
           admission.admit(attempt, turn),
         )
@@ -799,13 +854,13 @@ fn handle_turn(
 
 fn apply_admission(
   request: ModelRequest,
-  provider: Provider,
+  route: Route,
   events: Subject(ModelEvent),
   decision: Result(List(BudgetEntry(budget)), Error(AgentError)),
 ) -> AttemptOutcome(budget) {
   case decision {
     Error(reason) -> BudgetRefused(reason)
-    Ok(entries) -> apply_result(run_adapter(request, provider, events), entries)
+    Ok(entries) -> apply_result(run_adapter(request, route, events), entries)
   }
 }
 
@@ -889,8 +944,7 @@ fn create_failure(
   request: ModelRequest,
   failure: ProviderFailure,
 ) -> Error(AgentError) {
-  AgentError(None, None, ProviderFailed(request.reference, failure))
-  |> agent_error_to_dream_error
+  create_error(ProviderFailed(request.reference, failure))
 }
 
 fn apply_frame(
