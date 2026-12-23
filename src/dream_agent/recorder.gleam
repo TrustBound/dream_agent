@@ -2,18 +2,25 @@
 //// A live call runs in its caller. Playback never invokes the live function.
 
 import dream_agent/failure.{type ProviderFailure}
+import dream_agent/internal/recorder/matching.{
+  type Key, type Origin, Incoming, Saved, create_key, create_mismatch,
+}
 import dream_agent/internal/recorder/recording.{
   type Entry, create_entry, deserialize_entries, serialize_entries,
 }
+import dream_agent/message.{type Message}
+import dream_agent/outcome.{type Reason}
 import dream_agent/protection.{type Secrets}
-import dream_agent/provider.{type ModelRequest, type ModelResponse}
+import dream_agent/provider.{
+  type ModelRequest, type ModelResponse, type ToolDefinition,
+}
 import gleam/erlang/process.{
   type Down, type Monitor, type Pid, type Selector, type Subject,
   demonitor_process, monitor, new_selector, new_subject, receive_forever, select,
   select_specific_monitor, selector_receive_forever, self, send, spawn,
 }
 import gleam/json.{type DecodeError}
-import gleam/list.{reverse}
+import gleam/list.{last, map, reverse, try_map}
 import gleam/result.{map_error, try}
 
 /// Select how a test obtains model responses.
@@ -21,9 +28,17 @@ pub type Mode {
   /// Gather completed exchanges and write a new recording on explicit stop.
   Record
   /// Read and validate the complete file before the first request.
-  Playback
+  Playback(match: Match)
   /// Run live without reading or writing any recording.
   Passthrough
+}
+
+/// Choose the request fields explicitly for every playback.
+pub type Match {
+  /// Match each complete message and tool definition in order.
+  MessagesAndTools
+  /// Compare only the last message, including its role and parts.
+  LastMessageOnly
 }
 
 /// A model failure is itself a recordable outcome.
@@ -40,6 +55,8 @@ pub type RecordingFault {
   InvalidRecording(reason: DecodeError)
   /// Redaction would merge different object keys.
   SecretKeyConflict
+  /// The next exchange stays available. The reason gives safe positions.
+  WrongRequest(reason: Reason)
   /// No recorded outcome remains.
   RecordingExhausted
   /// The owner has exited or the recorder is closed.
@@ -60,8 +77,21 @@ type Session {
 
 type Source {
   Saving(path: String, secrets: Secrets)
-  Playing
+  Playing(
+    selection: Match,
+    secrets: Secrets,
+    position: Int,
+    exchanges: List(Exchange),
+  )
   Passing
+}
+
+type Exchange {
+  Exchange(key: Key, answer: Answer)
+}
+
+type Input {
+  Input(messages: List(Message), tools: List(ToolDefinition))
 }
 
 type Plan {
@@ -71,13 +101,26 @@ type Plan {
 }
 
 type Command {
-  Prepare(Subject(Result(Plan, RecordingFault)))
+  Prepare(Input, Subject(Result(Plan, RecordingFault)))
   Save(entry: Entry, reply: Subject(Result(Nil, RecordingFault)))
   Close(Subject(Result(Nil, RecordingFault)))
   OwnerExited
 }
 
 /// Open a recording with explicit mode and scope. Only playback reads a file.
+/// A mismatch never consumes an exchange. The closest remaining exchange has
+/// the fewest changed or missing positions, with ties in recording order.
+///
+/// ### Choose which fields playback checks <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/playback_mode.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/recorder.{type Mode, MessagesAndTools, Playback}
+///
+/// pub fn playback_mode() -> Mode {
+///   Playback(MessagesAndTools)
+/// }
+/// ```
+///
 ///
 /// ### Select a recording mode explicitly <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recorded_call.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
@@ -148,7 +191,8 @@ pub fn run_recorded(
   recorder: Recorder,
   live live: fn(ModelRequest) -> Answer,
 ) -> Result(Answer, RecordingFault) {
-  use plan <- try(run_command(recorder, Prepare))
+  let input = Input(request.messages, request.tools)
+  use plan <- try(run_command(recorder, Prepare(input, _)))
   run_plan(plan, request, recorder, live)
 }
 
@@ -223,15 +267,56 @@ fn load_session(
 ) -> Result(Session, RecordingFault) {
   case mode {
     Record -> Ok(Session(Saving(path, secrets), []))
-    Playback -> load_file(path)
+    Playback(selection) -> load_file(path, selection, secrets)
     Passthrough -> Ok(Session(Passing, []))
   }
 }
 
-fn load_file(path: String) -> Result(Session, RecordingFault) {
+fn load_file(
+  path: String,
+  selection: Match,
+  secrets: Secrets,
+) -> Result(Session, RecordingFault) {
   use bytes <- try(load_bytes(path) |> map_error(ReadFailed))
   use entries <- try(deserialize_entries(bytes) |> map_error(InvalidRecording))
-  Ok(Session(Playing, entries))
+  // The list callback keeps the same projection for the complete fixture.
+  use exchanges <- try(try_map(entries, create_exchange(_, selection, secrets)))
+  Ok(Session(Playing(selection, secrets, 1, exchanges), []))
+}
+
+fn create_exchange(
+  entry: Entry,
+  selection: Match,
+  secrets: Secrets,
+) -> Result(Exchange, RecordingFault) {
+  use key <- try(build_key(
+    Input(entry.messages, entry.tools),
+    selection,
+    secrets,
+    Saved,
+  ))
+  Ok(Exchange(key, entry.reply))
+}
+
+fn build_key(
+  input: Input,
+  selection: Match,
+  secrets: Secrets,
+  origin: Origin,
+) -> Result(Key, RecordingFault) {
+  let selected = case selection {
+    MessagesAndTools -> input
+    LastMessageOnly -> Input(get_last_messages(input.messages), [])
+  }
+  create_key(selected.messages, selected.tools, secrets, origin)
+  |> map_error(create_conflict)
+}
+
+fn get_last_messages(messages: List(Message)) -> List(Message) {
+  case last(messages) {
+    Ok(message) -> [message]
+    Error(Nil) -> []
+  }
 }
 
 fn start_session(
@@ -252,7 +337,8 @@ fn run_session(selector: Selector(Command), session: Session) -> Nil {
   case selector_receive_forever(selector) {
     OwnerExited -> Nil
     Close(reply) -> send(reply, save_session(session))
-    Prepare(reply) -> run_session(selector, handle_plan(session, reply))
+    Prepare(input, reply) ->
+      run_session(selector, handle_plan(session, input, reply))
     Save(entry, reply) ->
       run_session(selector, handle_entry(session, entry, reply))
   }
@@ -260,14 +346,62 @@ fn run_session(selector: Selector(Command), session: Session) -> Nil {
 
 fn handle_plan(
   session: Session,
+  input: Input,
   reply: Subject(Result(Plan, RecordingFault)),
 ) -> Session {
-  case session.mode, session.entries {
-    Saving(..), _ -> apply_plan(session, reply, Ok(Capture))
-    Passing, _ -> apply_plan(session, reply, Ok(UseLive))
-    Playing, [] -> apply_plan(session, reply, Error(RecordingExhausted))
-    Playing, [first, ..rest] ->
-      apply_plan(Session(Playing, rest), reply, Ok(UseAnswer(first.reply)))
+  case session.mode {
+    Saving(..) -> apply_plan(session, reply, Ok(Capture))
+    Passing -> apply_plan(session, reply, Ok(UseLive))
+    Playing(_, _, _, []) ->
+      apply_plan(session, reply, Error(RecordingExhausted))
+    Playing(selection, secrets, position, [first, ..rest]) ->
+      handle_match(
+        session,
+        reply,
+        first.answer,
+        Playing(selection, secrets, position + 1, rest),
+        match_input(input, selection, secrets, position, first, rest),
+      )
+  }
+}
+
+fn match_input(
+  input: Input,
+  selection: Match,
+  secrets: Secrets,
+  position: Int,
+  first: Exchange,
+  rest: List(Exchange),
+) -> Result(Nil, RecordingFault) {
+  use actual <- try(build_key(input, selection, secrets, Incoming))
+  case actual == first.key {
+    True -> Ok(Nil)
+    False ->
+      Error(
+        WrongRequest(create_mismatch(
+          actual,
+          first.key,
+          map(rest, get_key),
+          position,
+        )),
+      )
+  }
+}
+
+fn get_key(exchange: Exchange) -> Key {
+  exchange.key
+}
+
+fn handle_match(
+  session: Session,
+  reply: Subject(Result(Plan, RecordingFault)),
+  answer: Answer,
+  next: Source,
+  result: Result(Nil, RecordingFault),
+) -> Session {
+  case result {
+    Ok(Nil) -> apply_plan(Session(next, []), reply, Ok(UseAnswer(answer)))
+    Error(reason) -> apply_plan(session, reply, Error(reason))
   }
 }
 
@@ -303,7 +437,7 @@ fn save_answer(
 fn save_session(session: Session) -> Result(Nil, RecordingFault) {
   case session.mode {
     Saving(path, secrets) -> save_file(path, secrets, reverse(session.entries))
-    Playing | Passing -> Ok(Nil)
+    Playing(..) | Passing -> Ok(Nil)
   }
 }
 

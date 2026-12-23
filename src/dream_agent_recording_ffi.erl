@@ -1,5 +1,5 @@
 -module(dream_agent_recording_ffi).
--export([load_bytes/1, save_bytes/2, apply_secrets/2]).
+-export([load_bytes/1, save_bytes/2, apply_secrets/2, build_component/3]).
 
 load_bytes(Path) ->
     case file:read_file(Path) of
@@ -16,9 +16,21 @@ save_bytes(Path, Data) ->
 %% Only decode bytes produced by the neutral encoder. The caller validates
 %% the protected document against the recording schema before writing it.
 apply_secrets(Document, Secrets) ->
+    case build_component(Document, Secrets, saved) of
+        {ok, Value} -> {ok, iolist_to_binary(json:encode(Value))};
+        {error, nil} = Conflict -> Conflict
+    end.
+
+%% Compare JSON objects as maps regardless of the order of their keys.
+%% Incoming keys go through the same save and load passes as file keys.
+%% A registered literal may itself occur inside the replacement marker.
+build_component(Document, Secrets, Source) ->
     try
-        Value = protect(json:decode(Document), Secrets),
-        {ok, iolist_to_binary(json:encode(Value))}
+        Once = protect(json:decode(Document), Secrets),
+        case Source of
+            saved -> {ok, Once};
+            incoming -> {ok, protect(Once, Secrets)}
+        end
     catch
         throw:key_conflict -> {error, nil}
     end.

@@ -1,5 +1,6 @@
 //// Test the recorder from its public surface and physical JSON files.
 
+import dream_agent/config.{get_secrets}
 import dream_agent/failure.{
   ConnectionFailed, CredentialsRejected, InvalidBedrockHost, InvalidModelId,
   InvalidProviderData, InvalidRequest, InvalidSigningRegion, InvalidTextDocument,
@@ -16,6 +17,7 @@ import dream_agent/message.{
   UserText, create_provider_data,
 }
 import dream_agent/mock_model.{create_text_reply, create_tool_reply}
+import dream_agent/outcome.{RecordingMismatch}
 import dream_agent/protection.{type Secrets, add_text, create_secrets}
 import dream_agent/provider.{
   type ModelRequest, ContextFull, EndOfTurn, MediumEffort, Model, ModelOptions,
@@ -25,9 +27,10 @@ import dream_agent/provider.{
   StopSequenceReached, StrictToolDefinition, ToolDefinition, ToolUseRequested,
 }
 import dream_agent/recorder.{
-  type Answer, Interrupted, InvalidRecording, Passthrough, Playback, ReadFailed,
-  Record, RecorderStopped, RecordingExhausted, SecretKeyConflict, WriteFailed,
-  run_recorded, start_recorder, stop_recorder,
+  type Answer, type Mode, Interrupted, InvalidRecording, LastMessageOnly,
+  Passthrough, Playback, ReadFailed, Record, RecorderStopped, RecordingExhausted,
+  SecretKeyConflict, WriteFailed, WrongRequest, run_recorded, start_recorder,
+  stop_recorder,
 }
 import dream_agent/usage.{Usage}
 import dream_test/file.{delete, read, write}
@@ -43,15 +46,379 @@ import gleam/json.{
   UnableToDecode, UnexpectedByte, UnexpectedEndOfInput, UnexpectedSequence,
   object, string,
 }
+import gleam/list.{each, map, reverse}
 import gleam/option.{None, Some}
 import gleam/string.{contains, replace}
 import gleam/time/timestamp.{from_unix_seconds_and_nanoseconds}
+import protection_fixture.{marker, registry}
 import snippets/embedded_message.{embedded_message}
+import snippets/playback_mode.{playback_mode}
 import snippets/recorded_call.{recorded_call}
 import snippets/watch_recording.{watch_recording}
 
 pub fn tests() -> TestSuite {
   describe("Neutral model recording", [
+    it("keep a later exact match out of turn", fn() {
+      // Act
+      let actual = next_result()
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(
+          WrongRequest(RecordingMismatch(
+            "exchange 1 differs at message 1",
+            "exchange 2 matches",
+          )),
+        ),
+        Ok(Error(Overloaded)),
+        Ok(live(request())),
+      ))
+      |> or_fail_with(
+        "Expected the operation to keep a later exact match out of turn",
+      )
+    }),
+    it("rank remaining exchanges by the number of different positions", fn() {
+      // Act
+      let actual = nearest_result()
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          WrongRequest(RecordingMismatch(
+            "exchange 2 differs at message 1",
+            "exchange 3 differs at tool 1",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to rank remaining exchanges by the number of different positions",
+      )
+    }),
+    it("keep the earlier exchange on a tie", fn() {
+      // Act
+      let actual = tie_result()
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          WrongRequest(RecordingMismatch(
+            "exchange 1 differs at message 1",
+            "exchange 1 differs at message 1",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to keep the earlier exchange on a tie",
+      )
+    }),
+    it("compare an extra message after an equal prefix", fn() {
+      // Arrange
+      let longer = history(["check private-marker", "more"])
+
+      // Act
+      let actual = compare_requests(request(), longer, playback_mode())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          WrongRequest(RecordingMismatch(
+            "exchange 1 differs at message 2",
+            "exchange 1 differs at message 2",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to compare an extra message after an equal prefix",
+      )
+    }),
+    it("detect a missing trailing tool", fn() {
+      // Arrange
+      let received =
+        ModelRequest(..request(), tools: [
+          ToolDefinition("lookup", "Find an order", object([])),
+        ])
+
+      // Act
+      let actual = compare_requests(request(), received, playback_mode())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          WrongRequest(RecordingMismatch(
+            "exchange 1 differs at tool 2",
+            "exchange 1 differs at tool 2",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to detect a missing trailing tool",
+      )
+    }),
+    it("detect a change in tool order", fn() {
+      // Arrange
+      let original = request()
+      let received = ModelRequest(..original, tools: reverse(original.tools))
+
+      // Act
+      let actual = compare_requests(request(), received, playback_mode())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          WrongRequest(RecordingMismatch(
+            "exchange 1 differs at tool 1",
+            "exchange 1 differs at tool 1",
+          )),
+        ),
+      )
+      |> or_fail_with("Expected the operation to detect a change in tool order")
+    }),
+    it("include tool strictness in the comparison", fn() {
+      // Arrange
+      let original = single(ToolDefinition("one", "two", object([])))
+      let received = single(StrictToolDefinition("one", "two", object([])))
+
+      // Act
+      let actual = compare_requests(original, received, playback_mode())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          WrongRequest(RecordingMismatch(
+            "exchange 1 differs at tool 1",
+            "exchange 1 differs at tool 1",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to include tool strictness in the comparison",
+      )
+    }),
+    it("include nested schema changes in the comparison", fn() {
+      // Arrange
+      let original = schema("item", "shipment")
+      let received = schema("item", "dispatch")
+
+      // Act
+      let actual = compare_requests(original, received, playback_mode())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          WrongRequest(RecordingMismatch(
+            "exchange 1 differs at tool 1",
+            "exchange 1 differs at tool 1",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to include nested schema changes in the comparison",
+      )
+    }),
+    it("ignore the order of object fields inside a tool schema", fn() {
+      // Arrange
+      let original = schema("item", "shipment")
+      let received = schema("shipment", "item")
+
+      // Act
+      let actual = compare_requests(original, received, playback_mode())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(live(request())))
+      |> or_fail_with(
+        "Expected the operation to ignore the order of object fields inside a tool schema",
+      )
+    }),
+    it("compare the whole selected message including its role", fn() {
+      // Arrange
+      let received =
+        ModelRequest(..request(), messages: [
+          AssistantMessage([AssistantText("answer")]),
+        ])
+
+      // Act
+      let actual =
+        compare_requests(
+          history(["answer"]),
+          received,
+          Playback(LastMessageOnly),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          WrongRequest(RecordingMismatch(
+            "exchange 1 differs at message 1",
+            "exchange 1 differs at message 1",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to compare the whole selected message including its role",
+      )
+    }),
+    it(
+      "ignore the tools and earlier history only for last message matching",
+      fn() {
+        // Arrange
+        let received = ModelRequest(..history(["more"]), tools: [])
+
+        // Act
+        let actual =
+          compare_requests(
+            history(["before", "more"]),
+            received,
+            Playback(LastMessageOnly),
+          )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(live(request())))
+        |> or_fail_with(
+          "Expected the operation to ignore the tools and earlier history only for last message matching",
+        )
+      },
+    ),
+    it("match two empty histories under last message matching", fn() {
+      // Act
+      let actual =
+        compare_requests(history([]), history([]), Playback(LastMessageOnly))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(live(request())))
+      |> or_fail_with(
+        "Expected the operation to match two empty histories under last message matching",
+      )
+    }),
+    it("distinguish empty history from an empty message", fn() {
+      // Act
+      let actual =
+        compare_requests(history([]), history([""]), Playback(LastMessageOnly))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          WrongRequest(RecordingMismatch(
+            "exchange 1 differs at message 1",
+            "exchange 1 differs at message 1",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to distinguish empty history from an empty message",
+      )
+    }),
+    it("omit provider credentials and registered text from the fixture", fn() {
+      // Act
+      let actual = protected_exchange()
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(False, False, False, Ok(live(request()))))
+      |> or_fail_with(
+        "Expected the operation to omit provider credentials and registered text from the fixture",
+      )
+    }),
+    it(
+      "match when a registered literal occurs inside the redaction marker",
+      fn() {
+        // Arrange
+        let saved = history(["a secret word"])
+        let secrets = add_text(create_secrets(), "secret")
+
+        // Act
+        let actual = compare_protected(saved, saved, playback_mode(), secrets)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(live(request())))
+        |> or_fail_with(
+          "Expected the operation to match when a registered literal occurs inside the redaction marker",
+        )
+      },
+    ),
+    it("compare protected values after credential rotation", fn() {
+      // Act
+      let actual = protected_keys()
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(live(request())))
+      |> or_fail_with(
+        "Expected the operation to compare protected values after credential rotation",
+      )
+    }),
+    it("keep both unregistered text and secrets out of a mismatch", fn() {
+      // Act
+      let actual = private_problem()
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          WrongRequest(RecordingMismatch(
+            "exchange 1 differs at message 1",
+            "exchange 1 differs at message 1",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to keep both unregistered text and secrets out of a mismatch",
+      )
+    }),
+    it("reject a collision in the submitted request before matching", fn() {
+      // Act
+      let actual = collision_result()
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Error(SecretKeyConflict), Ok(live(request()))))
+      |> or_fail_with(
+        "Expected the operation to reject a collision in the submitted request before matching",
+      )
+    }),
+    it("reject collisions introduced by a stronger playback filter", fn() {
+      // Act
+      let actual = collision_at_open()
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(SecretKeyConflict))
+      |> or_fail_with(
+        "Expected the operation to reject collisions introduced by a stronger playback filter",
+      )
+    }),
     it("round trip a nested journal message", fn() {
       // Arrange
       let value = AssistantMessage([AssistantText("done")])
@@ -70,7 +437,11 @@ pub fn tests() -> TestSuite {
     it("reject a missing playback file at start", fn() {
       // Act
       let actual =
-        start_recorder(file: path(), mode: Playback, secrets: create_secrets())
+        start_recorder(
+          file: path(),
+          mode: playback_mode(),
+          secrets: create_secrets(),
+        )
 
       // Assert
       actual
@@ -200,7 +571,7 @@ pub fn tests() -> TestSuite {
           request(),
           never,
           file: file,
-          mode: Playback,
+          mode: playback_mode(),
           secrets: create_secrets(),
         )
 
@@ -1221,7 +1592,7 @@ fn replay(file: String, request: ModelRequest) {
       request,
       never,
       file:,
-      mode: Playback,
+      mode: playback_mode(),
       secrets: create_secrets(),
     )
   let assert Ok(Nil) = delete(file)
@@ -1237,7 +1608,8 @@ fn round_trip(answer: Answer) {
 fn read_invalid(data: String) {
   let file = path()
   let assert Ok(Nil) = write(file, data)
-  let problem = start_recorder(file:, mode: Playback, secrets: create_secrets())
+  let problem =
+    start_recorder(file:, mode: playback_mode(), secrets: create_secrets())
   let assert Ok(Nil) = delete(file)
   problem
 }
@@ -1301,7 +1673,7 @@ fn sequence() {
     run_recorded(request(), active, live: fn(_) { Error(Overloaded) })
   let assert Ok(Nil) = stop_recorder(active)
   let assert Ok(playing) =
-    start_recorder(file:, mode: Playback, secrets: create_secrets())
+    start_recorder(file:, mode: playback_mode(), secrets: create_secrets())
   let first = run_recorded(request(), playing, live: never)
   let second = run_recorded(request(), playing, live: never)
   let last = run_recorded(request(), playing, live: never)
@@ -1364,4 +1736,168 @@ fn damaged(answer: Answer, from: String, to: String) {
   let assert Error(InvalidRecording(UnableToDecode([problem, ..]))) =
     read_invalid(replace(data, each: from, with: to))
   problem.expected
+}
+
+fn single(tool) {
+  ModelRequest(..request(), tools: [tool])
+}
+
+fn schema(first, second) {
+  single(ToolDefinition(
+    "find",
+    "details",
+    object([#(first, string(first)), #(second, string(second))]),
+  ))
+}
+
+fn history(parts) {
+  ModelRequest(
+    ..request(),
+    messages: map(parts, fn(text) { UserMessage([UserText(text)]) }),
+  )
+}
+
+fn create_playback(entries, mode: Mode, secrets: Secrets) {
+  let file = path()
+  let assert Ok(active) = start_recorder(file:, mode: Record, secrets:)
+  each(entries, fn(entry) {
+    let #(input, answer) = entry
+    let assert Ok(_) = run_recorded(input, active, live: fn(_) { answer })
+    Nil
+  })
+  let assert Ok(Nil) = stop_recorder(active)
+  let assert Ok(playing) = start_recorder(file:, mode:, secrets:)
+  let assert Ok(Nil) = delete(file)
+  playing
+}
+
+fn compare_requests(saved, received, mode) {
+  compare_protected(saved, received, mode, create_secrets())
+}
+
+fn compare_protected(saved, received, mode, secrets) {
+  let active = create_playback([#(saved, live(request()))], mode, secrets)
+  let answer = run_recorded(received, active, live: never)
+  let assert Ok(Nil) = stop_recorder(active)
+  answer
+}
+
+fn next_result() {
+  let first = history(["first"])
+  let playing =
+    create_playback(
+      [#(first, Error(Overloaded)), #(request(), live(request()))],
+      playback_mode(),
+      create_secrets(),
+    )
+  let miss = run_recorded(request(), playing, live: never)
+  let next = run_recorded(first, playing, live: never)
+  let last = run_recorded(request(), playing, live: never)
+  let assert Ok(Nil) = stop_recorder(playing)
+  #(miss, next, last)
+}
+
+fn nearest_result() {
+  let distant = ModelRequest(..history(["one", "two"]), tools: [])
+  let near = single(ToolDefinition("other", "unrelated", object([])))
+  let input = single(ToolDefinition("find", "private", object([])))
+  let playing =
+    create_playback(
+      [
+        #(request(), Error(Overloaded)),
+        #(distant, Error(Overloaded)),
+        #(near, Error(Overloaded)),
+      ],
+      playback_mode(),
+      create_secrets(),
+    )
+  let assert Ok(_) = run_recorded(request(), playing, live: never)
+  let miss = run_recorded(input, playing, live: never)
+  let assert Ok(Nil) = stop_recorder(playing)
+  miss
+}
+
+fn tie_result() {
+  let playing =
+    create_playback(
+      [
+        #(history(["one"]), Error(Overloaded)),
+        #(history(["two"]), Error(Overloaded)),
+      ],
+      playback_mode(),
+      create_secrets(),
+    )
+  let miss = run_recorded(request(), playing, live: never)
+  let assert Ok(Nil) = stop_recorder(playing)
+  miss
+}
+
+fn protected_exchange() {
+  let file = path()
+  let secrets = get_secrets(registry())
+  let input = history([marker <> " key-91d token-2f4"])
+  let assert Ok(_) = recorded_call(input, live, file:, mode: Record, secrets:)
+  let assert Ok(text) = read(file)
+  let result =
+    recorded_call(input, never, file:, mode: playback_mode(), secrets:)
+  let assert Ok(Nil) = delete(file)
+  #(
+    contains(text, marker),
+    contains(text, "key-91d"),
+    contains(text, "token-2f4"),
+    result,
+  )
+}
+
+fn protected_keys() {
+  let secrets = get_secrets(registry())
+  compare_protected(
+    schema("key-91d", "constant"),
+    schema("key-84c", "constant"),
+    playback_mode(),
+    secrets,
+  )
+}
+
+fn private_problem() {
+  let secrets = get_secrets(registry())
+  compare_protected(
+    history(["unregistered content " <> marker]),
+    history(["another key-84c"]),
+    playback_mode(),
+    secrets,
+  )
+}
+
+fn collision_result() {
+  let playing =
+    create_playback(
+      [#(request(), live(request()))],
+      playback_mode(),
+      get_secrets(registry()),
+    )
+  let miss = run_recorded(schema("key-91d", "key-84c"), playing, live: never)
+  let next = run_recorded(request(), playing, live: never)
+  let assert Ok(Nil) = stop_recorder(playing)
+  #(miss, next)
+}
+
+fn collision_at_open() {
+  let file = path()
+  let assert Ok(_) =
+    recorded_call(
+      schema("key-91d", "key-84c"),
+      live,
+      file:,
+      mode: Record,
+      secrets: create_secrets(),
+    )
+  let result =
+    start_recorder(
+      file:,
+      mode: playback_mode(),
+      secrets: get_secrets(registry()),
+    )
+  let assert Ok(Nil) = delete(file)
+  result
 }

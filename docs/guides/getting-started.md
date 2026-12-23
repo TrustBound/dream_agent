@@ -2247,3 +2247,17 @@ pub fn watch_recording(active: Recorder) -> Selector(Down) {
   new_selector() |> select_specific_monitor(create_monitor(active), identity)
 }
 ```
+
+Pass Playback(MessagesAndTools) to check messages and tools in order. Playback(LastMessageOnly) ignores earlier messages and all tools, so use it only when those differences do not matter. Neither selection includes model settings. Supply the same filter when recording and playing. Protected values sharing a placeholder compare equal.
+
+A WrongRequest with RecordingMismatch leaves the next exchange available. Its first diagnostic locates the first changed position in that exchange. Its second describes the closest remaining exchange by number of changed, extra or missing positions. Ties follow file order. Positions start at one within the selected fields. No message text, tool names or arguments appear in either diagnostic. Even an exact later match never skips an exchange.
+
+### Choose which fields playback checks <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/playback_mode.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/recorder.{type Mode, MessagesAndTools, Playback}
+
+pub fn playback_mode() -> Mode {
+  Playback(MessagesAndTools)
+}
+```
