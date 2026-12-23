@@ -4,6 +4,7 @@
 
 ### Added
 
+- Read incremental provider events across byte boundaries and reject incomplete responses.
 - Validate typed agent registrations and recover pinned definitions without activating historical versions.
 - Verify the scope of review evidence and retain the reviewed and effective decision versions separately.
 - Preserve the selected driver and require a fresh execution version on state transitions.

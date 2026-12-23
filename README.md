@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Read incremental provider events across byte boundaries and reject incomplete responses.
 - Validate typed agent registrations and recover pinned definitions without activating historical versions.
 - Bind review evidence to the exact action and policy visible on a decision.
 - Reload manual and automatic driver choices independently of worker ownership.
