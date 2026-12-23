@@ -10,6 +10,8 @@ The storage checks need PostgreSQL server tools. Make `postgres`, `pg_ctl`, `ini
 
 The isolated migration command tests use Dream Test’s 30-second VM timeout. The existing test runner deadline still applies to each test. Neither setting configures the application.
 
+The journal isolation fixture reuses one connection across tenants. Both trees have the same owner and generation. It also tests the explicit organization predicates with a trusted runtime identity that can see both tenants, then checks that the privileged scope is gone after rollback.
+
 A feature branch with a release-only Git pin must supply its actual review target. Save the JSON from `gh pr view --json title,body,labels` in `build/pull_request.json` and run `BASE=origin/release/1.0.0 PULL_REQUEST=build/pull_request.json make check`. Before opening a PR, use your proposed title, body and labels in that file. Use the same flags with `gleam run -m our_standards -- --base=origin/release/1.0.0 --pull-request=build/pull_request.json` to regenerate the standards files. Check the resulting changes into Git.
 
 Run `python3 scripts/verify-checks.py` after a successful check to exercise the failure paths in a disposable copy. It changes an expectation, makes a README example stale, tries a missing principal, an unscoped caller, a raw agent name, an unbound agent and an incompatible input, and exposes an internal type. It also substitutes an attempt or provider call ID for an action reference, pairs a tool handler with the wrong schema, and attempts incompatible typed agent inputs and tool services. The turn fixtures omit or mistype input and exchange model and tool answers in both directions. Each must stop the build at the expected check.

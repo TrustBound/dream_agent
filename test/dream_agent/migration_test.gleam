@@ -115,6 +115,10 @@ pub fn tests() -> TestSuite {
             "5_run_ancestry.sql",
             "20240301000003-dream_agent_5_run_ancestry.sql",
           ),
+          Copy(
+            "6_fork_sources.sql",
+            "20240301000004-dream_agent_6_fork_sources.sql",
+          ),
         ]),
       )
       |> or_fail_with(
@@ -128,6 +132,7 @@ pub fn tests() -> TestSuite {
         let assert Ok(now) = parse_rfc3339("2024-02-29T23:59:59.800Z")
         let names = [
           "20240101000005-dream_agent_5_older.sql",
+          "20240101000006-dream_agent_6_older.sql",
           "20240101000000-dream_agent_1_earlier.sql",
           "20240101000001-dream_agent_2_old_name.sql",
           "20240101000002-dream_agent_3_other.sql",
@@ -175,6 +180,10 @@ pub fn tests() -> TestSuite {
             "5_run_ancestry.sql",
             "20240301000001-dream_agent_5_run_ancestry.sql",
           ),
+          Copy(
+            "6_fork_sources.sql",
+            "20240301000002-dream_agent_6_fork_sources.sql",
+          ),
         ]),
       )
       |> or_fail_with(
@@ -220,6 +229,10 @@ pub fn tests() -> TestSuite {
           Copy(
             "5_run_ancestry.sql",
             "20240301000003-dream_agent_5_run_ancestry.sql",
+          ),
+          Copy(
+            "6_fork_sources.sql",
+            "20240301000004-dream_agent_6_fork_sources.sql",
           ),
         ]),
       )
@@ -340,6 +353,8 @@ pub fn tests() -> TestSuite {
         write(folder <> "/20240101000003-dream_agent_4_d.sql", "old")
       let assert Ok(Nil) =
         write(folder <> "/20240101000005-dream_agent_5_other.sql", "old")
+      let assert Ok(Nil) =
+        write(folder <> "/20240101000006-dream_agent_6_other.sql", "old")
 
       // Act
       let actual = command_copy(folder)
