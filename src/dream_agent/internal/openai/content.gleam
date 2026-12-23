@@ -2,8 +2,9 @@
 
 import dream_agent/failure.{
   type ProviderFailure, InvalidRequest, MissingImageDetail, PartialByte,
-  UnsupportedProviderItem, UnsupportedReasoning,
+  UnsupportedProviderItem,
 }
+import dream_agent/internal/openai/binding.{build_reasoning}
 import dream_agent/message.{
   type AssistantPart, type ResultPart, type ToolOutcome, type ToolResult,
   type UserPart, AssistantText, Cancelled, Denied, Failed, Notice,
@@ -44,7 +45,7 @@ pub fn assistant_to_item(part: AssistantPart) -> Result(Json, ProviderFailure) {
           #("arguments", string(to_string(arguments))),
         ]),
       )
-    Reasoning(_, _) -> Error(InvalidRequest(UnsupportedReasoning))
+    Reasoning(summary, data) -> build_reasoning(summary, data)
     ProviderItem(_) -> Error(InvalidRequest(UnsupportedProviderItem))
   }
 }

@@ -44,7 +44,7 @@ pub fn tests() -> TestSuite {
         actual
         |> should
         |> be_equal(Ok(
-          "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"low\"},\"input\":[{\"type\":\"message\",\"role\":\"developer\",\"content\":\"Translate into Italian.\"},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Good morning\"}]}],\"store\":false}",
+          "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"low\"},\"input\":[{\"type\":\"message\",\"role\":\"developer\",\"content\":\"Translate into Italian.\"},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Good morning\"}]}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}",
         ))
         |> or_fail_with(
           "Expected the operation to encode an independent request without private context identifiers",
@@ -90,7 +90,7 @@ pub fn tests() -> TestSuite {
         actual
         |> should
         |> be_equal(Ok(
-          "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"high\"},\"input\":[{\"type\":\"message\",\"role\":\"developer\",\"content\":\"Now\"},{\"type\":\"message\",\"role\":\"developer\",\"content\":\"Stable\"},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Look up\"},{\"type\":\"input_text\",\"text\":\"{\\\"type\\\":\\\"notice\\\",\\\"from\\\":\\\"peer\\\",\\\"text\\\":\\\"update\\\"}\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"Sure\"},{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{\\\"order\\\":5}\"},{\"type\":\"function_call\",\"call_id\":\"two\",\"name\":\"price\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"two\",\"output\":[{\"type\":\"input_text\",\"text\":\"10\"}]},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_text\",\"text\":\"found\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Thanks\"}]}],\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"lookup\",\"description\":\"Look up\",\"parameters\":{},\"strict\":false},{\"type\":\"function\",\"name\":\"price\",\"description\":\"Price\",\"parameters\":{},\"strict\":true}],\"text\":{\"format\":{\"type\":\"json_schema\",\"name\":\"response\",\"schema\":{\"type\":\"object\"}}}}",
+          "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"high\"},\"input\":[{\"type\":\"message\",\"role\":\"developer\",\"content\":\"Now\"},{\"type\":\"message\",\"role\":\"developer\",\"content\":\"Stable\"},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Look up\"},{\"type\":\"input_text\",\"text\":\"{\\\"type\\\":\\\"notice\\\",\\\"from\\\":\\\"peer\\\",\\\"text\\\":\\\"update\\\"}\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"Sure\"},{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{\\\"order\\\":5}\"},{\"type\":\"function_call\",\"call_id\":\"two\",\"name\":\"price\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"two\",\"output\":[{\"type\":\"input_text\",\"text\":\"10\"}]},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_text\",\"text\":\"found\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Thanks\"}]}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"tools\":[{\"type\":\"function\",\"name\":\"lookup\",\"description\":\"Look up\",\"parameters\":{},\"strict\":false},{\"type\":\"function\",\"name\":\"price\",\"description\":\"Price\",\"parameters\":{},\"strict\":true}],\"text\":{\"format\":{\"type\":\"json_schema\",\"name\":\"response\",\"schema\":{\"type\":\"object\"}}}}",
         ))
         |> or_fail_with(
           "Expected the operation to keep instructions, assistant text, parallel calls and observations in their original order",
@@ -379,7 +379,7 @@ pub fn tests() -> TestSuite {
       actual
       |> should
       |> be_equal(Ok(
-        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,/w==\",\"detail\":\"high\"},{\"type\":\"input_file\",\"filename\":\"memo\",\"file_data\":\"data:text/plain;base64,b2s=\"}]},{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_file\",\"filename\":\"notes\",\"file_data\":\"data:text/plain;base64,b2s=\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,/w==\",\"detail\":\"high\"}]}],\"store\":false}",
+        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,/w==\",\"detail\":\"high\"},{\"type\":\"input_file\",\"filename\":\"memo\",\"file_data\":\"data:text/plain;base64,b2s=\"}]},{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_file\",\"filename\":\"notes\",\"file_data\":\"data:text/plain;base64,b2s=\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,/w==\",\"detail\":\"high\"}]}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}",
       ))
       |> or_fail_with(
         "Expected the operation to carry image and document bytes from the user and tool",
@@ -397,7 +397,7 @@ pub fn tests() -> TestSuite {
       actual
       |> should
       |> be_equal(Ok(
-        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,/w==\",\"detail\":\"auto\"}]}],\"store\":false}",
+        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,/w==\",\"detail\":\"auto\"}]}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}",
       ))
       |> or_fail_with(
         "Expected the operation to preserve the chosen image detail of auto",
@@ -415,7 +415,7 @@ pub fn tests() -> TestSuite {
       actual
       |> should
       |> be_equal(Ok(
-        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,/w==\",\"detail\":\"original\"}]}],\"store\":false}",
+        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,/w==\",\"detail\":\"original\"}]}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}",
       ))
       |> or_fail_with(
         "Expected the operation to preserve the chosen image detail of original",
@@ -433,7 +433,7 @@ pub fn tests() -> TestSuite {
       actual
       |> should
       |> be_equal(Ok(
-        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,/w==\",\"detail\":\"low\"}]}],\"store\":false}",
+        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,/w==\",\"detail\":\"low\"}]}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}",
       ))
       |> or_fail_with(
         "Expected the operation to preserve the chosen image detail of low",
@@ -607,7 +607,7 @@ pub fn tests() -> TestSuite {
       actual
       |> should
       |> be_equal(Ok(
-        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":\"\"}],\"store\":false}",
+        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":\"\"}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}",
       ))
       |> or_fail_with(
         "Expected the operation to preserve the meaning of an empty success",
@@ -624,7 +624,7 @@ pub fn tests() -> TestSuite {
       actual
       |> should
       |> be_equal(Ok(
-        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_text\",\"text\":\"Tool call failed.\"}]}],\"store\":false}",
+        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_text\",\"text\":\"Tool call failed.\"}]}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}",
       ))
       |> or_fail_with(
         "Expected the operation to preserve the meaning of a failed attempt",
@@ -644,7 +644,7 @@ pub fn tests() -> TestSuite {
       actual
       |> should
       |> be_equal(Ok(
-        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_text\",\"text\":\"Tool call denied.\"}]}],\"store\":false}",
+        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_text\",\"text\":\"Tool call denied.\"}]}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}",
       ))
       |> or_fail_with(
         "Expected the operation to preserve the meaning of a private denial",
@@ -664,7 +664,7 @@ pub fn tests() -> TestSuite {
       actual
       |> should
       |> be_equal(Ok(
-        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_text\",\"text\":\"Tool call cancelled.\"}]}],\"store\":false}",
+        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_text\",\"text\":\"Tool call cancelled.\"}]}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}",
       ))
       |> or_fail_with(
         "Expected the operation to preserve the meaning of a private cancellation",
@@ -682,7 +682,7 @@ pub fn tests() -> TestSuite {
       actual
       |> should
       |> be_equal(Ok(
-        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_text\",\"text\":\"Outcome unknown. The action may have taken effect.\"}]}],\"store\":false}",
+        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"function_call\",\"call_id\":\"one\",\"name\":\"lookup\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"one\",\"output\":[{\"type\":\"input_text\",\"text\":\"Outcome unknown. The action may have taken effect.\"}]}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}",
       ))
       |> or_fail_with(
         "Expected the operation to preserve the meaning of an uncertain effect",

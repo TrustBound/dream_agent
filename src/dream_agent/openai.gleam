@@ -2,11 +2,12 @@
 //// This module makes no network calls and holds no credentials.
 
 import dream_agent/failure.{type ProviderFailure}
+import dream_agent/internal/openai/binding.{provider_name}
 import dream_agent/internal/openai/request.{
-  type Context, First, Follow, Private, provider_name, serialize_body,
+  type Context, First, Follow, Private, get_sources, serialize_body,
 }
 import dream_agent/internal/openai/response.{
-  type State, apply_event, create_state,
+  type State, apply_event, create_bound_state, create_state,
 }
 import dream_agent/provider.{
   type EventStream, type Model, type ModelEvent, type ModelRequest,
@@ -16,7 +17,7 @@ import dream_agent/provider.{
 import gleam/erlang/process.{type Subject}
 import gleam/list.{map}
 import gleam/option.{type Option, None, Some}
-import gleam/result.{map as map_result}
+import gleam/result.{map as map_result, try}
 
 /// Incremental reader for a single private Responses stream.
 pub opaque type ResponseStream {
@@ -303,6 +304,42 @@ pub fn get_response(
   stream: ResponseStream,
 ) -> Result(ModelResponse, ProviderFailure) {
   get_stream_result(stream.stream)
+}
+
+/// Bind a private reader to a stored request. Supply the newly authorized
+/// source identities. The checked prior sequence is preserved on continuation.
+///
+/// ### Read a reply with authorized sources <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/held_response.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/failure.{type ProviderFailure}
+/// import dream_agent/openai.{
+///   type Request, apply_response_chunk, create_held_stream, get_response,
+/// }
+/// import dream_agent/provider.{type ModelEvent, type ModelResponse}
+/// import gleam/erlang/process.{type Subject}
+/// import gleam/list.{try_fold}
+/// import gleam/result.{try}
+///
+/// pub fn held_response(
+///   request: Request,
+///   sources: List(String),
+///   chunks: List(BitArray),
+///   events: Subject(ModelEvent),
+/// ) -> Result(ModelResponse, ProviderFailure) {
+///   use initial <- try(create_held_stream(request, sources:, events:))
+///   use final <- try(try_fold(chunks, initial, apply_response_chunk))
+///   get_response(final)
+/// }
+/// ```
+pub fn create_held_stream(
+  request: Request,
+  sources added: List(String),
+  events events: Subject(ModelEvent),
+) -> Result(ResponseStream, ProviderFailure) {
+  use sources <- try(get_sources(request.input, request.context, added))
+  let state = create_bound_state(events, request.input.cache_key, sources)
+  Ok(ResponseStream(create_event_stream(state, handle: apply_event)))
 }
 
 fn conversation_to_context(conversation: Conversation) -> Context {

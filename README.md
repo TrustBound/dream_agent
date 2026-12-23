@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Resume explicitly stored OpenAI responses with scoped source checks and round-trip encrypted reasoning in private stateless history. Durable installations need migration 11.
 - Read streamed OpenAI text and function calls with correlated terminal output, usage and typed incomplete or failed dispositions.
 - Encode streamed OpenAI Responses requests with ordered input items and checked tool correlations.
 - Route each model attempt through provider and budget admission, preserving typed failures and unresolved accounting outcomes.

@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response)
 
 ## Usage
 
@@ -1686,6 +1686,40 @@ pub fn streamed_response(
   events: Subject(ModelEvent),
 ) -> Result(ModelResponse, ProviderFailure) {
   let initial = create_response_stream(events:)
+  use final <- try(try_fold(chunks, initial, apply_response_chunk))
+  get_response(final)
+}
+```
+
+## Resume a stored response
+
+Use `StartConversation` or `ContinueConversation` to opt into provider storage. Serialize that same request before sending it. Bind the private response reader to it with the ordered identities of newly authorized source items. A completed response returns a scoped `ProviderState`. The harness is responsible for supplying complete provenance, including the instructions and tool results. Keep raw events, state and private message data away from public updates.
+
+For durable execution, install migration 11. In the worker transaction, call `agent_save_provider_state` with the current owner, generation, expected and new run versions, a fresh state reference, the returned provider, cache key, response ID and ordered sources. Persist pending call IDs and names from the completed response as an array of objects with `call_id` and `name`. Keep arguments in protected message content. Commit with the run checkpoint.
+
+Before each continuation, authorize the entire source sequence for the current audience. Read `agent_load_provider_state` against the live run version, provider, scope and those sources. Use the returned response ID and pending calls together. Supply only the new input. If the binding is absent, the audience has changed or a source is unavailable, rebuild from permitted history with `state: None`. Use `agent_clear_provider_state` under the current claim to detach a binding. Clearing cannot revoke copies held elsewhere or delete provider data. Discard cached handles when the version changes.
+
+With `Stateless`, the request disables storage and asks for [encrypted reasoning](https://developers.openai.com/api/docs/guides/reasoning). Journal the private assistant message unchanged. Replay reconstructs the typed provider item and preserves summary boundaries. Only the provider can verify the ciphertext. A summary without encrypted content cannot stand in for the original item.
+
+### Read a reply with authorized sources <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/held_response.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/openai.{
+  type Request, apply_response_chunk, create_held_stream, get_response,
+}
+import dream_agent/provider.{type ModelEvent, type ModelResponse}
+import gleam/erlang/process.{type Subject}
+import gleam/list.{try_fold}
+import gleam/result.{try}
+
+pub fn held_response(
+  request: Request,
+  sources: List(String),
+  chunks: List(BitArray),
+  events: Subject(ModelEvent),
+) -> Result(ModelResponse, ProviderFailure) {
+  use initial <- try(create_held_stream(request, sources:, events:))
   use final <- try(try_fold(chunks, initial, apply_response_chunk))
   get_response(final)
 }
