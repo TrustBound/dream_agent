@@ -33,13 +33,14 @@ type Existing {
 }
 
 /// The exact version required by this build.
-pub const schema_version = 4
+pub const schema_version = 5
 
 const files = [
   #(1, "sessions_runs_steps.sql"),
   #(2, "decisions_timers.sql"),
   #(3, "usage_audit_outbox.sql"),
   #(4, "journal_transactions.sql"),
+  #(5, "run_ancestry.sql"),
 ]
 
 /// Validate the single value read from agent_schema_version before starting

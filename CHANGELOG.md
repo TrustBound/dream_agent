@@ -4,6 +4,7 @@
 
 ### Added
 
+- Validate parent depth and reject cyclic run ancestry in PostgreSQL.
 - Start and finish journal steps in separate worker transactions. Commit usage, audit, feed and wake-up records with the result.
 - Copy numbered SQL migrations into an application in UTC order and check the installed schema version.
 - Add scoped usage, budget exposure, audit records and feed positions to the PostgreSQL schema.

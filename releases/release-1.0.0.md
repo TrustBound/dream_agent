@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Ensure every parent chain reaches the root that owns the shared lease.
 - Reject stale journal writers and preserve an unfinished step if recording its result fails.
 - Copy numbered SQL migrations into an application in UTC order and check the installed schema version.
 - Distinguish a missing cost receipt from zero spend and retain audit and event references after body removal.
