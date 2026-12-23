@@ -1,0 +1,652 @@
+//// Exercise the actual typed storage and turn paths in independent registries.
+
+import dream_access.{create_agent_ref}
+import dream_agent/agent.{
+  type AgentBinding, add_tool, agent, create_binding, model,
+}
+import dream_agent/config.{
+  type Definition, type Registry, Codec, Definition, Pin, StoredInput,
+  StoredOutput, add_agent, add_historical_agent, add_provider, create_config,
+  deserialize_output, find_active_pin, restore_state, serialize_input,
+  validate_config,
+}
+import dream_agent/error.{AgentError}
+import dream_agent/failure.{
+  DuplicateAgentName, DuplicateProvider, MissingExecution,
+}
+import dream_agent/identity.{DefinitionVersion}
+import dream_agent/message.{UserMessage, UserText}
+import dream_agent/mock_model.{create_text_reply}
+import dream_agent/outcome.{
+  AmbiguousAgent, ConfigInvalid, DefinitionUnavailable, StoredInputInvalid,
+  StoredOutputInvalid, UnknownAgent, UnknownProvider,
+}
+import dream_agent/provider.{type Model, Model, ModelOptions}
+import dream_agent/turn.{
+  type State, NeedModel, Produced, apply_reply, create_reply, get_plan,
+  get_request_input,
+}
+import dream_agent/usage.{Usage}
+import dream_errors.{Conflict, Failed, Invalid}
+import dream_test/matchers.{be_equal, or_fail_with, should}
+import dream_test/suite.{type TestSuite}
+import dream_test/unit.{describe, it}
+import dream_uuid.{type Uuid, max, nil}
+import gleam/dynamic/decode
+import gleam/json.{UnexpectedEndOfInput}
+import gleam/option.{None, Some}
+import snippets/adapter.{adapter}
+import snippets/calculator.{calculator}
+import snippets/current_pin.{current_pin}
+import snippets/echo_tool.{echo_tool}
+import snippets/mapped_turn.{mapped_turn}
+import snippets/persist_text.{persist_text}
+import snippets/pinned_tools.{pinned_tools}
+import snippets/read_text.{read_text}
+import snippets/recover_turn.{recover_turn}
+import snippets/registered.{registered, text_definition}
+import snippets/registered_provider.{registered_provider}
+
+pub fn tests() -> TestSuite {
+  describe("Versioned registrations", [
+    it("select only the active version after a rename", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let v2 = DefinitionVersion("two")
+      let current = binding("current", nil)
+      let previous = binding("previous", nil)
+      let assert Ok(registry) =
+        registered(current, previous, adapter(), current: v2, prior: v1)
+
+      // Act
+      let actual = current_pin(create_agent_ref(nil), registry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(v2))
+      |> or_fail_with(
+        "Expected the operation to select only the active version after a rename",
+      )
+    }),
+    it("find the adapter supplied after its agent", fn() {
+      // Arrange
+      let registry = mixed_registry()
+
+      // Act
+      let actual = registered_provider(selected(), registry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("example"))
+      |> or_fail_with(
+        "Expected the operation to find the adapter supplied after its agent",
+      )
+    }),
+    it("look up the exact tools on an earlier definition", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let operation = echo_tool()
+      let old =
+        agent(name: "same")
+        |> model(selected())
+        |> add_tool(operation)
+        |> create_binding(reference: create_agent_ref(nil))
+      let assert Ok(registry) =
+        registered(
+          binding("same", nil),
+          old,
+          adapter(),
+          current: DefinitionVersion("two"),
+          prior: v1,
+        )
+      let key = Pin(create_agent_ref(nil), v1)
+
+      // Act
+      let actual = pinned_tools(key, registry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([operation]))
+      |> or_fail_with(
+        "Expected the operation to look up the exact tools on an earlier definition",
+      )
+    }),
+    it("keep a retired reference out of new work after name reuse", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let assert Ok(registry) =
+        registered(
+          binding("same", max),
+          binding("same", nil),
+          adapter(),
+          current: v1,
+          prior: v1,
+        )
+
+      // Act
+      let actual = find_active_pin(create_agent_ref(nil), registry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Unknown agent",
+          AgentError(None, None, UnknownAgent(create_agent_ref(nil))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to keep a retired reference out of new work after name reuse",
+      )
+    }),
+    it("reject ambiguous active names before dispatch", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let v2 = DefinitionVersion("two")
+      let config =
+        create_config()
+        |> add_provider(adapter())
+        |> add_agent(binding("same", nil), definition: text_definition(v1))
+      let duplicate =
+        config
+        |> add_agent(binding("same", max), definition: text_definition(v2))
+
+      // Act
+      let actual = validate_config(duplicate)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Duplicate active agent name",
+          AgentError(None, None, ConfigInvalid(DuplicateAgentName("same"))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject ambiguous active names before dispatch",
+      )
+    }),
+    it("reject two active versions even after a rename", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let v2 = DefinitionVersion("two")
+      let config =
+        create_config()
+        |> add_provider(adapter())
+        |> add_agent(binding("same", nil), definition: text_definition(v1))
+      let duplicate =
+        config
+        |> add_agent(binding("other", nil), definition: text_definition(v2))
+
+      // Act
+      let actual = validate_config(duplicate)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Ambiguous agent registration",
+          AgentError(None, None, AmbiguousAgent(create_agent_ref(nil))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject two active versions even after a rename",
+      )
+    }),
+    it("reject the same version registered as historical and active", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let duplicate =
+        create_config()
+        |> add_provider(adapter())
+        |> add_historical_agent(
+          binding("first", nil),
+          definition: text_definition(v1),
+        )
+        |> add_agent(binding("later", nil), definition: text_definition(v1))
+
+      // Act
+      let actual = validate_config(duplicate)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Ambiguous agent registration",
+          AgentError(None, None, AmbiguousAgent(create_agent_ref(nil))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject the same version registered as historical and active",
+      )
+    }),
+    it(
+      "reject duplicate historical registrations without any active version",
+      fn() {
+        // Arrange
+        let v1 = DefinitionVersion("one")
+        let duplicate =
+          create_config()
+          |> add_provider(adapter())
+          |> add_historical_agent(
+            binding("first", nil),
+            definition: text_definition(v1),
+          )
+          |> add_historical_agent(
+            binding("later", nil),
+            definition: text_definition(v1),
+          )
+
+        // Act
+        let actual = validate_config(duplicate)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(Conflict(
+            "Ambiguous agent registration",
+            AgentError(None, None, AmbiguousAgent(create_agent_ref(nil))),
+          )),
+        )
+        |> or_fail_with(
+          "Expected the operation to reject duplicate historical registrations without any active version",
+        )
+      },
+    ),
+    it("reject duplicate providers before resolving any agents", fn() {
+      // Arrange
+      let duplicate =
+        create_config() |> add_provider(adapter()) |> add_provider(adapter())
+
+      // Act
+      let actual = validate_config(duplicate)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Duplicate provider name",
+          AgentError(None, None, ConfigInvalid(DuplicateProvider("example"))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject duplicate providers before resolving any agents",
+      )
+    }),
+    it("fail startup when a model has no registered adapter", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let config =
+        create_config()
+        |> add_agent(binding("helper", nil), definition: text_definition(v1))
+
+      // Act
+      let actual = validate_config(config)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Unknown provider",
+          AgentError(None, None, UnknownProvider("example")),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to fail startup when a model has no registered adapter",
+      )
+    }),
+    it("validate the retained definition even without an active version", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let invalid =
+        create_binding(agent(name: "missing"), reference: create_agent_ref(nil))
+      let config =
+        create_config()
+        |> add_historical_agent(invalid, definition: text_definition(v1))
+
+      // Act
+      let actual = validate_config(config)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Agent needs a model or a stage",
+          AgentError(None, Some("missing"), ConfigInvalid(MissingExecution)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to validate the retained definition even without an active version",
+      )
+    }),
+    it("leave an independent registry empty", fn() {
+      // Arrange
+      let _first = mixed_registry()
+      let assert Ok(other) = validate_config(create_config())
+
+      // Act
+      let actual = find_active_pin(create_agent_ref(nil), other)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Unknown agent",
+          AgentError(None, None, UnknownAgent(create_agent_ref(nil))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to leave an independent registry empty",
+      )
+    }),
+    it("encode input with the binding and its definition version", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let subject = binding("text", nil)
+      let metadata = text_definition(v1)
+
+      // Act
+      let actual = persist_text("hello", subject, metadata)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(StoredInput(Pin(create_agent_ref(nil), v1), "\"hello\""))
+      |> or_fail_with(
+        "Expected the operation to encode input with the binding and its definition version",
+      )
+    }),
+    it("recover an integer through its registered input description", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let stored = serialize_input(21, numbers(), definition: digits())
+      let assert Ok(state) = recover_turn(stored, registry, reference: "trial")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+
+      // Act
+      let actual = get_request_input(request).messages
+
+      // Assert
+      actual
+      |> should
+      |> be_equal([UserMessage([UserText("Double 21")])])
+      |> or_fail_with(
+        "Expected the operation to recover an integer through its registered input description",
+      )
+    }),
+    it("encode a recovered turn with the historical result type", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let stored = serialize_input(21, numbers(), definition: digits())
+      let assert Ok(state) = recover_turn(stored, registry, reference: "trial")
+      let done = finish(state, "42")
+
+      // Act
+      let actual = get_plan(done)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(
+          Produced(StoredOutput(
+            Pin(create_agent_ref(nil), DefinitionVersion("one")),
+            "42",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to encode a recovered turn with the historical result type",
+      )
+    }),
+    it("use the current text codec on the same reference", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let v2 = DefinitionVersion("two")
+      let current = binding("current", nil)
+      let previous = binding("previous", nil)
+      let assert Ok(registry) =
+        registered(current, previous, adapter(), current: v2, prior: v1)
+      let metadata = text_definition(v2)
+      let input = persist_text("hello", current, metadata)
+      let assert Ok(state) = restore_state(input, registry, reference: "text")
+      let assert Ok(Produced(result)) = get_plan(finish(state, "reply"))
+
+      // Act
+      let actual = read_text(result, current, metadata)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("reply"))
+      |> or_fail_with(
+        "Expected the operation to use the current text codec on the same reference",
+      )
+    }),
+    it("return a typed result to a recovered caller", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let stored = serialize_input(21, numbers(), definition: digits())
+      let assert Ok(state) = recover_turn(stored, registry, reference: "trial")
+      let assert Ok(Produced(output)) = get_plan(finish(state, "42"))
+
+      // Act
+      let actual = deserialize_output(output, numbers(), definition: digits())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(42))
+      |> or_fail_with(
+        "Expected the operation to return a typed result to a recovered caller",
+      )
+    }),
+    it("apply a projection after parsing an integer", fn() {
+      // Arrange
+      let state = mapped_turn(calculator(selected()), 21, reference: "project")
+      let done = finish(state, "42")
+
+      // Act
+      let actual = get_plan(done)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced("42")))
+      |> or_fail_with(
+        "Expected the operation to apply a projection after parsing an integer",
+      )
+    }),
+    it("reject an unknown version before decoding the input", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let input =
+        StoredInput(Pin(create_agent_ref(nil), DefinitionVersion("absent")), "")
+
+      // Act
+      let actual = restore_state(input, registry, reference: "unknown")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Definition unavailable",
+          AgentError(None, None, DefinitionUnavailable),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject an unknown version before decoding the input",
+      )
+    }),
+    it("reject an unregistered reference even for a known version", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let input =
+        StoredInput(Pin(create_agent_ref(max), DefinitionVersion("one")), "21")
+
+      // Act
+      let actual = recover_turn(input, registry, reference: "unknown")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Definition unavailable",
+          AgentError(None, None, DefinitionUnavailable),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject an unregistered reference even for a known version",
+      )
+    }),
+    it("preserve the input codec failure", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let input =
+        StoredInput(Pin(create_agent_ref(nil), DefinitionVersion("one")), "")
+
+      // Act
+      let actual = recover_turn(input, registry, reference: "broken")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid stored input",
+          AgentError(None, None, StoredInputInvalid(UnexpectedEndOfInput)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to preserve the input codec failure",
+      )
+    }),
+    it("preserve the output codec failure", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let output = StoredOutput(Pin(create_agent_ref(nil), v1), "")
+
+      // Act
+      let actual = deserialize_output(output, numbers(), definition: digits())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid stored output",
+          AgentError(None, None, StoredOutputInvalid(UnexpectedEndOfInput)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to preserve the output codec failure",
+      )
+    }),
+    it("reject a newer output codec before decoding the body", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let v2 = DefinitionVersion("two")
+      let subject = binding("helper", nil)
+      let output = StoredOutput(Pin(create_agent_ref(nil), v1), "")
+
+      // Act
+      let actual = read_text(output, subject, text_definition(v2))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Definition unavailable",
+          AgentError(None, None, DefinitionUnavailable),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject a newer output codec before decoding the body",
+      )
+    }),
+    it("reject another identity before decoding a result", fn() {
+      // Arrange
+      let v1 = DefinitionVersion("one")
+      let subject = binding("helper", max)
+      let output = StoredOutput(Pin(create_agent_ref(nil), v1), "")
+
+      // Act
+      let actual = read_text(output, subject, text_definition(v1))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Definition unavailable",
+          AgentError(None, None, DefinitionUnavailable),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject another identity before decoding a result",
+      )
+    }),
+  ])
+}
+
+fn binding(name: String, id: Uuid) -> AgentBinding(services, String, String) {
+  agent(name:)
+  |> model(selected())
+  |> create_binding(reference: create_agent_ref(id))
+}
+
+fn selected() -> Model {
+  Model("example", "local", ModelOptions([]))
+}
+
+fn numbers() -> AgentBinding(Nil, Int, Int) {
+  create_binding(calculator(selected()), reference: create_agent_ref(nil))
+}
+
+fn digits() -> Definition(Int, Int) {
+  let integer = Codec(json.int, decode.int)
+  Definition(DefinitionVersion("one"), integer, integer)
+}
+
+fn mixed_registry() -> Registry(Nil) {
+  let assert Ok(registry) =
+    create_config()
+    |> add_historical_agent(numbers(), definition: digits())
+    |> add_agent(
+      binding("double", nil),
+      definition: text_definition(DefinitionVersion("two")),
+    )
+    |> add_provider(adapter())
+    |> validate_config
+  registry
+}
+
+fn finish(
+  state: State(services, output),
+  text: String,
+) -> State(services, output) {
+  let assert Ok(NeedModel(request)) = get_plan(state)
+  let answer =
+    create_text_reply(
+      text,
+      message_id: "example",
+      usage: Usage(1, 1, 0, 0, 1, 0),
+    )
+  let assert Ok(done) =
+    apply_reply(state, create_reply(request, result: Ok(answer)))
+  done
+}

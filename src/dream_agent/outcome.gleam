@@ -166,6 +166,10 @@ pub type Reason {
   ConfigInvalid(ConfigFault)
   /// Invalid schema input.
   AnswerInvalid(SchemaFault)
+  /// The pinned input decoder refused the stored body.
+  StoredInputInvalid(DecodeError)
+  /// The pinned result decoder refused the stored body.
+  StoredOutputInvalid(DecodeError)
   /// Invalid journal message.
   MessageInvalid(DecodeError)
   /// Run not found.

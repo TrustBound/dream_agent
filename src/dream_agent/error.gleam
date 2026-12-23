@@ -1,10 +1,11 @@
 //// Public failure context. Keep private causes out of display text.
 
 import dream_agent/failure.{
-  type ProviderFailure, ConnectionFailed, DestinationNotWritten, FolderNotRead,
-  FutureMigration, InvalidCopyCommand, MissingExecution, Overloaded,
-  PackageNotFound, ProviderMismatch, ScriptExhausted, ScriptStopped,
-  SourceNotRead, StateMismatch, TimestampInUse, UnexpectedRequest,
+  type ProviderFailure, ConnectionFailed, DestinationNotWritten,
+  DuplicateAgentName, DuplicateProvider, FolderNotRead, FutureMigration,
+  InvalidCopyCommand, MissingExecution, Overloaded, PackageNotFound,
+  ProviderMismatch, ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch,
+  TimestampInUse, UnexpectedRequest,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -13,7 +14,8 @@ import dream_agent/outcome.{
   DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded, InvalidStepReply,
   LimitReached, MessageInvalid, MigrationConflict, OwnershipLost, PriceNotSet,
   ProviderFailed, RealModelCallRefused, RecordingMismatch, RunChanged,
-  RunFinished, RunNotFound, SchemaOutOfDate, UnknownAgent, UnknownProvider,
+  RunFinished, RunNotFound, SchemaOutOfDate, StoredInputInvalid,
+  StoredOutputInvalid, UnknownAgent, UnknownProvider,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
@@ -51,6 +53,12 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     ProviderFailed(_, failure) -> provider_failure_to_error(error, failure)
     ConfigInvalid(MissingExecution) ->
       Invalid("Agent needs a model or a stage", error)
+    ConfigInvalid(DuplicateAgentName(_)) ->
+      Conflict("Duplicate active agent name", error)
+    ConfigInvalid(DuplicateProvider(_)) ->
+      Conflict("Duplicate provider name", error)
+    StoredInputInvalid(_) -> Invalid("Invalid stored input", error)
+    StoredOutputInvalid(_) -> Invalid("Invalid stored output", error)
     ConfigInvalid(_) -> Invalid("Invalid schema definition", error)
     AnswerInvalid(_) -> Invalid("Invalid schema input", error)
     MessageInvalid(_) -> Invalid("Invalid journal message", error)

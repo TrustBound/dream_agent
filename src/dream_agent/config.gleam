@@ -1,0 +1,649 @@
+//// Assemble and validate a harness-scoped registry without opening connections.
+//// Register trusted definitions and adapters only. Lookups convey no authority.
+
+import dream_access.{type AgentRef}
+import dream_agent/agent.{
+  type AgentBinding, type ModelDefinition, get_agent, get_agent_ref, get_tools,
+  validate_agent,
+}
+import dream_agent/error.{
+  type AgentError, type Reason, AgentError, agent_error_to_dream_error,
+}
+import dream_agent/failure.{DuplicateAgentName, DuplicateProvider}
+import dream_agent/identity.{type DefinitionVersion}
+import dream_agent/outcome.{
+  AmbiguousAgent, ConfigInvalid, DefinitionUnavailable, StoredInputInvalid,
+  StoredOutputInvalid, UnknownAgent, UnknownProvider,
+}
+import dream_agent/provider.{type Model, type Provider, get_name}
+import dream_agent/tool.{type Tool}
+import dream_agent/turn.{type State, create_mapped_state}
+import dream_errors.{type Error}
+import gleam/dict.{type Dict, get, has_key, insert, new}
+import gleam/dynamic/decode.{type Decoder}
+import gleam/json.{type DecodeError, type Json, parse, to_string}
+import gleam/list.{reverse, try_fold}
+import gleam/option.{None}
+import gleam/result.{map_error, try}
+import gleam/set.{type Set, contains}
+
+/// A reversible JSON representation supplied by the harness.
+pub type Codec(value) {
+  /// Keep the encoder and decoder on the same Gleam type.
+  Codec(encode: fn(value) -> Json, decode: Decoder(value))
+}
+
+/// The version covers the definition and both storage codecs.
+pub type Definition(input, output) {
+  /// Change the version when persisted values change meaning.
+  Definition(
+    version: DefinitionVersion,
+    input: Codec(input),
+    output: Codec(output),
+  )
+}
+
+/// The exact managed identity to recover. A display name cannot select it.
+pub type Pin {
+  /// Use the stable reference within the authorized scope of the registry.
+  Pin(agent: AgentRef, version: DefinitionVersion)
+}
+
+/// Private journal input. Persist these fields under the applicable content policy.
+pub type StoredInput {
+  /// Load the pin from trusted run metadata.
+  StoredInput(pin: Pin, body: String)
+}
+
+/// Private journal output. This is distinct from a request or an approval.
+pub type StoredOutput {
+  /// Keep the producing version with the encoded value.
+  StoredOutput(pin: Pin, body: String)
+}
+
+/// A builder can compose agents with different input and output types.
+pub opaque type Config(services) {
+  /// Service types must agree across all registered tools.
+  Config(providers: List(Provider), candidates: List(Candidate(services)))
+}
+
+/// Immutable lookup tables for a single trusted scope.
+pub opaque type Registry(services) {
+  /// Only an active entry can receive new work.
+  Registry(
+    providers: Dict(String, Provider),
+    active: Dict(AgentRef, Pin),
+    definitions: Dict(Pin, Entry(services)),
+  )
+}
+
+type Selection {
+  Active
+  Historical
+}
+
+type Candidate(services) {
+  Candidate(
+    selection: Selection,
+    pin: Pin,
+    model: Result(ModelDefinition, Error(AgentError)),
+    entry: Entry(services),
+  )
+}
+
+type Entry(services) {
+  Entry(
+    tools: List(Tool(services)),
+    prepare: fn(String, String) ->
+      Result(State(services, StoredOutput), Error(AgentError)),
+  )
+}
+
+type Index(services) {
+  Index(names: Set(String), registry: Registry(services))
+}
+
+/// Begin a pure registration builder. Starting a server is a separate step.
+///
+/// ### Register current and historical definitions <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{
+///   type Definition, type Registry, Codec, Definition, add_agent,
+///   add_historical_agent, add_provider, create_config, validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type DefinitionVersion}
+/// import dream_agent/provider.{type Provider}
+/// import dream_errors.{type Error}
+/// import gleam/dynamic/decode
+/// import gleam/json
+///
+/// pub fn text_definition(
+///   version: DefinitionVersion,
+/// ) -> Definition(String, String) {
+///   let text = Codec(json.string, decode.string)
+///   Definition(version, text, text)
+/// }
+///
+/// pub fn registered(
+///   active: AgentBinding(services, String, String),
+///   previous: AgentBinding(services, String, String),
+///   provider: Provider,
+///   current version: DefinitionVersion,
+///   prior historical: DefinitionVersion,
+/// ) -> Result(Registry(services), Error(AgentError)) {
+///   create_config()
+///   |> add_provider(provider)
+///   |> add_agent(active, definition: text_definition(version))
+///   |> add_historical_agent(previous, definition: text_definition(historical))
+///   |> validate_config
+/// }
+/// ```
+pub fn create_config() -> Config(services) {
+  Config([], [])
+}
+
+/// Supply an adapter under its own name. The builder never sends requests.
+///
+/// ### Register current and historical definitions <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{
+///   type Definition, type Registry, Codec, Definition, add_agent,
+///   add_historical_agent, add_provider, create_config, validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type DefinitionVersion}
+/// import dream_agent/provider.{type Provider}
+/// import dream_errors.{type Error}
+/// import gleam/dynamic/decode
+/// import gleam/json
+///
+/// pub fn text_definition(
+///   version: DefinitionVersion,
+/// ) -> Definition(String, String) {
+///   let text = Codec(json.string, decode.string)
+///   Definition(version, text, text)
+/// }
+///
+/// pub fn registered(
+///   active: AgentBinding(services, String, String),
+///   previous: AgentBinding(services, String, String),
+///   provider: Provider,
+///   current version: DefinitionVersion,
+///   prior historical: DefinitionVersion,
+/// ) -> Result(Registry(services), Error(AgentError)) {
+///   create_config()
+///   |> add_provider(provider)
+///   |> add_agent(active, definition: text_definition(version))
+///   |> add_historical_agent(previous, definition: text_definition(historical))
+///   |> validate_config
+/// }
+/// ```
+pub fn add_provider(
+  config: Config(services),
+  provider: Provider,
+) -> Config(services) {
+  Config(..config, providers: [provider, ..config.providers])
+}
+
+/// Select an active agent. The binding fixes service, input and output types.
+///
+/// ### Register current and historical definitions <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{
+///   type Definition, type Registry, Codec, Definition, add_agent,
+///   add_historical_agent, add_provider, create_config, validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type DefinitionVersion}
+/// import dream_agent/provider.{type Provider}
+/// import dream_errors.{type Error}
+/// import gleam/dynamic/decode
+/// import gleam/json
+///
+/// pub fn text_definition(
+///   version: DefinitionVersion,
+/// ) -> Definition(String, String) {
+///   let text = Codec(json.string, decode.string)
+///   Definition(version, text, text)
+/// }
+///
+/// pub fn registered(
+///   active: AgentBinding(services, String, String),
+///   previous: AgentBinding(services, String, String),
+///   provider: Provider,
+///   current version: DefinitionVersion,
+///   prior historical: DefinitionVersion,
+/// ) -> Result(Registry(services), Error(AgentError)) {
+///   create_config()
+///   |> add_provider(provider)
+///   |> add_agent(active, definition: text_definition(version))
+///   |> add_historical_agent(previous, definition: text_definition(historical))
+///   |> validate_config
+/// }
+/// ```
+pub fn add_agent(
+  config: Config(services),
+  binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+) -> Config(services) {
+  add_candidate(config, binding, definition, Active)
+}
+
+/// Retain the exact version for recovery without adding a new subscription.
+///
+/// ### Register current and historical definitions <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{
+///   type Definition, type Registry, Codec, Definition, add_agent,
+///   add_historical_agent, add_provider, create_config, validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type DefinitionVersion}
+/// import dream_agent/provider.{type Provider}
+/// import dream_errors.{type Error}
+/// import gleam/dynamic/decode
+/// import gleam/json
+///
+/// pub fn text_definition(
+///   version: DefinitionVersion,
+/// ) -> Definition(String, String) {
+///   let text = Codec(json.string, decode.string)
+///   Definition(version, text, text)
+/// }
+///
+/// pub fn registered(
+///   active: AgentBinding(services, String, String),
+///   previous: AgentBinding(services, String, String),
+///   provider: Provider,
+///   current version: DefinitionVersion,
+///   prior historical: DefinitionVersion,
+/// ) -> Result(Registry(services), Error(AgentError)) {
+///   create_config()
+///   |> add_provider(provider)
+///   |> add_agent(active, definition: text_definition(version))
+///   |> add_historical_agent(previous, definition: text_definition(historical))
+///   |> validate_config
+/// }
+/// ```
+pub fn add_historical_agent(
+  config: Config(services),
+  binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+) -> Config(services) {
+  add_candidate(config, binding, definition, Historical)
+}
+
+/// Validate all registrations before handing a registry to a dispatcher.
+/// Registration order never resolves ambiguous names or versions.
+///
+/// ### Register current and historical definitions <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{
+///   type Definition, type Registry, Codec, Definition, add_agent,
+///   add_historical_agent, add_provider, create_config, validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type DefinitionVersion}
+/// import dream_agent/provider.{type Provider}
+/// import dream_errors.{type Error}
+/// import gleam/dynamic/decode
+/// import gleam/json
+///
+/// pub fn text_definition(
+///   version: DefinitionVersion,
+/// ) -> Definition(String, String) {
+///   let text = Codec(json.string, decode.string)
+///   Definition(version, text, text)
+/// }
+///
+/// pub fn registered(
+///   active: AgentBinding(services, String, String),
+///   previous: AgentBinding(services, String, String),
+///   provider: Provider,
+///   current version: DefinitionVersion,
+///   prior historical: DefinitionVersion,
+/// ) -> Result(Registry(services), Error(AgentError)) {
+///   create_config()
+///   |> add_provider(provider)
+///   |> add_agent(active, definition: text_definition(version))
+///   |> add_historical_agent(previous, definition: text_definition(historical))
+///   |> validate_config
+/// }
+/// ```
+pub fn validate_config(
+  config: Config(services),
+) -> Result(Registry(services), Error(AgentError)) {
+  use providers <- try(try_fold(reverse(config.providers), new(), add_adapter))
+  let index = Index(set.new(), Registry(providers, new(), new()))
+  use complete <- try(try_fold(reverse(config.candidates), index, add_entry))
+  Ok(complete.registry)
+}
+
+/// Select the version for new work by the current stable reference.
+///
+/// ### Look up an active version <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/current_pin.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AgentRef}
+/// import dream_agent/config.{type Registry, find_active_pin}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type DefinitionVersion}
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn current_pin(
+///   reference: AgentRef,
+///   registry: Registry(services),
+/// ) -> Result(DefinitionVersion, Error(AgentError)) {
+///   use pin <- try(find_active_pin(reference, registry))
+///   Ok(pin.version)
+/// }
+/// ```
+pub fn find_active_pin(
+  agent: AgentRef,
+  registry: Registry(services),
+) -> Result(Pin, Error(AgentError)) {
+  case get(registry.active, agent) {
+    Ok(pin) -> Ok(pin)
+    Error(Nil) -> Error(create_error(UnknownAgent(agent)))
+  }
+}
+
+/// Resolve a provider from the model selected by the trusted definition.
+///
+/// ### Resolve an adapter for a selected model <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_provider.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{type Registry, find_provider}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/provider.{type Model, get_name}
+/// import dream_errors.{type Error}
+/// import gleam/result.{map}
+///
+/// pub fn registered_provider(
+///   model: Model,
+///   registry: Registry(services),
+/// ) -> Result(String, Error(AgentError)) {
+///   find_provider(model, registry) |> map(get_name)
+/// }
+/// ```
+pub fn find_provider(
+  model: Model,
+  registry: Registry(services),
+) -> Result(Provider, Error(AgentError)) {
+  case get(registry.providers, model.provider) {
+    Ok(adapter) -> Ok(adapter)
+    Error(Nil) -> Error(create_error(UnknownProvider(model.provider)))
+  }
+}
+
+/// Resolve the tools belonging to this exact version. Check permissions separately.
+///
+/// ### Look up the original tools <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/pinned_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{type Pin, type Registry, find_tools}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/tool.{type Tool}
+/// import dream_errors.{type Error}
+///
+/// pub fn pinned_tools(
+///   pin: Pin,
+///   registry: Registry(services),
+/// ) -> Result(List(Tool(services)), Error(AgentError)) {
+///   find_tools(pin, registry)
+/// }
+/// ```
+pub fn find_tools(
+  pin: Pin,
+  registry: Registry(services),
+) -> Result(List(Tool(services)), Error(AgentError)) {
+  use entry <- try(find_entry(pin, registry))
+  Ok(entry.tools)
+}
+
+/// Store the typed input separately from the agent's model-facing description.
+/// Use the trusted registration selected for the run.
+///
+/// ### Encode a typed private input <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/persist_text.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition, type StoredInput, serialize_input}
+///
+/// pub fn persist_text(
+///   value: String,
+///   binding: AgentBinding(services, String, String),
+///   definition: Definition(String, String),
+/// ) -> StoredInput {
+///   serialize_input(value, binding, definition:)
+/// }
+/// ```
+pub fn serialize_input(
+  value: input,
+  binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+) -> StoredInput {
+  StoredInput(
+    Pin(get_agent_ref(binding), definition.version),
+    to_string(definition.input.encode(value)),
+  )
+}
+
+/// Decode with the exact registered version before constructing the initial
+/// local turn. No user-supplied agent, adapter or formatter runs on lookup.
+/// Replay committed steps separately before considering any new effect.
+///
+/// ### Restore a turn under its original registration <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recover_turn.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   type Registry, type StoredInput, type StoredOutput, restore_state,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/turn.{type State}
+/// import dream_errors.{type Error}
+///
+/// pub fn recover_turn(
+///   input: StoredInput,
+///   registry: Registry(services),
+///   reference reference: String,
+/// ) -> Result(State(services, StoredOutput), Error(AgentError)) {
+///   restore_state(input, registry, reference:)
+/// }
+/// ```
+pub fn restore_state(
+  input: StoredInput,
+  registry: Registry(services),
+  reference reference: String,
+) -> Result(State(services, StoredOutput), Error(AgentError)) {
+  use entry <- try(find_entry(input.pin, registry))
+  entry.prepare(input.body, reference)
+}
+
+/// Decode a stored result only with its matching trusted binding and version.
+///
+/// ### Read a typed private output <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/read_text.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{
+///   type Definition, type StoredOutput, deserialize_output,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn read_text(
+///   value: StoredOutput,
+///   binding: AgentBinding(services, String, String),
+///   definition: Definition(String, String),
+/// ) -> Result(String, Error(AgentError)) {
+///   deserialize_output(value, binding, definition:)
+/// }
+/// ```
+pub fn deserialize_output(
+  value: StoredOutput,
+  binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+) -> Result(output, Error(AgentError)) {
+  case value.pin == Pin(get_agent_ref(binding), definition.version) {
+    False -> Error(create_error(DefinitionUnavailable))
+    True ->
+      parse(value.body, definition.output.decode)
+      |> map_error(output_failure_to_error)
+  }
+}
+
+fn add_candidate(
+  config: Config(services),
+  binding: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+  selection: Selection,
+) -> Config(services) {
+  let agent = get_agent(binding)
+  // Only this stored callback owns the heterogeneous binding and its codecs.
+  let entry =
+    Entry(get_tools(agent), fn(body, reference) {
+      restore_turn(body, reference, binding, definition)
+    })
+  let candidate =
+    Candidate(
+      selection,
+      Pin(get_agent_ref(binding), definition.version),
+      validate_agent(agent),
+      entry,
+    )
+  Config(..config, candidates: [candidate, ..config.candidates])
+}
+
+fn restore_turn(
+  body: String,
+  reference: String,
+  binding: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+) -> Result(State(services, StoredOutput), Error(AgentError)) {
+  use value <- try(
+    parse(body, definition.input.decode) |> map_error(input_failure_to_error),
+  )
+  // The turn stores the output conversion until a typed result exists.
+  Ok(
+    create_mapped_state(
+      get_agent(binding),
+      input: value,
+      reference: reference,
+      transform: fn(result) { serialize_output(result, binding, definition) },
+    ),
+  )
+}
+
+fn serialize_output(
+  result: output,
+  binding: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+) -> StoredOutput {
+  StoredOutput(
+    Pin(get_agent_ref(binding), definition.version),
+    to_string(definition.output.encode(result)),
+  )
+}
+
+fn add_adapter(
+  providers: Dict(String, Provider),
+  provider: Provider,
+) -> Result(Dict(String, Provider), Error(AgentError)) {
+  let name = get_name(provider)
+  case has_key(providers, name) {
+    True -> Error(create_error(ConfigInvalid(DuplicateProvider(name))))
+    False -> Ok(insert(providers, name, provider))
+  }
+}
+
+fn add_entry(
+  index: Index(services),
+  candidate: Candidate(services),
+) -> Result(Index(services), Error(AgentError)) {
+  use model <- try(candidate.model)
+  use _ <- try(find_provider(model.model, index.registry))
+  use checked <- try(add_selection(index, candidate, model.name))
+  let registry = checked.registry
+  case has_key(registry.definitions, candidate.pin) {
+    True -> Error(create_error(AmbiguousAgent(candidate.pin.agent)))
+    False ->
+      Ok(
+        Index(
+          ..checked,
+          registry: Registry(
+            ..registry,
+            definitions: insert(
+              registry.definitions,
+              candidate.pin,
+              candidate.entry,
+            ),
+          ),
+        ),
+      )
+  }
+}
+
+fn add_selection(
+  index: Index(services),
+  candidate: Candidate(services),
+  name: String,
+) -> Result(Index(services), Error(AgentError)) {
+  case candidate.selection {
+    Historical -> Ok(index)
+    Active -> add_active(index, candidate.pin, name)
+  }
+}
+
+fn add_active(
+  index: Index(services),
+  pin: Pin,
+  name: String,
+) -> Result(Index(services), Error(AgentError)) {
+  case has_key(index.registry.active, pin.agent), contains(index.names, name) {
+    True, _ -> Error(create_error(AmbiguousAgent(pin.agent)))
+    _, True -> Error(create_error(ConfigInvalid(DuplicateAgentName(name))))
+    False, False ->
+      Ok(Index(
+        set.insert(index.names, name),
+        Registry(
+          ..index.registry,
+          active: insert(index.registry.active, pin.agent, pin),
+        ),
+      ))
+  }
+}
+
+fn find_entry(
+  pin: Pin,
+  registry: Registry(services),
+) -> Result(Entry(services), Error(AgentError)) {
+  case get(registry.definitions, pin) {
+    Ok(entry) -> Ok(entry)
+    Error(Nil) -> Error(create_error(DefinitionUnavailable))
+  }
+}
+
+fn input_failure_to_error(failure: DecodeError) -> Error(AgentError) {
+  create_error(StoredInputInvalid(failure))
+}
+
+fn output_failure_to_error(failure: DecodeError) -> Error(AgentError) {
+  create_error(StoredOutputInvalid(failure))
+}
+
+fn create_error(reason: Reason) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(None, None, reason))
+}
