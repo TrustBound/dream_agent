@@ -5,17 +5,12 @@
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
+import dream_agent/internal/provider/value.{build_json_decoder}
 import dream_agent/outcome.{MessageInvalid}
 import dream_errors.{type Error}
 import gleam/bit_array.{base64_decode, base64_encode, bit_size}
-import gleam/dynamic/decode.{
-  type Decoder, failure, field, identity, list, map, one_of, optional, recursive,
-  success,
-}
-import gleam/json.{
-  type DecodeError, type Json, array, null, object, parse, preprocessed_array,
-  to_string,
-}
+import gleam/dynamic/decode.{type Decoder, failure, field, list, success}
+import gleam/json.{type DecodeError, type Json, array, object, parse, to_string}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error}
 
@@ -449,26 +444,6 @@ fn build_provider_decoder() -> Decoder(ProviderData) {
   use kind <- field("kind", decode.string)
   use payload <- field("payload", build_json_decoder())
   success(ProviderData(provider, kind, payload))
-}
-
-fn build_json_decoder() -> Decoder(Json) {
-  let child = recursive(build_json_decoder)
-  let value =
-    one_of(map(decode.string, json.string), or: [
-      map(decode.int, json.int),
-      map(decode.float, json.float),
-      map(decode.bool, json.bool),
-      map(list(child), preprocessed_array),
-      map(decode.dict(decode.string, child), json.dict(_, identity, identity)),
-    ])
-  map(optional(value), optional_to_json)
-}
-
-fn optional_to_json(value: Option(Json)) -> Json {
-  case value {
-    None -> null()
-    Some(item) -> item
-  }
 }
 
 fn build_result_decoder() -> Decoder(ToolResult) {

@@ -99,6 +99,10 @@ pub type ProviderFailure {
   ConnectionFailed(message: String)
   /// A stream was interrupted and work may have occurred.
   StreamBroken(message: String)
+  /// The provider returned an error within an established stream.
+  StreamRejected(code: String, message: String)
+  /// The JSON error may contain private data. Keep it in developer diagnostics.
+  InvalidProviderData(reason: DecodeError)
   /// The adapter could not interpret the response.
   ResponseUnreadable(message: String)
   /// The request names a different adapter.

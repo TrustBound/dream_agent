@@ -1,6 +1,7 @@
 //// Run every public suite with native line coverage.
 
 import dream_agent/agent_test
+import dream_agent/anthropic_stream_test
 import dream_agent/anthropic_test
 import dream_agent/config_test
 import dream_agent/error_test
@@ -28,6 +29,7 @@ pub fn main() {
   runner.new([
     agent_test.tests(),
     anthropic_test.tests(),
+    anthropic_stream_test.tests(),
     config_test.tests(),
     error_test.tests(),
     outcome_test.tests(),
