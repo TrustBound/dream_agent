@@ -20,6 +20,7 @@ import dream_agent/message_test
 import dream_agent/migration_test
 import dream_agent/mock_model_test
 import dream_agent/money_test
+import dream_agent/offline_test
 import dream_agent/openai_state_test
 import dream_agent/openai_stream_test
 import dream_agent/openai_test
@@ -74,6 +75,7 @@ pub fn main() {
     mock_model_test.tests(),
     money_test.tests(),
     question_test.tests(),
+    offline_test.tests(),
     recorder_test.tests(),
     replay_test.tests(),
     schema_test.tests(),

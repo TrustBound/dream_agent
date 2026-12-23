@@ -9,10 +9,14 @@ import dream_agent/internal/recorder/recording.{
   type Entry, create_entry, deserialize_entries, serialize_entries,
 }
 import dream_agent/message.{type Message}
-import dream_agent/outcome.{type Reason}
+import dream_agent/outcome.{
+  type Reason, PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped,
+  RealModelCallRefused,
+}
 import dream_agent/protection.{type Secrets}
 import dream_agent/provider.{
-  type ModelRequest, type ModelResponse, type ToolDefinition,
+  type Capabilities, type ModelRequest, type ModelResponse, type Provider,
+  type ToolDefinition, create_fixture_provider,
 }
 import gleam/erlang/process.{
   type Down, type Monitor, type Pid, type Selector, type Subject,
@@ -101,7 +105,7 @@ type Plan {
 }
 
 type Command {
-  Prepare(Input, Subject(Result(Plan, RecordingFault)))
+  Prepare(Input, Subject(Result(Plan, Reason)))
   Save(entry: Entry, reply: Subject(Result(Nil, RecordingFault)))
   Close(Subject(Result(Nil, RecordingFault)))
   OwnerExited
@@ -158,6 +162,31 @@ pub fn start_recorder(
   Ok(Recorder(pid, receive_forever(ready)))
 }
 
+/// Register a playback-only provider. No live sender is accepted.
+/// Record and Passthrough refuse model calls through this provider.
+///
+/// ### Serve a recording without a live fallback <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/playback_provider.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/provider.{type Capabilities, type Provider}
+/// import dream_agent/recorder.{type Recorder, create_playback_provider}
+///
+/// pub fn playback_provider(
+///   active: Recorder,
+///   describe: fn(String) -> Capabilities,
+/// ) -> Provider {
+///   create_playback_provider(active, name: "example", describe:)
+/// }
+/// ```
+pub fn create_playback_provider(
+  recorder: Recorder,
+  name name: String,
+  describe describe: fn(String) -> Capabilities,
+) -> Provider {
+  // The fixture stores its recorder for subsequent requests.
+  create_fixture_provider(name:, answer: run_playback(_, recorder), describe:)
+}
+
 /// Return the recorded outcome or call the live function in this caller.
 /// The inner result preserves provider failures. The outer result describes
 /// recorder failures. Complete all calls before closing the recorder.
@@ -191,8 +220,7 @@ pub fn run_recorded(
   recorder: Recorder,
   live live: fn(ModelRequest) -> Answer,
 ) -> Result(Answer, RecordingFault) {
-  let input = Input(request.messages, request.tools)
-  use plan <- try(run_command(recorder, Prepare(input, _)))
+  use plan <- try(get_plan(request, recorder) |> map_error(reason_to_fault))
   run_plan(plan, request, recorder, live)
 }
 
@@ -244,7 +272,32 @@ pub fn create_monitor(recorder: Recorder) -> Monitor {
 /// }
 /// ```
 pub fn stop_recorder(recorder: Recorder) -> Result(Nil, RecordingFault) {
-  run_command(recorder, Close)
+  run_command(recorder, Close, RecorderStopped)
+}
+
+fn run_playback(
+  request: ModelRequest,
+  recorder: Recorder,
+) -> Result(Answer, Reason) {
+  use plan <- try(get_plan(request, recorder))
+  case plan {
+    UseAnswer(answer) -> Ok(answer)
+    UseLive | Capture -> Error(RealModelCallRefused)
+  }
+}
+
+fn get_plan(request: ModelRequest, recorder: Recorder) -> Result(Plan, Reason) {
+  let input = Input(request.messages, request.tools)
+  run_command(recorder, Prepare(input, _), PlaybackStopped)
+}
+
+fn reason_to_fault(reason: Reason) -> RecordingFault {
+  case reason {
+    PlaybackStopped -> RecorderStopped
+    PlaybackExhausted -> RecordingExhausted
+    PlaybackKeyConflict -> SecretKeyConflict
+    _ -> WrongRequest(reason)
+  }
 }
 
 fn run_plan(
@@ -289,12 +342,10 @@ fn create_exchange(
   selection: Match,
   secrets: Secrets,
 ) -> Result(Exchange, RecordingFault) {
-  use key <- try(build_key(
-    Input(entry.messages, entry.tools),
-    selection,
-    secrets,
-    Saved,
-  ))
+  use key <- try(
+    build_key(Input(entry.messages, entry.tools), selection, secrets, Saved)
+    |> map_error(reason_to_fault),
+  )
   Ok(Exchange(key, entry.reply))
 }
 
@@ -303,13 +354,13 @@ fn build_key(
   selection: Match,
   secrets: Secrets,
   origin: Origin,
-) -> Result(Key, RecordingFault) {
+) -> Result(Key, Reason) {
   let selected = case selection {
     MessagesAndTools -> input
     LastMessageOnly -> Input(get_last_messages(input.messages), [])
   }
   create_key(selected.messages, selected.tools, secrets, origin)
-  |> map_error(create_conflict)
+  |> map_error(create_playback_conflict)
 }
 
 fn get_last_messages(messages: List(Message)) -> List(Message) {
@@ -347,13 +398,12 @@ fn run_session(selector: Selector(Command), session: Session) -> Nil {
 fn handle_plan(
   session: Session,
   input: Input,
-  reply: Subject(Result(Plan, RecordingFault)),
+  reply: Subject(Result(Plan, Reason)),
 ) -> Session {
   case session.mode {
     Saving(..) -> apply_plan(session, reply, Ok(Capture))
     Passing -> apply_plan(session, reply, Ok(UseLive))
-    Playing(_, _, _, []) ->
-      apply_plan(session, reply, Error(RecordingExhausted))
+    Playing(_, _, _, []) -> apply_plan(session, reply, Error(PlaybackExhausted))
     Playing(selection, secrets, position, [first, ..rest]) ->
       handle_match(
         session,
@@ -372,19 +422,12 @@ fn match_input(
   position: Int,
   first: Exchange,
   rest: List(Exchange),
-) -> Result(Nil, RecordingFault) {
+) -> Result(Nil, Reason) {
   use actual <- try(build_key(input, selection, secrets, Incoming))
   case actual == first.key {
     True -> Ok(Nil)
     False ->
-      Error(
-        WrongRequest(create_mismatch(
-          actual,
-          first.key,
-          map(rest, get_key),
-          position,
-        )),
-      )
+      Error(create_mismatch(actual, first.key, map(rest, get_key), position))
   }
 }
 
@@ -394,10 +437,10 @@ fn get_key(exchange: Exchange) -> Key {
 
 fn handle_match(
   session: Session,
-  reply: Subject(Result(Plan, RecordingFault)),
+  reply: Subject(Result(Plan, Reason)),
   answer: Answer,
   next: Source,
-  result: Result(Nil, RecordingFault),
+  result: Result(Nil, Reason),
 ) -> Session {
   case result {
     Ok(Nil) -> apply_plan(Session(next, []), reply, Ok(UseAnswer(answer)))
@@ -407,8 +450,8 @@ fn handle_match(
 
 fn apply_plan(
   session: Session,
-  reply: Subject(Result(Plan, RecordingFault)),
-  plan: Result(Plan, RecordingFault),
+  reply: Subject(Result(Plan, Reason)),
+  plan: Result(Plan, Reason),
 ) -> Session {
   send(reply, plan)
   session
@@ -428,7 +471,13 @@ fn save_answer(
   request: ModelRequest,
   answer: Answer,
 ) -> Result(Answer, RecordingFault) {
-  case run_command(recorder, Save(create_entry(request, answer), _)) {
+  case
+    run_command(
+      recorder,
+      Save(create_entry(request, answer), _),
+      RecorderStopped,
+    )
+  {
     Ok(Nil) -> Ok(answer)
     Error(reason) -> Error(Interrupted(answer, reason))
   }
@@ -456,18 +505,24 @@ fn save_file(
 
 fn run_command(
   recorder: Recorder,
-  command: fn(Subject(Result(value, RecordingFault))) -> Command,
-) -> Result(value, RecordingFault) {
+  command: fn(Subject(Result(value, failure))) -> Command,
+  closed: failure,
+) -> Result(value, failure) {
   let reply = new_subject()
   let watcher = create_monitor(recorder)
   let selector =
     new_selector()
     |> select(reply)
-    |> select_specific_monitor(watcher, handle_recorder_exit)
+    // The selector stores the typed exit response for this command.
+    |> select_specific_monitor(watcher, handle_recorder_exit(_, closed))
   send(recorder.inbox, command(reply))
   let result = selector_receive_forever(selector)
   demonitor_process(watcher)
   result
+}
+
+fn create_playback_conflict(_reason: Nil) -> Reason {
+  PlaybackKeyConflict
 }
 
 fn create_conflict(_reason: Nil) -> RecordingFault {
@@ -478,8 +533,11 @@ fn handle_owner_exit(_down: Down) -> Command {
   OwnerExited
 }
 
-fn handle_recorder_exit(_down: Down) -> Result(value, RecordingFault) {
-  Error(RecorderStopped)
+fn handle_recorder_exit(
+  _down: Down,
+  closed: failure,
+) -> Result(value, failure) {
+  Error(closed)
 }
 
 @external(erlang, "dream_agent_recording_ffi", "load_bytes")

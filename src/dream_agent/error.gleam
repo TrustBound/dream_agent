@@ -14,10 +14,10 @@ import dream_agent/outcome.{
   ConfigInvalid, ContentRemoved, CopyFailed, DecisionChanged, DecisionClosed,
   DecisionNotFound, DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded,
   HistoryDenied, InvalidStepReply, LimitReached, MessageInvalid,
-  MigrationConflict, OwnershipLost, PriceNotSet, ProviderFailed,
-  RealModelCallRefused, RecordingMismatch, RunChanged, RunFinished, RunNotFound,
-  SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid, UnknownAgent,
-  UnknownProvider,
+  MigrationConflict, OwnershipLost, PlaybackExhausted, PlaybackKeyConflict,
+  PlaybackStopped, PriceNotSet, ProviderFailed, RealModelCallRefused,
+  RecordingMismatch, RunChanged, RunFinished, RunNotFound, SchemaOutOfDate,
+  StoredInputInvalid, StoredOutputInvalid, UnknownAgent, UnknownProvider,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
@@ -113,6 +113,9 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     ExposureUnbounded -> Failed("Cost exposure has no trustworthy bound", error)
     LimitReached(_) -> Failed("Execution reached a limit", error)
     RealModelCallRefused -> Failed("Real model call refused", error)
+    PlaybackExhausted -> Failed("Recording exhausted", error)
+    PlaybackStopped -> Unavailable("Playback stopped", error)
+    PlaybackKeyConflict -> Invalid("Protected recording keys collide", error)
     RecordingMismatch(_, _) ->
       Failed("Recording does not match the request", error)
   }

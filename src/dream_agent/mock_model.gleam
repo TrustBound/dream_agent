@@ -5,10 +5,11 @@ import dream_agent/failure.{
   type ProviderFailure, ScriptExhausted, ScriptStopped, UnexpectedRequest,
 }
 import dream_agent/message.{AssistantText, ToolUse}
+import dream_agent/outcome.{type Reason}
 import dream_agent/provider.{
   type Capabilities, type Model, type ModelOptions, type ModelRequest,
   type ModelResponse, type Provider, EndOfTurn, Model, ModelResponse,
-  ToolUseRequested, create_settings, provider,
+  ToolUseRequested, create_fixture_provider,
 }
 import dream_agent/usage.{type Usage}
 import gleam/erlang/process.{
@@ -133,10 +134,9 @@ pub fn create_mock_provider(
   describe describe: fn(String) -> Capabilities,
 ) -> Provider {
   // The provider stores its adapter callback with the script it draws from.
-  provider(
+  create_fixture_provider(
     name: provider_name,
-    settings: create_settings(),
-    send: fn(_settings, request, _events) { run_exchange(script, request) },
+    answer: run_reply(script, _),
     describe:,
   )
 }
@@ -270,6 +270,13 @@ fn match_exchange(
       exchanges,
     )
   }
+}
+
+fn run_reply(
+  script: Script,
+  request: ModelRequest,
+) -> Result(Result(ModelResponse, ProviderFailure), Reason) {
+  Ok(run_exchange(script, request))
 }
 
 fn run_exchange(

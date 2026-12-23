@@ -222,6 +222,12 @@ pub type Reason {
   LimitReached(Limit)
   /// Real model call refused.
   RealModelCallRefused
+  /// No further recorded exchange is available.
+  PlaybackExhausted
+  /// The recorder stopped before returning the requested exchange.
+  PlaybackStopped
+  /// Two protected fields in a request share a key.
+  PlaybackKeyConflict
   /// Recording does not match the request.
   RecordingMismatch(expected: String, nearest: String)
 }
