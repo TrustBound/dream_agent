@@ -15,7 +15,10 @@ import dream_agent/outcome.{
   AmbiguousAgent, ConfigInvalid, DefinitionUnavailable, StoredInputInvalid,
   StoredOutputInvalid, UnknownAgent, UnknownProvider,
 }
-import dream_agent/provider.{type Model, type Provider, get_name}
+import dream_agent/protection.{type Secrets, add_text, create_secrets}
+import dream_agent/provider.{
+  type Model, type Provider, add_header_secrets, get_name,
+}
 import dream_agent/tool.{type Tool}
 import dream_agent/turn.{type State, create_mapped_state}
 import dream_errors.{type Error}
@@ -64,7 +67,11 @@ pub type StoredOutput {
 /// A builder can compose agents with different input and output types.
 pub opaque type Config(services) {
   /// Service types must agree across all registered tools.
-  Config(providers: List(Provider), candidates: List(Candidate(services)))
+  Config(
+    providers: List(Provider),
+    candidates: List(Candidate(services)),
+    secrets: Secrets,
+  )
 }
 
 /// Immutable lookup tables for a single trusted scope.
@@ -74,6 +81,7 @@ pub opaque type Registry(services) {
     providers: Dict(String, Provider),
     active: Dict(AgentRef, Pin),
     definitions: Dict(Pin, Entry(services)),
+    secrets: Secrets,
   )
 }
 
@@ -142,7 +150,7 @@ type Index(services) {
 /// }
 /// ```
 pub fn create_config() -> Config(services) {
-  Config([], [])
+  Config([], [], create_secrets())
 }
 
 /// Supply an adapter under its own name. The builder never sends requests.
@@ -187,7 +195,11 @@ pub fn add_provider(
   config: Config(services),
   provider: Provider,
 ) -> Config(services) {
-  Config(..config, providers: [provider, ..config.providers])
+  Config(
+    ..config,
+    providers: [provider, ..config.providers],
+    secrets: add_header_secrets(config.secrets, provider),
+  )
 }
 
 /// Select an active agent. The binding fixes service, input and output types.
@@ -325,7 +337,8 @@ pub fn validate_config(
   config: Config(services),
 ) -> Result(Registry(services), Error(AgentError)) {
   use providers <- try(try_fold(reverse(config.providers), new(), add_adapter))
-  let index = Index(set.new(), Registry(providers, new(), new()))
+  let index =
+    Index(set.new(), Registry(providers, new(), new(), config.secrets))
   use complete <- try(try_fold(reverse(config.candidates), index, add_entry))
   Ok(complete.registry)
 }
@@ -503,6 +516,75 @@ pub fn deserialize_output(
       parse(value.body, definition.output.decode)
       |> map_error(output_failure_to_error)
   }
+}
+
+/// Name sensitive text in this scope. Register rotated credentials before
+/// processing their outputs. Provider secret headers are registered on add.
+///
+/// ### Register private text in one scope <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/protected_registry.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   type Registry, add_provider, add_secret_text, create_config, get_secrets,
+///   validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/protection.{remove_secrets}
+/// import dream_agent/provider.{type Provider}
+/// import dream_errors.{type Error}
+///
+/// pub fn protected_registry(
+///   provider: Provider,
+///   token: String,
+/// ) -> Result(Registry(services), Error(AgentError)) {
+///   create_config()
+///   |> add_secret_text(token)
+///   |> add_provider(provider)
+///   |> validate_config
+/// }
+///
+/// pub fn protected_text(text: String, registry: Registry(services)) -> String {
+///   remove_secrets(text, get_secrets(registry))
+/// }
+/// ```
+pub fn add_secret_text(
+  config: Config(services),
+  value: String,
+) -> Config(services) {
+  Config(..config, secrets: add_text(config.secrets, value))
+}
+
+/// Obtain the opaque filter for this scope. Use it before writing any
+/// journal, event, error or recording text, including failed operations.
+///
+/// ### Register private text in one scope <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/protected_registry.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   type Registry, add_provider, add_secret_text, create_config, get_secrets,
+///   validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/protection.{remove_secrets}
+/// import dream_agent/provider.{type Provider}
+/// import dream_errors.{type Error}
+///
+/// pub fn protected_registry(
+///   provider: Provider,
+///   token: String,
+/// ) -> Result(Registry(services), Error(AgentError)) {
+///   create_config()
+///   |> add_secret_text(token)
+///   |> add_provider(provider)
+///   |> validate_config
+/// }
+///
+/// pub fn protected_text(text: String, registry: Registry(services)) -> String {
+///   remove_secrets(text, get_secrets(registry))
+/// }
+/// ```
+pub fn get_secrets(registry: Registry(services)) -> Secrets {
+  registry.secrets
 }
 
 fn add_candidate(

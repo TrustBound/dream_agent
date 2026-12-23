@@ -263,6 +263,16 @@ def check_wakeup_listener(psql, env, support):
     print("Verified LISTEN before discovery, transaction rollback, empty coalesced hints, release, missed signals and reconnect")
 
 
+def check_protected_outputs(psql, env, support):
+    # Only filtered, synthetic values may reach the disposable store.
+    passed, failed = subprocess.check_output(
+        ["gleam", "run", "-m", "protection_fixture"], cwd=ROOT, env=env, text=True
+    ).splitlines()
+    fixture = (ROOT / "test/sql/protected_outputs.sql").read_text()
+    subprocess.run(psql + ["-v", f"passed={passed}", "-v", f"failed={failed}"],
+                   input=support + fixture, text=True, env=env, check=True)
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -290,6 +300,7 @@ def check_schema(psql, env):
             execute(support + (ROOT / "test/sql/reload_driver.sql").read_text())
     check_wakeup_listener(psql, env, support)
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
+    check_protected_outputs(psql, env, support)
     for _, down in reversed(migrations):
         migrate(down)
     execute((ROOT / "test/sql/removed.sql").read_text())

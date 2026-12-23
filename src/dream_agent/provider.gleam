@@ -18,13 +18,15 @@ import dream_agent/internal/provider/sse.{
 import dream_agent/limit.{type SpendMode}
 import dream_agent/message.{type AssistantPart, type Message}
 import dream_agent/outcome.{ProviderFailed}
+import dream_agent/protection.{type Secrets, add_text}
 import dream_agent/usage.{type Usage}
 import dream_errors.{type Error, get_cause}
 import gleam/erlang/process.{type Subject}
 import gleam/json.{type Json}
-import gleam/list.{reverse, try_fold}
+import gleam/list.{fold, reverse, try_fold}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
+import gleam/string.{lowercase, split_once, trim}
 import gleam/time/timestamp.{type Timestamp}
 
 /// One proposed billable invocation. Allocate a fresh ID for another
@@ -726,6 +728,31 @@ pub fn run_attempt(
   }
 }
 
+/// Register a provider's private header values without returning its settings.
+/// Authorization bearer tokens are also protected on their own.
+///
+/// ### Protect an assembled field before JSON encoding <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/protected_field.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/protection.{add_text, create_secrets, remove_secrets}
+/// import dream_agent/provider.{type Provider, add_header_secrets}
+/// import gleam/json.{type Json, string}
+/// import gleam/string.{concat}
+///
+/// pub fn protected_field(
+///   chunks: List(String),
+///   provider: Provider,
+///   token token: String,
+/// ) -> Json {
+///   let secrets =
+///     create_secrets() |> add_text(token) |> add_header_secrets(provider)
+///   concat(chunks) |> remove_secrets(secrets) |> string
+/// }
+/// ```
+pub fn add_header_secrets(secrets: Secrets, provider: Provider) -> Secrets {
+  fold(provider.settings.secret_headers, secrets, add_header)
+}
+
 fn validate_route(
   request: ModelRequest,
   provider: Provider,
@@ -884,4 +911,21 @@ fn apply_event(
 ) -> Result(EventStream(state, output), ProviderFailure) {
   use progress <- try(stream.handle(state, event))
   Ok(EventStream(..stream, step: progress))
+}
+
+fn add_header(secrets: Secrets, header: #(String, String)) -> Secrets {
+  let #(name, value) = header
+  let registered = add_text(secrets, value)
+  case lowercase(name) {
+    "authorization" | "proxy-authorization" ->
+      add_authorization(registered, trim(value))
+    _ -> registered
+  }
+}
+
+fn add_authorization(secrets: Secrets, value: String) -> Secrets {
+  case split_once(value, on: " ") {
+    Ok(#(_scheme, token)) -> add_text(secrets, trim(token))
+    Error(Nil) -> secrets
+  }
 }

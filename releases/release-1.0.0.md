@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Protect complete output fields and span labels with scoped secret filtering. Provider secret headers join the filter on registration.
 - Preserve the cause, trigger, target and acceptance time of a wake-up as its disposition changes. Migration 14 adds a scoped enqueue function and protects the initial tree binding.
 - Discover pending wake-ups on startup, reconnect and readiness changes. Migration 13 adds transaction-bound, payload-free PostgreSQL notifications and a scoped discovery function.
 - Connect Claude and Converse streaming models through create_bedrock_provider with injected credentials, clock, model features and transport. Exhaustive RequestFault matches need UnsupportedTools, UnsupportedEffort and UnsupportedImage.
