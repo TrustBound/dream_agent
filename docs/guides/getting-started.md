@@ -38,6 +38,14 @@ Use the opaque subscriber UUID in `agent_ref`. Resolve the session by organizati
 
 Under the current tree lease, insert the new run with `caused_by_message` and bind its pending delivery in the same transaction. The database checks the organization, message, subscriber, session and run together at commit. A rollback leaves the original delivery pending. The dispatcher still owns admission, ordering, wake-ups and any related feed entries. Applying the migration starts no work.
 
+The tenth migration, `10_journal_batches.sql`, adds two ways to flush a collected batch. In both, pass the ordered arrays of `agent_batch_start` and `agent_batch_finish`. Use explicit empty arrays for absent work or effects. Each item keeps its trusted organization, run, original worker and generation from collection. A stale claim, duplicate finish or invalid related fact aborts the entire batch. The two arrays of step rows follow the respective input orders. Only a previously committed start can finish.
+
+Use `agent_flush_journal` inside a transaction to combine the journal writes with authorization, reservations or other required changes. Use transaction-local scope and a trusted database role. Keep the returned rows private and provisional. Release them to callers and allow dispatch only after a successful commit.
+
+For an independent flush, a trusted runtime connection can use a [top-level CALL](https://www.postgresql.org/docs/current/sql-call.html) to `agent_commit_journal`. Supply the two input arrays and null placeholders for its two outputs. The procedure sets runtime scope locally for the existing `agent_runtime` role and commits before returning either array. Both entry points preserve invoker privileges and row security. Report a rejected transaction to every affected caller. If the connection fails around commit, reconcile durable evidence before deciding whether to repeat any operation.
+
+The host still owns admission, collection, caller notification and reconciliation. These SQL routines schedule no work and choose no batch size or interval.
+
 Keep the organization predicate in each user query. Bind `dream_agent.organization` transaction-locally on connections without superuser or row-security bypass privileges. Only the trusted `agent_runtime` role with transaction-local `dream_agent.scope` set to `runtime` receives the cross-organization path. The application provisions its roles and grants. The host must confine journal writes to trusted code. Direct table writes do not validate worker ownership. See [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
 
 One dollar is 1,000,000 microdollars. Add charges before converting. The sample conversion counts whole credits and discards a partial credit by integer division. Supply a different function to choose different rounding. Persist the original amount alongside the converted result for audit.

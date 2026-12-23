@@ -114,6 +114,62 @@ def check_writer_locks(psql, env, support):
     print("Verified tree and session locks and commit visibility from another connection")
 
 
+def check_journal_batches(psql, env, helpers):
+    inspect = helpers + (ROOT / "test/sql/inspect_batch.sql").read_text()
+
+    def observe(expected):
+        check = subprocess.run(psql, env=env, input=inspect, text=True,
+                               stdout=subprocess.PIPE, check=True)
+        if check.stdout.strip() != expected:
+            raise SystemExit(f"Unexpected batch visibility {check.stdout!r}")
+
+    before = "3|0|0|0|0|0"
+    # A successful flush inside a transaction is provisional. Disconnect
+    # before COMMIT, then check again on an independent connection.
+    with subprocess.Popen(psql, env=env, text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as writer:
+        try:
+            writer.stdin.write(helpers + """
+                BEGIN;
+                SET LOCAL ROLE agent_runtime;
+                SET LOCAL dream_agent.scope = 'runtime';
+                SELECT cardinality(started), cardinality(finished)
+                  FROM agent_flush_journal(pg_temp.queued_starts(), pg_temp.queued_finishes());
+            """)
+            writer.stdin.flush()
+            if writer.stdout.readline().strip() != "2|3":
+                raise SystemExit("The writer failed before staging the mixed batch")
+            observe(before)
+        finally:
+            writer.stdin.close()
+        if writer.wait():
+            raise SystemExit("Unexpected exception in the interrupted writer")
+    observe(before)
+
+    # Only the throwaway database gets this deferred failure. Check for a
+    # late constraint error and ensure the standalone CALL sent no receipts.
+    subprocess.run(psql, env=env, text=True, check=True, input="""
+        SET ROLE fixture_migrator;
+        CREATE CONSTRAINT TRIGGER fixture_refuse_commit AFTER INSERT ON agent_wakeups
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION agent_preserve_fact();
+    """)
+    failed = subprocess.run(psql, env=env, text=True, capture_output=True, input=helpers + """
+        SET ROLE agent_runtime;
+        CALL agent_commit_journal(pg_temp.queued_starts(), pg_temp.queued_finishes(), NULL, NULL);
+    """)
+    if not failed.returncode or failed.stdout or "Historical records are immutable" not in failed.stderr:
+        raise SystemExit(f"Expected a failed commit without receipts: {failed.stdout!r} {failed.stderr!r}")
+    observe(before)
+    subprocess.run(psql, env=env, text=True, check=True, input="""
+        SET ROLE fixture_migrator;
+        DROP TRIGGER fixture_refuse_commit ON agent_wakeups;
+    """)
+    subprocess.run(psql, env=env, text=True, check=True,
+                   input=helpers + (ROOT / "test/sql/commit_batch.sql").read_text())
+    observe("2|3|3|6|3|3")
+    print("Verified disconnection, deferred batch failure and committed visibility")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -129,7 +185,12 @@ def check_schema(psql, env):
     support = (ROOT / "test/sql/support.sql").read_text()
     for file, (up, _) in zip(files, migrations):
         migrate(up)
-        execute(support + (ROOT / "test/sql" / file.name).read_text())
+        helpers = support
+        if file.name == "10_journal_batches.sql":
+            helpers += (ROOT / "test/sql/batch_support.sql").read_text()
+        execute(helpers + (ROOT / "test/sql" / file.name).read_text())
+        if file.name == "10_journal_batches.sql":
+            check_journal_batches(psql, env, helpers)
         if file.name == "4_journal_transactions.sql":
             check_writer_locks(psql, env, support)
         if file.name == "7_driver_state.sql":

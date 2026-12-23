@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Flush journal batches under row security and check each tree claim before returning committed step receipts. Durable installations need migration 10.
 - Encode Anthropic structured replies and per-tool strict inputs while retaining local schema checks.
 - Preserve opaque Anthropic signatures and redacted blocks across authorized private journal round trips.
 - Read streamed Anthropic text and tool replies with explicit stop reasons and cumulative usage.
