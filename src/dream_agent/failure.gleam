@@ -1,7 +1,8 @@
-//// Machine-readable causes of definition and input errors.
+//// Machine-readable causes of definition, input and provider errors.
 
 import gleam/dynamic/decode.{type DecodeError as TypeError}
 import gleam/json.{type DecodeError}
+import gleam/option.{type Option}
 
 /// A problem in a definition supplied by the caller.
 pub type ConfigFault {
@@ -41,4 +42,29 @@ pub type InputFault {
 pub type SchemaFault {
   /// An empty path refers to the entire document.
   SchemaFault(path: List(PathPart), reason: InputFault)
+}
+
+/// Domain failures returned by provider adapters. Keep raw details private.
+/// A failed response is not evidence that repeating the call is safe.
+pub type ProviderFailure {
+  /// Provider-reported delay evidence, when available.
+  RateLimited(retry_after_milliseconds: Option(Int))
+  /// The provider refused spend.
+  SpendCapReached
+  /// The provider could not accept the request.
+  Overloaded
+  /// A provider response rejected the request.
+  RequestRejected(status: Int, code: String, message: String)
+  /// Authentication failed.
+  CredentialsRejected
+  /// The adapter could not reach the provider.
+  ConnectionFailed(message: String)
+  /// A stream was interrupted and work may have occurred.
+  StreamBroken(message: String)
+  /// The adapter could not interpret the response.
+  ResponseUnreadable(message: String)
+  /// The request names a different adapter.
+  ProviderMismatch
+  /// The previous or returned state belongs to another provider or context.
+  StateMismatch
 }
