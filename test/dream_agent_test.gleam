@@ -7,6 +7,7 @@ import dream_agent/money_test
 import dream_agent/outcome_test
 import dream_agent/provider_test
 import dream_agent/schema_test.{reading}
+import dream_agent/tool_test
 import dream_agent/usage_test
 import dream_test/coverage.{json_path, minimum_percent, show_missing}
 import dream_test/reporters/bdd
@@ -22,6 +23,7 @@ pub fn main() {
     money_test.tests(),
     schema_test.tests(),
     reading(),
+    tool_test.tests(),
     usage_test.tests(),
   ])
   |> results_reporters([bdd.new()])

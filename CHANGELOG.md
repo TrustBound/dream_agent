@@ -4,6 +4,7 @@
 
 ### Added
 
+- Define typed tools with call-scoped services, action identities, independent destination guarantees and optional read-only status queries.
 - Bind managed agents to opaque Dream Access references, resolve current registrations and keep standalone definitions independent of authorization.
 - Describe provider capabilities, pass private settings to independent adapters and correlate responses with usage, stop reasons and quota evidence.
 - Build standalone agent values, scope managed starts to a principal and map typed execution outcomes and errors. Reason constructors now live in dream_agent/outcome.

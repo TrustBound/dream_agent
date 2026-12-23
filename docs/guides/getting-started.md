@@ -383,3 +383,149 @@ pub fn resolve_agent(
   Ok(get_name(get_agent(binding)))
 }
 ```
+
+## Run typed tools
+
+Register a named handler together with its input schema. A single tool definition can serve many calls. The harness verifies authority, binds the effective arguments to the approved revision and supplies the invocation and services independently. Run the handler only after these checks. The provider sees the definition alone.
+
+Reuse an ActionRef for the same intended effect across attempts or runs. Issue a new reference for a second intentional effect even if the arguments match. A provider call ID only correlates a message. The integration must send the right key and check business preconditions at the destination. The framework cannot guarantee those external checks.
+
+The execution helper returns a typed schema error before invoking the handler on bad input. A handler refusal is a Rejected reply. No retry is scheduled. Authorize a lookup separately. Its callback reads evidence without invoking the write. Missing evidence and a missing callback are distinct. The chosen evaluator remains responsible for judging the goal.
+
+### Inject a greeting per call <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/echo_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/schema.{string_schema}
+import dream_agent/tool.{
+  type Tool, type ToolCall, type ToolFailure, type ToolOutput, set_read_only,
+  text_output, tool,
+}
+
+pub fn echo_tool() -> Tool(String) {
+  tool(
+    name: "greet",
+    description: "Greet a person",
+    input: string_schema(),
+    run: greet,
+  )
+  |> set_read_only
+}
+
+fn greet(
+  name: String,
+  _call: ToolCall,
+  greeting: String,
+) -> Result(ToolOutput, ToolFailure) {
+  Ok(text_output(greeting <> " " <> name))
+}
+```
+
+### Inspect independent destination guarantees <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/guarantees.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/action.{type DestinationCapabilities}
+import dream_agent/tool.{
+  type Tool, type ToolContract, IdempotentByKey, get_contract,
+  set_destination_capabilities, set_idempotency,
+}
+
+pub fn guarantees(
+  operation: Tool(services),
+  destination: DestinationCapabilities,
+) -> ToolContract {
+  operation
+  |> set_idempotency(IdempotentByKey)
+  |> set_destination_capabilities(destination)
+  |> get_contract
+}
+```
+
+### Register a separate status reader <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/status_reader.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/action.{
+  type ActionRef, type Lookup, type LookupContext, Inconclusive, Observed,
+}
+import dream_agent/goal.{type EvidenceRef}
+import dream_agent/tool.{type Tool, type ToolFailure, set_action_status}
+import gleam/dict.{type Dict, get}
+
+pub type Receipts =
+  Dict(ActionRef, EvidenceRef)
+
+pub fn status_reader(operation: Tool(Receipts)) -> Tool(Receipts) {
+  set_action_status(operation, read: read_receipt)
+}
+
+fn read_receipt(
+  action: ActionRef,
+  _context: LookupContext,
+  receipts: Receipts,
+) -> Result(Lookup, ToolFailure) {
+  case get(receipts, action) {
+    Ok(receipt) -> Ok(Observed([receipt]))
+    Error(Nil) -> Ok(Inconclusive([]))
+  }
+}
+```
+
+### Inspect the provider definition <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/advertisement.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/provider.{type ToolDefinition}
+import dream_agent/tool.{type Tool, get_definition}
+import dream_errors.{type Error}
+
+pub fn advertisement(
+  operation: Tool(services),
+) -> Result(ToolDefinition, Error(AgentError)) {
+  get_definition(operation)
+}
+```
+
+### Run an authorized tool call <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/invocation.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/tool.{
+  type Tool, type ToolCall, type ToolOutput, type ToolReply, run_tool,
+}
+import dream_errors.{type Error}
+
+pub fn invocation(
+  operation: Tool(services),
+  call: ToolCall,
+  services: services,
+  input: String,
+) -> Result(ToolReply(ToolOutput), Error(AgentError)) {
+  run_tool(operation, call, services, arguments: input)
+}
+```
+
+### Read the status of an authorized action <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/observation.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/action.{type ActionRef, type Lookup, type LookupContext}
+import dream_agent/tool.{type Tool, type ToolReply, run_lookup}
+
+pub fn observation(
+  operation: Tool(services),
+  action: ActionRef,
+  context: LookupContext,
+  services: services,
+) -> ToolReply(Lookup) {
+  run_lookup(operation, action, context, services)
+}
+```
+
+### Encode a JSON result <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/structured_output.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/tool.{type ToolOutput, json_output}
+import gleam/json.{int, object}
+
+pub fn structured_output(amount: Int) -> ToolOutput {
+  json_output(object([#("amount", int(amount))]))
+}
+```
