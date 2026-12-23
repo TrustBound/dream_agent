@@ -4,6 +4,7 @@
 
 ### Added
 
+- Route each model attempt through provider and budget admission, preserving typed failures and unresolved accounting outcomes.
 - Collect choices, forms and link acknowledgements separately from tool authorization. Match `ToolOutput` before reading result parts and handle `AwaitingAnswer` as pending. Exhaustive matches on `ConfigFault` and `InputFault` must also handle the new form and selection failures.
 - Declare permission modes and plan reviewer timelines by exact Dream Access policy version. Exhaustive matches on `ConfigFault` must handle `DuplicateReviewSchedule`.
 - Flush journal batches under row security and check each tree claim before returning committed step receipts. Durable installations need migration 10.

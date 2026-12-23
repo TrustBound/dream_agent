@@ -1,5 +1,6 @@
 //// Run every public suite with native line coverage.
 
+import dream_agent/admission_test
 import dream_agent/agent_test
 import dream_agent/anthropic_schema_test
 import dream_agent/anthropic_stream_test
@@ -38,6 +39,7 @@ pub fn main() {
     error_test.tests(),
     outcome_test.tests(),
     permission_test.tests(),
+    admission_test.tests(),
     provider_test.tests(),
     event_stream_test.tests(),
     history_test.tests(),
