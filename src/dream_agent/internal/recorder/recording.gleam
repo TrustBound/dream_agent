@@ -48,6 +48,15 @@ pub fn deserialize_entries(
   parse_bits(bytes, at(["exchanges"], list(build_entry())))
 }
 
+pub fn tool_to_json(tool: ToolDefinition) -> Json {
+  object([
+    #("name", json.string(tool.name)),
+    #("description", json.string(tool.description)),
+    #("input", tool.input),
+    #("strict", json.bool(is_strict(tool))),
+  ])
+}
+
 fn entry_to_json(entry: Entry) -> Json {
   object([
     #("messages", array(entry.messages, build_json)),
@@ -61,15 +70,6 @@ fn build_entry() -> Decoder(Entry) {
   use tools <- field("tools", list(build_tool()))
   use reply <- field("outcome", build_reply())
   success(Entry(messages, tools, reply))
-}
-
-fn tool_to_json(tool: ToolDefinition) -> Json {
-  object([
-    #("name", json.string(tool.name)),
-    #("description", json.string(tool.description)),
-    #("input", tool.input),
-    #("strict", json.bool(is_strict(tool))),
-  ])
 }
 
 fn is_strict(tool: ToolDefinition) -> Bool {
