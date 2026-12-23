@@ -13,6 +13,7 @@ import dream_agent/migration_test
 import dream_agent/mock_model_test
 import dream_agent/money_test
 import dream_agent/outcome_test
+import dream_agent/permission_test
 import dream_agent/provider_test
 import dream_agent/replay_test
 import dream_agent/schema_test.{reading}
@@ -35,6 +36,7 @@ pub fn main() {
     config_test.tests(),
     error_test.tests(),
     outcome_test.tests(),
+    permission_test.tests(),
     provider_test.tests(),
     event_stream_test.tests(),
     history_test.tests(),

@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review)
 
 ## Usage
 
@@ -1334,5 +1334,77 @@ pub fn strict_lookup(
   tool(name: "lookup", description: "Look up an order", input:, run: read)
   |> set_read_only
   |> set_strict_input
+}
+```
+
+## Plan a review
+
+Declare a run mode explicitly when your driver needs one. `Standard`, `DenyInsteadOfAsking`, `PlanOnly` and `ModelReviewed(model)` describe how a driver should handle work after authorization. These declarations neither invoke a classifier nor grant permission.
+
+Use one Dream Access rule list. For a plain reviewer use `ask(answered_by: role(...))`. For a custom check use `create_review_requirement(policy: reference)`. To associate a reviewer with a timeline, attach `get_requirement(schedule)` to the permission. Dream Access keeps the policy ID and version in the rule. The trusted harness supplies the schedule by that exact reference. This lets the same reviewer serve different timelines. Keep references unique among schedules and external checks in each organization. Change the version when the reviewer or timeline changes.
+
+Handle `Deny` and `Allow` directly. Only an `Ask` supplies an approval to plan. Use the original opening time on recovery. Each configured delay is relative to that instant. The returned timers preserve declaration order. No entry means no timer. The driver persists timers against the appropriate decision version and rechecks live authority and state before acting on them.
+
+A missing schedule yields `CheckPolicy` for that exact version. If the application cannot resolve it, leave the review pending. `PendingReviews` preserves both branches for the harness. A plan never approves a tool, decides how requirements combine or chooses a reviewer from the audience.
+
+### Plan reviewer changes using caller-supplied delays <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_schedule.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Matcher, type ReviewPolicyRef}
+import dream_agent/permission.{
+  type ReviewSchedule, add_denial, add_escalation, add_reminder,
+  create_review_schedule,
+}
+import gleam/time/duration.{type Duration}
+
+pub fn review_schedule(
+  reference: ReviewPolicyRef,
+  initial: Matcher,
+  next: Matcher,
+  remind: Duration,
+  escalate: Duration,
+  deny: Duration,
+) -> ReviewSchedule {
+  create_review_schedule(reference, answered_by: initial)
+  |> add_reminder(after: remind)
+  |> add_escalation(after: escalate, to: next)
+  |> add_denial(after: deny, message: "Review expired")
+}
+```
+
+### Use the same rule list for scheduled reviews <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_rule.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Matcher, type Rules, add_approval, allow, permission}
+import dream_agent/permission.{type ReviewSchedule, get_requirement}
+
+pub fn review_rule(
+  rules: Rules(operation),
+  subject: Matcher,
+  action: operation,
+  schedule: ReviewSchedule,
+) -> Rules(operation) {
+  let required = permission(action) |> add_approval(get_requirement(schedule))
+  allow(rules, subject, to: required)
+}
+```
+
+### Plan a pending review without starting a worker <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_plan.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Approval}
+import dream_agent/error.{type AgentError}
+import dream_agent/permission.{
+  type ReviewPlan, type ReviewSchedule, build_review_plan,
+}
+import dream_errors.{type Error}
+import gleam/time/timestamp.{type Timestamp}
+
+pub fn review_plan(
+  approval: Approval,
+  schedules: List(ReviewSchedule),
+  opened: Timestamp,
+) -> Result(ReviewPlan, Error(AgentError)) {
+  build_review_plan(approval, schedules, opened_at: opened)
 }
 ```

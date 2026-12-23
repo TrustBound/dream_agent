@@ -2,9 +2,9 @@
 
 import dream_agent/failure.{
   type ProviderFailure, ConnectionFailed, DestinationNotWritten,
-  DuplicateAgentName, DuplicateProvider, FolderNotRead, FutureMigration,
-  InvalidCopyCommand, InvalidRequest, MissingExecution, Overloaded,
-  PackageNotFound, ProviderMismatch, ScriptExhausted, ScriptStopped,
+  DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, FolderNotRead,
+  FutureMigration, InvalidCopyCommand, InvalidRequest, MissingExecution,
+  Overloaded, PackageNotFound, ProviderMismatch, ScriptExhausted, ScriptStopped,
   SourceNotRead, StateMismatch, TimestampInUse, UnexpectedRequest,
 }
 import dream_agent/identity.{type RunId}
@@ -60,6 +60,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Conflict("Duplicate provider name", error)
     StoredInputInvalid(_) -> Invalid("Invalid stored input", error)
     StoredOutputInvalid(_) -> Invalid("Invalid stored output", error)
+    ConfigInvalid(DuplicateReviewSchedule(_)) ->
+      Conflict("Duplicate review schedule", error)
     ConfigInvalid(_) -> Invalid("Invalid schema definition", error)
     AnswerInvalid(_) -> Invalid("Invalid schema input", error)
     MessageInvalid(_) -> Invalid("Invalid journal message", error)
