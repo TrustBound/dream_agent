@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Read authorized journal positions in order and fork by immutable source references.
 - Keep each child attached to its own run tree, including across sessions.
 - Record durable step starts and finish them once under the current run tree lease.
 - Copy numbered SQL migrations into an application in UTC order and check the installed schema version.
