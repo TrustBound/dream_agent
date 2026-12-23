@@ -4,6 +4,7 @@
 
 ### Added
 
+- Store decision versions, immutable history, explicit review bindings, action revisions and scoped timers.
 - Add the first Dream Migrate SQL file for sessions, runs, ownership and journal steps. Preserve start facts and permit a single finish.
 
 - Validate pinned stage results and collect typed input independently of authorization.

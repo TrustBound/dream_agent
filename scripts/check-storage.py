@@ -50,9 +50,10 @@ def check_schema(psql, env):
     execute("CREATE ROLE fixture_migrator NOSUPERUSER NOBYPASSRLS; "
             "GRANT USAGE, CREATE ON SCHEMA public TO fixture_migrator;")
     migrations = [migration_parts(file) for file in files]
+    support = (ROOT / "test/sql/support.sql").read_text()
     for file, (up, _) in zip(files, migrations):
         migrate(up)
-        execute((ROOT / "test/sql" / file.name).read_text())
+        execute(support + (ROOT / "test/sql" / file.name).read_text())
     for _, down in reversed(migrations):
         migrate(down)
     execute((ROOT / "test/sql/removed.sql").read_text())

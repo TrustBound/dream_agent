@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Keep a closed decision bound to the original action while a replacement revision goes through review.
 - Verify scoped run storage and immutable step history against an isolated PostgreSQL cluster in CI.
 
 - Validate pinned stage results and collect typed input independently of authorization.
