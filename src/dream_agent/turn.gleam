@@ -10,7 +10,7 @@ import dream_agent/error.{
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/message.{
   type AssistantPart, type Message, type ToolResult, AssistantMessage,
-  AssistantText, ToolUse, UserMessage, UserText,
+  AssistantText, ToolResultMessage, ToolUse, UserMessage, UserText,
 }
 import dream_agent/outcome.{
   type ReplyMismatch, IncompatibleAnswer, InvalidStepReply, InvalidToolResults,
@@ -21,9 +21,10 @@ import dream_agent/provider.{
   EndOfTurn, StableInstructions, ToolUseRequested,
 }
 import dream_errors.{type Error}
+import gleam/dict.{type Dict, from_list, get}
 import gleam/erlang/reference.{type Reference, new}
 import gleam/json.{type Json}
-import gleam/list.{append, filter_map, map, unique}
+import gleam/list.{append, filter_map, length, map, try_map, unique}
 import gleam/option.{type Option, None}
 import gleam/result.{map as map_result, try}
 import gleam/string.{concat}
@@ -305,7 +306,7 @@ fn apply_pending(
   use observation <- try(reply.result)
   case observation {
     ModelAnswer(answer) -> apply_model_reply(turn, answer)
-    ToolAnswers(_) -> Error(create_mismatch(InvalidToolResults))
+    ToolAnswers(batch) -> apply_tool_results(turn, batch.results)
   }
 }
 
@@ -313,10 +314,10 @@ fn apply_model_reply(
   turn: Turn(output),
   answer: ModelResponse,
 ) -> Result(State(services, output), Error(AgentError)) {
-  let proposals = filter_map(answer.parts, find_proposal)
-  case answer.stop, proposals {
+  case answer.stop, filter_map(answer.parts, find_proposal) {
     EndOfTurn, [] -> apply_final_text(turn, answer.parts)
-    ToolUseRequested, [_, ..] -> create_tool_turn(turn, answer.parts, proposals)
+    ToolUseRequested, [_, ..] as proposals ->
+      create_tool_turn(turn, answer.parts, proposals)
     _, _ -> Error(create_mismatch(IncompatibleAnswer))
   }
 }
@@ -360,6 +361,47 @@ fn create_tool_turn(
 
 fn get_call_id(proposal: ToolProposal) -> String {
   proposal.call_id
+}
+
+// Proposals have distinct call IDs. Equal lengths plus a successful lookup
+// for every (ID, name) pair exclude missing, duplicate and foreign entries.
+fn apply_tool_results(
+  turn: Turn(output),
+  results: List(ToolResult),
+) -> Result(State(services, output), Error(AgentError)) {
+  use ordered <- try(validate_results(turn.proposals, results))
+  Ok(create_successor(turn, ToolResultMessage(ordered), []))
+}
+
+fn validate_results(
+  proposals: List(ToolProposal),
+  results: List(ToolResult),
+) -> Result(List(ToolResult), Error(AgentError)) {
+  case length(proposals) == length(results) {
+    False -> Error(create_mismatch(InvalidToolResults))
+    True -> sort_results(proposals, from_list(map(results, result_to_pair)))
+  }
+}
+
+fn result_to_pair(result: ToolResult) -> #(#(String, String), ToolResult) {
+  #(#(result.call_id, result.name), result)
+}
+
+fn sort_results(
+  proposals: List(ToolProposal),
+  indexed: Dict(#(String, String), ToolResult),
+) -> Result(List(ToolResult), Error(AgentError)) {
+  try_map(proposals, find_result(_, indexed))
+}
+
+fn find_result(
+  proposal: ToolProposal,
+  indexed: Dict(#(String, String), ToolResult),
+) -> Result(ToolResult, Error(AgentError)) {
+  case get(indexed, #(proposal.call_id, proposal.name)) {
+    Ok(result) -> Ok(result)
+    Error(Nil) -> Error(create_mismatch(InvalidToolResults))
+  }
 }
 
 fn create_successor(

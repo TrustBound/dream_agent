@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Validate complete tool batches and return the next model request with results in proposal order.
 - Read typed model answers and expose unexecuted tool requests in order.
 - Bind replies to individual requests and reject unrelated or already consumed answers.
 - Verify repeatable step inspection and compile-time input and reply safety.

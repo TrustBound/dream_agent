@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Validate complete tool batches and return the next model request with results in proposal order.
 - Read typed model answers and expose unexecuted tool requests in order.
 - Bind replies to individual requests and reject unrelated or already consumed answers.
 - Expose immutable state, typed step requests and replies, and inspection of model work without starting a server.

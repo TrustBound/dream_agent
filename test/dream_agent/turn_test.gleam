@@ -8,8 +8,9 @@ import dream_agent/error.{
 }
 import dream_agent/failure.{MissingExecution, Overloaded}
 import dream_agent/message.{
-  AssistantText, ProviderItem, Reasoning, ToolUse, UserMessage, UserText,
-  create_provider_data,
+  type ToolResult, AssistantMessage, AssistantText, Cancelled, Denied, Failed,
+  OutcomeUnknown, ProviderItem, Reasoning, ResultText, Succeeded, ToolResult,
+  ToolResultMessage, ToolUse, UserMessage, UserText, create_provider_data,
 }
 import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
@@ -23,9 +24,9 @@ import dream_agent/provider.{
 }
 import dream_agent/schema.{schema_to_json, string_schema}
 import dream_agent/turn.{
-  type Reply, type State, ModelWork, NeedModel, NeedTools, Produced, ToolBatch,
-  ToolBatchResult, ToolProposal, apply_reply, create_reply, create_state,
-  get_plan, get_request_input,
+  type ModelWork, type Reply, type State, ModelWork, NeedModel, NeedTools,
+  Produced, ToolBatch, ToolBatchResult, ToolProposal, apply_reply, create_reply,
+  create_state, get_plan, get_request_input,
 }
 import dream_agent/usage.{Usage}
 import dream_errors.{type Error, Invalid}
@@ -703,6 +704,284 @@ pub fn tests() -> TestSuite {
         "Expected the operation to reject an empty answer to a pending batch",
       )
     }),
+    it("reject a missing result", fn() {
+      // Arrange
+      let state = batch_state()
+      let reply = batch_reply(state, [first_result()])
+
+      // Act
+      let actual = apply_reply(state, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(InvalidToolResults)))
+      |> or_fail_with("Expected the operation to reject a missing result")
+    }),
+    it("reject a duplicate result in place of its sibling", fn() {
+      // Arrange
+      let state = batch_state()
+      let reply = batch_reply(state, [first_result(), first_result()])
+
+      // Act
+      let actual = apply_reply(state, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(InvalidToolResults)))
+      |> or_fail_with(
+        "Expected the operation to reject a duplicate result in place of its sibling",
+      )
+    }),
+    it("reject a duplicate failure after a complete set", fn() {
+      // Arrange
+      let state = batch_state()
+      let reply =
+        batch_reply(state, [first_result(), second_result(), second_result()])
+
+      // Act
+      let actual = apply_reply(state, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(InvalidToolResults)))
+      |> or_fail_with(
+        "Expected the operation to reject a duplicate failure after a complete set",
+      )
+    }),
+    it("reject a foreign call even when its tool name matches", fn() {
+      // Arrange
+      let state = batch_state()
+      let reply =
+        batch_reply(state, [
+          first_result(),
+          ToolResult("other", "greet", [], Failed),
+        ])
+
+      // Act
+      let actual = apply_reply(state, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(InvalidToolResults)))
+      |> or_fail_with(
+        "Expected the operation to reject a foreign call even when its tool name matches",
+      )
+    }),
+    it("reject a different tool using an expected call ID", fn() {
+      // Arrange
+      let state = batch_state()
+      let reply =
+        batch_reply(state, [
+          first_result(),
+          ToolResult("b", "different", [], Failed),
+        ])
+
+      // Act
+      let actual = apply_reply(state, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(InvalidToolResults)))
+      |> or_fail_with(
+        "Expected the operation to reject a different tool using an expected call ID",
+      )
+    }),
+    it("reject an unrelated denial", fn() {
+      // Arrange
+      let state = batch_state()
+      let reply =
+        batch_reply(state, [
+          ToolResult("other", "greet", [], Denied("support", "refused")),
+          second_result(),
+        ])
+
+      // Act
+      let actual = apply_reply(state, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(InvalidToolResults)))
+      |> or_fail_with("Expected the operation to reject an unrelated denial")
+    }),
+    it(
+      "restore proposal order and preserve both the prompt and the assistant message",
+      fn() {
+        // Arrange
+        let state = batch_state()
+        let assert Ok(NeedModel(request)) = get_plan(greeting())
+        let original = get_request_input(request)
+        let reply = batch_reply(state, [second_result(), first_result()])
+
+        // Act
+        let actual = next_work(state, reply)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          ModelWork(..original, messages: [
+            UserMessage([UserText("Greet both")]),
+            AssistantMessage(proposals().parts),
+            ToolResultMessage([first_result(), second_result()]),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected the operation to restore proposal order and preserve both the prompt and the assistant message",
+        )
+      },
+    ),
+    it("leave the exact same request pending after an invalid batch", fn() {
+      // Arrange
+      let state = batch_state()
+      let assert Ok(NeedTools(request)) = get_plan(state)
+      let assert Error(Invalid(
+        _,
+        AgentError(_, _, InvalidStepReply(InvalidToolResults)),
+      )) = apply_reply(state, batch_reply(state, [first_result()]))
+
+      // Act
+      let actual = get_plan(state)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(NeedTools(request)))
+      |> or_fail_with(
+        "Expected the operation to leave the exact same request pending after an invalid batch",
+      )
+    }),
+    it("refuse replaying a complete batch on the next model request", fn() {
+      // Arrange
+      let state = batch_state()
+      let reply = batch_reply(state, [first_result(), second_result()])
+      let assert Ok(continued) = apply_reply(state, reply)
+
+      // Act
+      let actual = apply_reply(continued, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(WrongStep)))
+      |> or_fail_with(
+        "Expected the operation to refuse replaying a complete batch on the next model request",
+      )
+    }),
+    it("refuse an old model reply when the model is requested again", fn() {
+      // Arrange
+      let original = greeting()
+      let assert Ok(NeedModel(first)) = get_plan(original)
+      let reply = model_answer(first, proposals())
+      let assert Ok(state) = apply_reply(original, reply)
+      let assert Ok(continued) =
+        apply_reply(
+          state,
+          batch_reply(state, [first_result(), second_result()]),
+        )
+
+      // Act
+      let actual = apply_reply(continued, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(WrongStep)))
+      |> or_fail_with(
+        "Expected the operation to refuse an old model reply when the model is requested again",
+      )
+    }),
+    it("preserve the identity and data of denied and uncertain proposals", fn() {
+      // Arrange
+      let state = batch_state()
+      let denied = ToolResult("a", "greet", [], Denied("ops", "policy"))
+      let uncertain = ToolResult("b", "greet", [], OutcomeUnknown)
+      let reply = batch_reply(state, [uncertain, denied])
+
+      // Act
+      let actual = next_work(state, reply).messages
+
+      // Assert
+      actual
+      |> should
+      |> be_equal([
+        UserMessage([UserText("Greet both")]),
+        AssistantMessage(proposals().parts),
+        ToolResultMessage([denied, uncertain]),
+      ])
+      |> or_fail_with(
+        "Expected the operation to preserve the identity and data of denied and uncertain proposals",
+      )
+    }),
+    it("retain an individual cancellation in a complete batch", fn() {
+      // Arrange
+      let state = batch_state()
+      let cancelled =
+        ToolResult("b", "greet", [], Cancelled("lee", "no longer needed"))
+      let reply = batch_reply(state, [first_result(), cancelled])
+
+      // Act
+      let actual = next_work(state, reply).messages
+
+      // Assert
+      actual
+      |> should
+      |> be_equal([
+        UserMessage([UserText("Greet both")]),
+        AssistantMessage(proposals().parts),
+        ToolResultMessage([first_result(), cancelled]),
+      ])
+      |> or_fail_with(
+        "Expected the operation to retain an individual cancellation in a complete batch",
+      )
+    }),
+    it(
+      "reject a complete answer created for a different branch with identical IDs",
+      fn() {
+        // Arrange
+        let state = batch_state()
+        let other =
+          batch_reply(batch_state(), [first_result(), second_result()])
+
+        // Act
+        let actual = apply_reply(state, other)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(mismatch(WrongBranch)))
+        |> or_fail_with(
+          "Expected the operation to reject a complete answer created for a different branch with identical IDs",
+        )
+      },
+    ),
+    it("finish a model turn after processing its tool proposals", fn() {
+      // Arrange
+      let state = batch_state()
+      let assert Ok(continued) =
+        apply_reply(
+          state,
+          batch_reply(state, [first_result(), second_result()]),
+        )
+      let assert Ok(NeedModel(request)) = get_plan(continued)
+
+      // Act
+      let actual =
+        advance(continued, model_answer(request, text_answer("Greeted Sam")))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced("Greeted Sam")))
+      |> or_fail_with(
+        "Expected the operation to finish a model turn after processing its tool proposals",
+      )
+    }),
   ])
 }
 
@@ -750,4 +1029,32 @@ fn proposals() -> ModelResponse {
     ToolUse("a", "greet", string("Sam")),
     ToolUse("b", "greet", string("Lee")),
   ])
+}
+
+fn batch_state() -> State(String, String) {
+  let state = greeting()
+  let assert Ok(NeedModel(request)) = get_plan(state)
+  let assert Ok(next) = apply_reply(state, model_answer(request, proposals()))
+  next
+}
+
+fn batch_reply(
+  state: State(String, String),
+  results: List(ToolResult),
+) -> Reply {
+  let assert Ok(NeedTools(request)) = get_plan(state)
+  create_reply(request, result: Ok(ToolBatchResult(results)))
+}
+
+fn next_work(state: State(String, String), reply: Reply) -> ModelWork {
+  let assert Ok(NeedModel(request)) = advance(state, reply)
+  get_request_input(request)
+}
+
+fn first_result() -> ToolResult {
+  ToolResult("a", "greet", [ResultText("Hello Sam")], Succeeded)
+}
+
+fn second_result() -> ToolResult {
+  ToolResult("b", "greet", [ResultText("Not available")], Failed)
 }
