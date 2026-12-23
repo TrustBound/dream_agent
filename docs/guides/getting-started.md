@@ -2004,7 +2004,11 @@ pub fn bedrock_provider(
 
 ## Discover durable wake-ups
 
-Install migration 13. The journal already writes trigger and target identities in the transaction that commits the corresponding work. Insert a ready row or return a row to ready in that same transaction. The trigger emits an empty notification on dream_agent_wakeups. [PostgreSQL NOTIFY](https://www.postgresql.org/docs/current/sql-notify.html) can combine identical hints at commit. A listener can also miss a hint entirely. Never use a hint as a work count or put tenant, action or run data into its payload.
+Install migrations 13 and 14. The journal already writes trigger and target identities in the transaction that commits the corresponding work. Insert a ready row or return a row to ready in that same transaction. The trigger emits an empty notification on dream_agent_wakeups. [PostgreSQL NOTIFY](https://www.postgresql.org/docs/current/sql-notify.html) can combine identical hints at commit. A listener can also miss a hint entirely. Never use a hint as a work count or put tenant, action or run data into its payload.
+
+Call agent_enqueue_wakeup in the same transaction as the originating fact. Supply the organization, the journal’s agent_work_target (trigger ID, target ID and cause), the tree ID when known and the acceptance time. The invoker needs the normal row permissions, including INSERT and SELECT. The database keeps each organization, trigger and target combination once. A conflicting insert reports a unique violation and does not rewrite the prior row.
+
+A trigger can address several targets, and separate triggers can address the same target. An unbound target can acquire a tree when the run is created. Later status and generation changes preserve the original binding and cause. Keep this record when work is consumed. A queued row alone is never proof of current ownership.
 
 Give start_listener two callbacks. The first subscribes to the supplied channel on a dedicated connection, starts buffering hints and confirms that [LISTEN](https://www.postgresql.org/docs/current/sql-listen.html) has committed. The second executes the supplied discovery SQL in a fresh transaction using the authorized tenant or runtime scope. Use the trusted application schema on the search path and grant the reader SELECT on agent_wakeups and execution of agent_ready_wakeups. The discovery function runs with caller permissions. Do not leave a listener transaction open while handling work.
 
