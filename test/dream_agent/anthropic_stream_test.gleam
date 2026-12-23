@@ -4,7 +4,10 @@ import dream_agent/failure.{
   CredentialsRejected, InvalidProviderData, Overloaded, RateLimited,
   ResponseUnreadable, StreamBroken, StreamRejected,
 }
-import dream_agent/message.{AssistantText, ToolUse}
+import dream_agent/message.{
+  type Message, AssistantMessage, AssistantText, ToolUse, deserialize_message,
+  serialize_message,
+}
 import dream_agent/provider.{
   type ModelEvent, ContextFull, EndOfTurn, ModelRefused, ModelResponse,
   OutputTokensReached, PausedByProvider, StopSequenceReached, TextDelta,
@@ -27,6 +30,152 @@ import snippets/streamed_message.{streamed_message}
 
 pub fn tests() -> TestSuite {
   describe("Anthropic response stream", [
+    it(
+      "deliver ordinary text without emitting signed or redacted material",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let assert Ok(_) = streamed_message(signed_turn(), events)
+        send(events, TextDelta("end of test"))
+
+        // Act
+        let actual = read_deltas(events, [])
+
+        // Assert
+        actual
+        |> should
+        |> be_equal([TextDelta("ready")])
+        |> or_fail_with(
+          "Expected the operation to deliver ordinary text without emitting signed or redacted material",
+        )
+      },
+    ),
+    it("reject a closed thinking block without its signature", fn() {
+      // Arrange
+      let chunks = [start(), thinking(0), close(0)]
+
+      // Act
+      let actual = streamed_message(chunks, new_subject())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(ResponseUnreadable("Missing thinking signature")))
+      |> or_fail_with(
+        "Expected the operation to reject a closed thinking block without its signature",
+      )
+    }),
+    it(
+      "keep the stop disposition for an explicitly interrupted thinking block",
+      fn() {
+        // Arrange
+        let chunks = [
+          start(),
+          thinking(0),
+          interrupted(0),
+          finish("max_tokens"),
+          end_event(),
+        ]
+
+        // Act
+        let actual = streamed_message(chunks, new_subject())
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(ModelResponse(
+            "response",
+            [],
+            OutputTokensReached,
+            Usage(7, 12, 0, 0, 1, 0),
+            None,
+            None,
+          )),
+        )
+        |> or_fail_with(
+          "Expected the operation to keep the stop disposition for an explicitly interrupted thinking block",
+        )
+      },
+    ),
+    it("reject a signature from outside a thinking block", fn() {
+      // Arrange
+      let chunks = [start(), writing(0), signature(0, "unexpected")]
+
+      // Act
+      let actual = streamed_message(chunks, new_subject())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(ResponseUnreadable("Unexpected content delta")))
+      |> or_fail_with(
+        "Expected the operation to reject a signature from outside a thinking block",
+      )
+    }),
+    it("reject a second signature attached to one block", fn() {
+      // Arrange
+      let chunks = [start(), thinking(0), signature(0, "a"), signature(0, "b")]
+
+      // Act
+      let actual = streamed_message(chunks, new_subject())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(ResponseUnreadable("Unexpected content delta")))
+      |> or_fail_with(
+        "Expected the operation to reject a second signature attached to one block",
+      )
+    }),
+    it("reject a summary edit after the signature arrives", fn() {
+      // Arrange
+      let chunks = [
+        start(),
+        thinking(0),
+        signature(0, "a"),
+        summary(0, "later"),
+      ]
+
+      // Act
+      let actual = streamed_message(chunks, new_subject())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(ResponseUnreadable("Unexpected content delta")))
+      |> or_fail_with(
+        "Expected the operation to reject a summary edit after the signature arrives",
+      )
+    }),
+    it("reject a populated start instead of losing its contents", fn() {
+      // Arrange
+      let chunks = [
+        start(),
+        block(0, "thinking", [#("thinking", string("unexpected"))]),
+      ]
+
+      // Act
+      let actual = streamed_message(chunks, new_subject())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          InvalidProviderData(
+            UnableToDecode([
+              DecodeError("empty initial thinking block", "Dict", [
+                "content_block",
+              ]),
+            ]),
+          ),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject a populated start instead of losing its contents",
+      )
+    }),
     it("preserve a message ID and completed text across ping events", fn() {
       // Arrange
 
@@ -1126,6 +1275,52 @@ pub fn tests() -> TestSuite {
       )
     }),
   ])
+}
+
+pub fn restored_turn() -> Message {
+  let assert Ok(response) = streamed_message(signed_turn(), new_subject())
+  let stored = serialize_message(AssistantMessage(response.parts))
+  let assert Ok(turn) = deserialize_message(stored)
+  turn
+}
+
+fn signed_turn() -> List(BitArray) {
+  [
+    start(),
+    thinking(0),
+    summary(0, "part "),
+    summary(0, "one"),
+    signature(0, "opaque+/="),
+    close(0),
+    block(1, "redacted_thinking", [#("data", string("sealed+/="))]),
+    close(1),
+    block(2, "thinking", [#("thinking", string(""))]),
+    summary(2, ""),
+    signature(2, "second"),
+    close(2),
+    writing(3),
+    words(3, "ready"),
+    close(3),
+    calling(4, "one"),
+    close(4),
+    finish("tool_use"),
+    end_event(),
+  ]
+}
+
+fn thinking(index: Int) -> BitArray {
+  block(index, "thinking", [
+    #("thinking", string("")),
+    #("signature", string("")),
+  ])
+}
+
+fn summary(index: Int, text: String) -> BitArray {
+  delta(index, "thinking_delta", "thinking", text)
+}
+
+fn signature(index: Int, value: String) -> BitArray {
+  delta(index, "signature_delta", "signature", value)
 }
 
 fn read_deltas(

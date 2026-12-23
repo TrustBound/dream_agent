@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Preserve opaque Anthropic signatures and redacted blocks across authorized private journal round trips.
 - Read streamed Anthropic text and tool replies with explicit stop reasons and cumulative usage.
 - Encode streamed Anthropic Messages requests with typed tool definitions and correlated observations.
 - Build versioned OpenTelemetry span descriptions for agent runs, model calls and tools.

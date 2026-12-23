@@ -6,6 +6,7 @@ import dream_agent/failure.{
   StateMismatch, UnsupportedCache, UnsupportedContext, UnsupportedModelOptions,
   UnsupportedOutput,
 }
+import dream_agent/internal/anthropic/binding.{provider_name}
 import dream_agent/internal/anthropic/content.{
   assistant_to_block, build_text, result_to_block, user_to_block,
 }
@@ -36,8 +37,6 @@ type Transcript {
     pending: Dict(String, String),
   )
 }
-
-pub const provider_name = "anthropic"
 
 pub fn serialize_body(
   request: ModelRequest,

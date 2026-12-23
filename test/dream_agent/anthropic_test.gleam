@@ -2,6 +2,7 @@
 //// the handle-tool-calls guide linked in the package documentation.
 
 import dream_agent/anthropic.{create_anthropic_model, serialize_request}
+import dream_agent/anthropic_stream_test.{restored_turn}
 import dream_agent/error.{AgentError, agent_error_to_dream_error}
 import dream_agent/failure.{
   InvalidRequest, InvalidTextDocument, InvalidToolCorrelation, PartialByte,
@@ -9,6 +10,7 @@ import dream_agent/failure.{
   UnsupportedDocument, UnsupportedModelOptions, UnsupportedOutput,
   UnsupportedProviderItem, UnsupportedReasoning,
 }
+import dream_agent/history_test.{authorized_turn}
 import dream_agent/message.{
   type Message, type ToolOutcome, type ToolResult, AssistantMessage,
   AssistantText, Cancelled, Denied, Failed, Notice, OutcomeUnknown, ProviderItem,
@@ -32,6 +34,92 @@ import snippets/anthropic_request.{anthropic_request}
 
 pub fn tests() -> TestSuite {
   describe("Anthropic Messages request", [
+    it(
+      "return each original signed and redacted block in order after authorized journal recovery",
+      fn() {
+        // Arrange
+        let turn = restored_turn()
+        let input = request([question(), ..authorized_turn(turn)])
+
+        // Act
+        let actual = serialize_request(input)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(
+          "{\"model\":\"sample\",\"max_tokens\":50,\"stream\":true,"
+          <> "\"output_config\":{\"effort\":\"medium\"},"
+          <> "\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Look up\"}]},"
+          <> "{\"role\":\"assistant\",\"content\":["
+          <> "{\"type\":\"thinking\",\"thinking\":\"part one\",\"signature\":\"opaque+/=\"},"
+          <> "{\"type\":\"redacted_thinking\",\"data\":\"sealed+/=\"},"
+          <> "{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"second\"},"
+          <> "{\"type\":\"text\",\"text\":\"ready\"},"
+          <> "{\"type\":\"tool_use\",\"id\":\"one\",\"name\":\"lookup\",\"input\":{}}]},"
+          <> "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"one\","
+          <> "\"content\":[{\"type\":\"text\",\"text\":\"public\"}]}]}]}",
+        ))
+        |> or_fail_with(
+          "Expected the operation to return each original signed and redacted block in order after authorized journal recovery",
+        )
+      },
+    ),
+    it("refuse a changed summary attached to the original provider proof", fn() {
+      // Arrange
+      let assert AssistantMessage([Reasoning(_, data), ..]) = restored_turn()
+      let input =
+        request([question(), AssistantMessage([Reasoning("edited", data)])])
+
+      // Act
+      let actual = serialize_request(input)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedReasoning)))
+      |> or_fail_with(
+        "Expected the operation to refuse a changed summary attached to the original provider proof",
+      )
+    }),
+    it("reject a redacted block presented as signed reasoning", fn() {
+      // Arrange
+      let assert AssistantMessage([_, ProviderItem(data), ..]) = restored_turn()
+      let input =
+        request([question(), AssistantMessage([Reasoning("private", data)])])
+
+      // Act
+      let actual = serialize_request(input)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedReasoning)))
+      |> or_fail_with(
+        "Expected the operation to reject a redacted block presented as signed reasoning",
+      )
+    }),
+    it("reject an unrelated provider item using the redacted label", fn() {
+      // Arrange
+      let data =
+        create_provider_data(
+          provider: "other",
+          kind: "redacted_thinking",
+          payload: string("foreign"),
+        )
+      let input = request([question(), AssistantMessage([ProviderItem(data)])])
+
+      // Act
+      let actual = serialize_request(input)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedProviderItem)))
+      |> or_fail_with(
+        "Expected the operation to reject an unrelated provider item using the redacted label",
+      )
+    }),
     it(
       "preserve a completed assistant turn without adding a trailing user message",
       fn() {

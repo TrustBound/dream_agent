@@ -3,7 +3,10 @@
 
 import dream_agent/failure.{
   type ProviderFailure, InvalidRequest, InvalidTextDocument, PartialByte,
-  UnsupportedDocument, UnsupportedProviderItem, UnsupportedReasoning,
+  UnsupportedDocument,
+}
+import dream_agent/internal/anthropic/binding.{
+  build_redacted_block, build_signed_block,
 }
 import dream_agent/message.{
   type AssistantPart, type ResultPart, type ToolOutcome, type ToolResult,
@@ -43,8 +46,8 @@ pub fn assistant_to_block(
           #("input", arguments),
         ]),
       )
-    Reasoning(_, _) -> Error(InvalidRequest(UnsupportedReasoning))
-    ProviderItem(_) -> Error(InvalidRequest(UnsupportedProviderItem))
+    Reasoning(summary, data) -> build_signed_block(summary, data)
+    ProviderItem(data) -> build_redacted_block(data)
   }
 }
 
