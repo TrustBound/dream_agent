@@ -32,6 +32,12 @@ New events capture the effective action from the locked decision. An earlier scr
 
 Pre-upgrade references remain in their original history. Never infer an earlier action from the latest decision or reuse an old unbound reference. A downgrade removes the new bindings and action snapshots. Existing role assignments and timers stay intact. An empty timeline needs no timer.
 
+The ninth migration, `9_topic_delivery.sql`, separates publication, delivery and subject mappings from outbound feeds. Store the organization from trusted context. Supply the message key and codec version and keep the body behind `data_ref`. The publisher reference identifies the trusted publication source. For a schedule it points to occurrence metadata without granting anyone a principal. The lookup index supports the host's deduplication policy. The schema sets no deduplication window.
+
+Use the opaque subscriber UUID in `agent_ref`. Resolve the session by organization, subscriber and subject. A subjectless message needs a new session. The driver supplies that session. The active agent can change on handoff without changing the original subscription or session order. The delivery trigger reads the publication, so the writer needs read access to `agent_topic_messages` in the same scope.
+
+Under the current tree lease, insert the new run with `caused_by_message` and bind its pending delivery in the same transaction. The database checks the organization, message, subscriber, session and run together at commit. A rollback leaves the original delivery pending. The dispatcher still owns admission, ordering, wake-ups and any related feed entries. Applying the migration starts no work.
+
 Keep the organization predicate in each user query. Bind `dream_agent.organization` transaction-locally on connections without superuser or row-security bypass privileges. Only the trusted `agent_runtime` role with transaction-local `dream_agent.scope` set to `runtime` receives the cross-organization path. The application provisions its roles and grants. The host must confine journal writes to trusted code. Direct table writes do not validate worker ownership. See [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
 
 One dollar is 1,000,000 microdollars. Add charges before converting. The sample conversion counts whole credits and discards a partial credit by integer division. Supply a different function to choose different rounding. Persist the original amount alongside the converted result for audit.
