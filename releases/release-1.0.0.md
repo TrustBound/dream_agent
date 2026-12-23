@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Record provider-neutral model outcomes and play them back offline in recorded order. Passthrough leaves the selected file untouched.
 - Migration 15 preserves the budget terms used by each new exposure across later budget edits. Supply the price version on insert. Earlier exposures retain an unknown historical mode.
 - Resolve run and application overrides field by field and retain all inherited budget identities. Monetary caps require an explicit spending mode.
 - Protect complete output fields and span labels with scoped secret filtering. Provider secret headers join the filter on registration.

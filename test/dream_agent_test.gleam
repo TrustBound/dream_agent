@@ -28,6 +28,7 @@ import dream_agent/permission_test
 import dream_agent/protection_test
 import dream_agent/provider_test
 import dream_agent/question_test
+import dream_agent/recorder_test
 import dream_agent/replay_test
 import dream_agent/schema_test.{reading}
 import dream_agent/scripted_loop_test
@@ -73,6 +74,7 @@ pub fn main() {
     mock_model_test.tests(),
     money_test.tests(),
     question_test.tests(),
+    recorder_test.tests(),
     replay_test.tests(),
     schema_test.tests(),
     reading(),
