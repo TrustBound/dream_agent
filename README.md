@@ -1,2 +1,48 @@
-# dream_agent
-A composable agent framework for Gleam.
+# Dream Agent
+
+## What is Dream Agent?
+
+Dream Agent provides building blocks for a harness you control. This first slice handles costs without starting a model, a database or a server.
+
+## Features
+
+- Store and add signed integer microdollars.
+- Display exact charges including fractions of a cent.
+- Keep a caller-defined unit and conversion version with the result.
+
+## A Quick Example
+
+### Combine dollar and cent amounts <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/total.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a> <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/docs/guides/getting-started.md#combine-dollar-and-cent-amounts-"><img align="right" alt="Guide: Getting started with Dream Agent" title="Guide: Getting started with Dream Agent" src="https://img.shields.io/badge/%F0%9F%93%96_read-guide-blue.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/money.{add_cost, cents, dollars, format_dollars}
+
+pub fn total() -> String {
+  dollars(1) |> add_cost(cents(25)) |> format_dollars()
+  // -> "$1.25"
+}
+```
+
+## Installation
+
+The first release is in development. Check out the release branch and run `make check` in the repository. After publication, install the package with `gleam add dream_agent`.
+
+## Guides
+
+[Getting started](docs/guides/getting-started.md) explains the example and its assumptions.
+
+## Requirements
+
+CI uses Gleam 1.19.2 and Erlang/OTP 28 with native coverage. The library uses only the Gleam standard library at runtime.
+
+## About Dream
+
+Part of the [Dream](https://github.com/TrustBound/dream) family of open-source Gleam packages, maintained by the Dream Team.
+
+## Contributing
+
+Read [Contributing](CONTRIBUTING.md) and the [generated instructions](AGENTS.md).
+
+## License
+
+[MIT](LICENSE)
