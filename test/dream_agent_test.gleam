@@ -13,6 +13,7 @@ import dream_agent/message_test
 import dream_agent/migration_test
 import dream_agent/mock_model_test
 import dream_agent/money_test
+import dream_agent/openai_test
 import dream_agent/outcome_test
 import dream_agent/permission_test
 import dream_agent/provider_test
@@ -38,6 +39,7 @@ pub fn main() {
     config_test.tests(),
     error_test.tests(),
     outcome_test.tests(),
+    openai_test.tests(),
     permission_test.tests(),
     admission_test.tests(),
     provider_test.tests(),

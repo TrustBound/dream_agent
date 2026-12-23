@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input)
 
 ## Usage
 
@@ -1574,5 +1574,91 @@ pub fn admitted_request(
   events: Subject(ModelEvent),
 ) -> AttemptResult(budget) {
   run_attempt(ModelAttempt(attempt, request), provider, admission, events:)
+}
+```
+
+## Encode Responses input
+
+Use `dream_agent/openai` to encode a [Responses request](https://developers.openai.com/api/reference/resources/responses/methods/create). Keep the body private. The harness supplies the model, authorized messages, instructions, effort and output token setting. Authentication belongs on the transport. Select image detail explicitly for inputs that contain images. Check model support for the requested features.
+
+Choose `Stateless` for a full authorized transcript or `StartConversation` to request storage. For `ContinueConversation` send only new items and the current instructions. Verify the previous response against the live audience, provider account and original journal first. Supply the complete authorized source sequence and outstanding calls from that response. Use `call_id` to match each [function result](https://developers.openai.com/api/docs/guides/function-calling) to a call. Neither the source sequence nor local cache scope is sent as input.
+
+A mismatch fails before sending. If state expires, provenance is incomplete or permissions change, rebuild the allowed history, clear the state and encode a fresh request. Do not reuse a delta on its own. The encoder checks local consistency. It cannot authenticate caller-supplied records, verify an ID remotely or grant access to history.
+
+### Build a self-contained Responses request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/responses_body.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/message.{UserMessage, UserText}
+import dream_agent/openai.{
+  Stateless, create_openai_model, create_request, serialize_request,
+}
+import dream_agent/provider.{
+  type Effort, ModelRequest, NoCache, ServerContext, StableInstructions,
+}
+import gleam/option.{None}
+
+pub fn responses_body(
+  model_id: String,
+  effort: Effort,
+  tokens: Int,
+) -> Result(String, ProviderFailure) {
+  ModelRequest(
+    reference: "translate",
+    model: create_openai_model(model_id),
+    instructions: [StableInstructions("Translate into Italian.")],
+    tools: [],
+    messages: [UserMessage([UserText("Good morning")])],
+    output: None,
+    effort:,
+    max_output_tokens: tokens,
+    cache: NoCache,
+    context: ServerContext(False, False),
+    state: None,
+    cache_key: "example",
+  )
+  |> create_request(Stateless)
+  |> serialize_request
+}
+```
+
+### Select image fidelity explicitly <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/responses_image.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/openai.{
+  type ImageDetail, Stateless, create_request, serialize_request,
+  set_image_detail,
+}
+import dream_agent/provider.{type ModelRequest}
+
+pub fn responses_image(
+  input: ModelRequest,
+  detail: ImageDetail,
+) -> Result(String, ProviderFailure) {
+  input
+  |> create_request(Stateless)
+  |> set_image_detail(detail)
+  |> serialize_request
+}
+```
+
+### Continue a verified response <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/responses_continuation.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/openai.{
+  type PendingCall, ContinueConversation, create_request, serialize_request,
+}
+import dream_agent/provider.{type ModelRequest}
+
+pub fn responses_continuation(
+  input: ModelRequest,
+  sources: List(String),
+  pending: List(PendingCall),
+) -> Result(String, ProviderFailure) {
+  input
+  |> create_request(ContinueConversation(sources, pending))
+  |> serialize_request
 }
 ```

@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Encode streamed OpenAI Responses requests with ordered input items and checked tool correlations. Exhaustive matches on `RequestFault` must handle `MissingImageDetail`.
 - Route each model attempt through provider and budget admission, preserving typed failures and unresolved accounting outcomes.
 - Collect choices, forms and link acknowledgements separately from tool authorization. Match `ToolOutput` before reading result parts and handle `AwaitingAnswer` as pending. Exhaustive matches on `ConfigFault` and `InputFault` must also handle the new form and selection failures.
 - Declare permission modes and plan reviewer timelines by exact Dream Access policy version. Exhaustive matches on `ConfigFault` must handle `DuplicateReviewSchedule`.
