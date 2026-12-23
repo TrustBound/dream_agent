@@ -184,6 +184,11 @@ def main():
                           "import dream_agent/history.{Selection}\n"
                           "import dream_agent/compaction.{apply_compactions}\n"
                           "import gleam/set")
+        expect_type_error(copy, "a tool proposal used to edit an observation",
+                          'execution.ToolResultEdit([ToolUse("call","read",object([]))])',
+                          ["Type mismatch", "ResultPart", "AssistantPart"],
+                          "import dream_agent/message.{ToolUse}\n"
+                          "import gleam/json.{object}")
         expect_type_error(copy, "an unpaired call inside a journal reply",
                           'Reply(Untraceable,[Sourced(Untraceable,'
                           'ToolUse("call","read",object([])))])',

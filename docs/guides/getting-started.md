@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit)
 
 ## Usage
 
@@ -1759,5 +1759,38 @@ pub fn smaller_input(
   let rules = agent |> compact(rule) |> get_compactions
   use Nil <- try(validate_compactions(rules))
   apply_compactions(history, rules, count_tokens: measure)
+}
+```
+
+## Fork a session with an edit
+
+Use a single fork request for plain and edited branches. The harness authenticates the editor. Its store reads the step at the requested history position with the current audience and preserves gaps in that history. An incompatible or incomplete step returns `EditDoesNotFit` before the writer is called. A plain fork may retain an unfinished start. The new branch excludes all later positions.
+
+Install migration 12 for durable forks. The writer rechecks current source, content and edit permissions. Store the replacement as a separate removable payload with `edited_by` from the authenticated principal. In the same transaction call `agent_save_fork` with organization, original session, cut, new session ID, editor ID, readable run IDs, edit kind, body reference and audit ID. Use null for both edit fields on a plain fork. Grant readers of forked history access to `agent_fork_edits` under the existing organization policy.
+
+Use `user_message` for a replacement input, `assistant_text` for the complete replacement response without the original reasoning, `tool_result` for observation parts and `stage_output` for a workflow output. `agent_load_history` selects the effective body references. Recheck the original and derived sources before resolving them. Missing or inaccessible content stays unavailable. Use `agent_load_source_facts` to recover original call and result references. A corrected observation changes neither the outcome nor approval history. Reconcile actual effects and revalidate the definition and approvals before any continuation. Creating a fork never starts a run.
+
+### Correct a tool observation on a new branch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/correct_observation.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{
+  type ForkStore, ToolResultEdit, create_fork, fork_request, set_step_edit,
+}
+import dream_agent/identity.{type SessionId}
+import dream_agent/message.{ResultText}
+import dream_errors.{type Error}
+
+pub fn correct_observation(
+  session: SessionId,
+  position: Int,
+  correction: String,
+  store: ForkStore(store),
+  editor: Principal,
+) -> Result(SessionId, Error(AgentError)) {
+  fork_request(session: session, at: position)
+  |> set_step_edit(ToolResultEdit([ResultText(correction)]))
+  |> create_fork(store, by: editor)
 }
 ```

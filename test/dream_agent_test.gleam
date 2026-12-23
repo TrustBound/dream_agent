@@ -9,6 +9,7 @@ import dream_agent/compaction_test
 import dream_agent/config_test
 import dream_agent/error_test
 import dream_agent/event_stream_test
+import dream_agent/execution_test
 import dream_agent/history_test
 import dream_agent/message_test
 import dream_agent/migration_test
@@ -41,6 +42,7 @@ pub fn main() {
     anthropic_schema_test.tests(),
     config_test.tests(),
     error_test.tests(),
+    execution_test.tests(),
     outcome_test.tests(),
     openai_test.tests(),
     openai_stream_test.tests(),
