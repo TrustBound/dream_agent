@@ -1,0 +1,46 @@
+# Gleam build artifacts
+build/
+*.cache
+*.cache_inline
+*.cache_meta
+*.cache_warnings
+
+# Erlang crash dumps
+erl_crash.dump
+*.dump
+
+# Scratch files
+scratch.gleam
+
+# IDE/Editor files
+.cursor/*
+!.cursor/commands
+.vscode/
+.idea/
+.DS_Store
+
+# Coverage reports
+coverage/
+*.coverdata
+*.COVER.out
+
+# Elixir/Mix build artifacts (for integration tests)
+_build/
+deps/
+.mix/
+*.beam.lock
+mix.lock.backup
+
+# Node modules (for examples with frontend)
+node_modules/
+
+# Temporary POC files
+tmp/
+
+
+**/.env
+**/.env.*
+!**/.env.example
+**/*.key
+**/*.p12
+**/*.pem
