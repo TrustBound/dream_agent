@@ -770,3 +770,24 @@ pub fn model_answer(
   create_reply(request, result: Ok(answer))
 }
 ```
+
+Use the exact request returned by `get_plan`. A newly created state has a fresh local identity, even with the same reference and an identical public schema. Keep the state and the request together. After recovery, rebuild the request against the pinned definition and check the recorded evidence before constructing a new reply. Keep the original state if `apply_reply` returns an error. Save the successor on success. An immutable copy of an earlier state can still be advanced independently. Your driver owns serialization and duplicate protection.
+
+### Inspect the successor after a reply <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/advance.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/turn.{
+  type Plan, type Reply, type State, apply_reply, get_plan,
+}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn advance(
+  current: State(services, output),
+  reply: Reply,
+) -> Result(Plan(output), Error(AgentError)) {
+  use next <- try(apply_reply(current, reply))
+  get_plan(next)
+}
+```

@@ -4,6 +4,7 @@
 
 ### Added
 
+- Bind replies to individual requests and reject unrelated or already consumed answers.
 - Verify repeatable step inspection and compile-time input and reply safety.
 - Expose immutable state, typed step requests and replies, and inspection of model work without starting a server.
 - Script ordered provider exchanges, observe complete requests and exercise tool proposals, text answers and typed failures without network access.

@@ -1,25 +1,33 @@
 //// Inspect work and submit values without a runtime or live integration.
 
-import dream_agent/agent.{add_tool, agent, input, model}
-import dream_agent/error.{AgentError}
-import dream_agent/failure.{MissingExecution}
+import dream_agent/agent.{add_tool, agent, input, instructions, model}
+import dream_agent/error.{
+  type AgentError, AgentError, agent_error_to_dream_error,
+}
+import dream_agent/failure.{MissingExecution, Overloaded}
 import dream_agent/message.{UserMessage, UserText}
 import dream_agent/mock_model.{create_text_reply}
-import dream_agent/outcome.{ConfigInvalid}
+import dream_agent/outcome.{
+  type ReplyMismatch, ConfigInvalid, IncompatibleAnswer, InvalidStepReply,
+  ProviderFailed, WrongBranch, WrongExecution, WrongStep,
+}
 import dream_agent/provider.{
-  Model, ModelOptions, StableInstructions, ToolDefinition,
+  Model, ModelOptions, ModelRefused, ModelResponse, StableInstructions,
+  ToolDefinition,
 }
 import dream_agent/schema.{schema_to_json, string_schema}
 import dream_agent/turn.{
-  ModelWork, NeedModel, create_reply, create_state, get_plan, get_request_input,
+  type Reply, type State, ModelWork, NeedModel, Produced, apply_reply,
+  create_reply, create_state, get_plan, get_request_input,
 }
 import dream_agent/usage.{Usage}
-import dream_errors.{Invalid}
+import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import gleam/json.{to_string}
 import gleam/option.{None, Some}
+import snippets/advance.{advance}
 import snippets/assistant.{assistant}
 import snippets/calculator.{calculator}
 import snippets/echo_tool.{echo_tool}
@@ -204,9 +212,207 @@ pub fn tests() -> TestSuite {
         "Expected the operation to wrap the response with the same typed request in the guide",
       )
     }),
+    it("return the typed value to the matching driver", fn() {
+      // Arrange
+      let #(state, reply) = translation()
+
+      // Act
+      let actual = advance(state, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced("Bonjour")))
+      |> or_fail_with(
+        "Expected the operation to return the typed value to the matching driver",
+      )
+    }),
+    it("reject the accepted reply on its successor", fn() {
+      // Arrange
+      let #(state, reply) = translation()
+      let assert Ok(done) = apply_reply(state, reply)
+
+      // Act
+      let actual = apply_reply(done, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(WrongStep)))
+      |> or_fail_with(
+        "Expected the operation to reject the accepted reply on its successor",
+      )
+    }),
+    it("reject a different execution with the same prompt", fn() {
+      // Arrange
+      let #(_, reply) = translation()
+      let other = create_state(assistant(), input: "Hello", reference: "other")
+
+      // Act
+      let actual = apply_reply(other, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(WrongExecution)))
+      |> or_fail_with(
+        "Expected the operation to reject a different execution with the same prompt",
+      )
+    }),
+    it("reject a reply from an independently prepared branch", fn() {
+      // Arrange
+      let #(_, reply) = translation()
+      let other = create_state(assistant(), input: "Hello", reference: "source")
+
+      // Act
+      let actual = apply_reply(other, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(WrongBranch)))
+      |> or_fail_with(
+        "Expected the operation to reject a reply from an independently prepared branch",
+      )
+    }),
+    it(
+      "reject a different definition despite matching reference and input",
+      fn() {
+        // Arrange
+        let #(_, reply) = translation()
+        let other =
+          create_state(
+            assistant() |> instructions("Reply in German"),
+            input: "Hello",
+            reference: "source",
+          )
+
+        // Act
+        let actual = apply_reply(other, reply)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(mismatch(WrongBranch)))
+        |> or_fail_with(
+          "Expected the operation to reject a different definition despite matching reference and input",
+        )
+      },
+    ),
+    it("keep a configuration failure when a reply arrives", fn() {
+      // Arrange
+      let #(_, reply) = translation()
+      let broken =
+        create_state(agent(name: "empty"), input: "Hello", reference: "source")
+      let assert Error(reason) = get_plan(broken)
+
+      // Act
+      let actual = apply_reply(broken, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(reason))
+      |> or_fail_with(
+        "Expected the operation to keep a configuration failure when a reply arrives",
+      )
+    }),
+    it("check the branch before reading a foreign provider failure", fn() {
+      // Arrange
+      let state = create_state(assistant(), input: "Hello", reference: "source")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let reason =
+        agent_error_to_dream_error(AgentError(
+          None,
+          None,
+          ProviderFailed("call", Overloaded),
+        ))
+      let reply = create_reply(request, result: Error(reason))
+      let other =
+        create_state(assistant(), input: "changed", reference: "source")
+
+      // Act
+      let actual = apply_reply(other, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(WrongBranch)))
+      |> or_fail_with(
+        "Expected the operation to check the branch before reading a foreign provider failure",
+      )
+    }),
+    it("keep the same request after a foreign reply is rejected", fn() {
+      // Arrange
+      let #(_, reply) = translation()
+      let other = create_state(assistant(), input: "Hello", reference: "other")
+      let assert Ok(NeedModel(original)) = get_plan(other)
+      let assert Error(Invalid(
+        _,
+        AgentError(_, _, InvalidStepReply(WrongExecution)),
+      )) = apply_reply(other, reply)
+
+      // Act
+      let actual = get_plan(other)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(NeedModel(original)))
+      |> or_fail_with(
+        "Expected the operation to keep the same request after a foreign reply is rejected",
+      )
+    }),
+    it("keep a provider refusal out of the output", fn() {
+      // Arrange
+      let state = create_state(assistant(), input: "Hello", reference: "source")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let answer =
+        create_text_reply(
+          "Bonjour",
+          message_id: "answer",
+          usage: Usage(1, 2, 0, 0, 1, 0),
+        )
+      let reply =
+        create_reply(
+          request,
+          result: Ok(ModelResponse(..answer, stop: ModelRefused)),
+        )
+
+      // Act
+      let actual = apply_reply(state, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(IncompatibleAnswer)))
+      |> or_fail_with(
+        "Expected the operation to keep a provider refusal out of the output",
+      )
+    }),
   ])
 }
 
 fn unexpected_input(_value: String) -> String {
   panic as "The input formatter must not run on an invalid definition"
+}
+
+fn translation() -> #(State(Nil, String), Reply) {
+  let state = create_state(assistant(), input: "Hello", reference: "source")
+  let assert Ok(NeedModel(request)) = get_plan(state)
+  let answer =
+    create_text_reply(
+      "Bonjour",
+      message_id: "answer",
+      usage: Usage(1, 2, 0, 0, 1, 0),
+    )
+  let reply = create_reply(request, result: Ok(answer))
+  #(state, reply)
+}
+
+fn mismatch(reason: ReplyMismatch) -> Error(AgentError) {
+  Invalid(
+    "Step reply does not match the request",
+    AgentError(None, None, InvalidStepReply(reason)),
+  )
 }
