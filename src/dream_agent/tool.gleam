@@ -12,6 +12,10 @@ import dream_agent/message.{type ResultPart, ResultText}
 import dream_agent/provider.{
   type ToolDefinition, StrictToolDefinition, ToolDefinition,
 }
+import dream_agent/question.{
+  type Question, type QuestionPolicy, type QuestionRequest,
+  build_question_request, choice_schema,
+}
 import dream_agent/schema.{type Schema, parse_input, schema_to_json}
 import dream_errors.{type Error}
 import gleam/json.{type Json, to_string}
@@ -55,10 +59,12 @@ pub type ToolContract {
   )
 }
 
-/// A result ready for the provider's tool-result message.
+/// Distinguish model-ready content from a pending request for data.
 pub type ToolOutput {
   /// The integration supplies permitted result content.
   ToolOutput(parts: List(ResultPart))
+  /// Pause here. Do not send the proposal to the model as a result.
+  AwaitingAnswer(request: QuestionRequest)
 }
 
 /// Model-facing failures remain distinct from invalid input and configuration.
@@ -130,16 +136,37 @@ pub fn tool(
   input input: Schema(input),
   run handler: fn(input, ToolCall, services) -> Result(ToolOutput, ToolFailure),
 ) -> Tool(services) {
-  Tool(
-    definition: map(schema_to_json(input), ToolDefinition(name, description, _)),
-    // The stored callback keeps the matching schema and handler together.
-    invoke: fn(raw, call, services) {
-      apply_handler(raw, call, services, input, handler)
-    },
-    read_only: False,
-    idempotency: NotIdempotent,
-    destination: None,
-    status: None,
+  // The stored callback keeps the matching schema and handler together.
+  create_operation(name, description, input, fn(raw, call, services) {
+    apply_handler(raw, call, services, input, handler)
+  })
+}
+
+/// Register the choice question capability. The model proposes the
+/// question. Only the harness can supply the respondent policy.
+///
+/// ### Register a question tool with an explicit fallback <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/survey.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Matcher}
+/// import dream_agent/question.{Declined, create_question_policy, set_answer_after}
+/// import dream_agent/tool.{type Tool, create_question_tool}
+/// import gleam/time/duration.{type Duration}
+///
+/// pub fn survey(respondent: Matcher, delay: Duration) -> Tool(services) {
+///   create_question_policy(answered_by: respondent)
+///   |> set_answer_after(after: delay, with: Declined)
+///   |> create_question_tool
+/// }
+/// ```
+pub fn create_question_tool(policy: QuestionPolicy) -> Tool(services) {
+  let input = choice_schema()
+  // The stored callback binds the model input to the trusted policy.
+  create_operation(
+    "ask_question",
+    "Ask a person to choose among the supplied options",
+    input,
+    fn(raw, _call, _services) { build_question_reply(raw, input, policy) },
   )
 }
 
@@ -458,6 +485,33 @@ pub fn text_output(text: String) -> ToolOutput {
 /// ```
 pub fn json_output(value: Json) -> ToolOutput {
   text_output(to_string(value))
+}
+
+fn create_operation(
+  name: String,
+  description: String,
+  input: Schema(input),
+  invoke: fn(String, ToolCall, services) ->
+    Result(ToolReply(ToolOutput), Error(AgentError)),
+) -> Tool(services) {
+  Tool(
+    definition: map(schema_to_json(input), ToolDefinition(name, description, _)),
+    invoke: invoke,
+    read_only: False,
+    idempotency: NotIdempotent,
+    destination: None,
+    status: None,
+  )
+}
+
+fn build_question_reply(
+  raw: String,
+  input: Schema(Question),
+  policy: QuestionPolicy,
+) -> Result(ToolReply(ToolOutput), Error(AgentError)) {
+  use proposal <- try(parse_input(raw, using: input))
+  use request <- try(build_question_request(proposal, policy))
+  Ok(Returned(AwaitingAnswer(request)))
 }
 
 fn create_strict_definition(definition: ToolDefinition) -> ToolDefinition {

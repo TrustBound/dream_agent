@@ -7,22 +7,23 @@ import dream_agent/error.{
 }
 import dream_agent/failure.{
   type ConfigFault, type PathPart, ChangedDefinition, DuplicateChoice,
-  DuplicateField, Field, Index, InvalidFieldContinuation, MalformedJson,
-  MissingField, SchemaFault, UnexpectedField, UnknownChoice, WrongType,
+  DuplicateField, ExpectedFormObject, Field, Index, InvalidFieldContinuation,
+  MalformedJson, MissingField, PasswordField, SchemaFault, UnexpectedField,
+  UnknownChoice, WrongType,
 }
 import dream_agent/outcome.{AnswerInvalid, ConfigInvalid}
 import dream_errors.{type Error}
 import gleam/dict.{type Dict, from_list, get, keys}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{
-  type Decoder, dict, dynamic, int, list, run, string as text,
+  type Decoder, bool as boolean, dict, dynamic, int, list, run, string as text,
 }
 import gleam/json.{type Json, array, bool, object, parse, string}
-import gleam/list.{filter_map, map, reverse, sort, try_map}
+import gleam/list.{filter_map, map, reverse, sort, try_each, try_map}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error, try}
 import gleam/set.{type Set, contains, insert, new}
-import gleam/string.{compare}
+import gleam/string.{compare, lowercase, trim}
 
 /// A definition whose type parameter is the value described by its fields.
 /// The internal witness lets a field continuation produce the next field.
@@ -46,6 +47,7 @@ type Reader(value) {
 
 type Shape {
   TextValue
+  BooleanValue
   IntegerValue
   Choices(labels: List(String))
   Items(element: Shape)
@@ -340,6 +342,49 @@ pub fn parse_input(
   parse_data(data, schema) |> map_error(schema_fault_to_error)
 }
 
+/// Describe a JSON boolean without accepting a string in its place.
+///
+/// ### Read a boolean field <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/multiple_selection.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/schema.{boolean_schema, parse_input}
+/// import dream_errors.{type Error}
+///
+/// pub fn multiple_selection(raw: String) -> Result(Bool, Error(AgentError)) {
+///   parse_input(raw, using: boolean_schema())
+/// }
+/// ```
+pub fn boolean_schema() -> Schema(Bool) {
+  Schema(False, BooleanValue, Value(parse_value(_, boolean)))
+}
+
+/// Render the object schema for a question, checking all nested fields.
+/// The schema language contains no password type. The harness must also
+/// review labels and descriptions before presenting untrusted content.
+///
+/// ### Check the schema before rendering <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/form_definition.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/schema.{type Schema, form_to_json}
+/// import dream_errors.{type Error}
+/// import gleam/json.{type Json}
+///
+/// pub fn form_definition(
+///   schema: Schema(value),
+/// ) -> Result(Json, Error(AgentError)) {
+///   form_to_json(schema)
+/// }
+/// ```
+pub fn form_to_json(schema: Schema(value)) -> Result(Json, Error(AgentError)) {
+  use definition <- try(schema_to_json(schema))
+  use Nil <- try(
+    validate_form(schema.shape) |> map_error(config_fault_to_error),
+  )
+  Ok(definition)
+}
+
 fn schema_fault_to_error(fault: SchemaFault) -> Error(AgentError) {
   agent_error_to_dream_error(AgentError(None, None, AnswerInvalid(fault)))
 }
@@ -516,6 +561,7 @@ fn shape_to_entries(
   shape: Shape,
 ) -> Result(List(#(String, Json)), ConfigFault) {
   case shape {
+    BooleanValue -> Ok([#("type", string("boolean"))])
     TextValue -> Ok([#("type", string("string"))])
     IntegerValue -> Ok([#("type", string("integer"))])
     Choices(labels) -> choices_to_entries(labels)
@@ -596,5 +642,27 @@ fn validate_name(
   case contains(seen, name) {
     True -> Error(duplicate(name))
     False -> validate_names(rest, insert(seen, name), duplicate)
+  }
+}
+
+fn validate_form(shape: Shape) -> Result(Nil, ConfigFault) {
+  case shape {
+    Fields(properties) -> try_each(properties, validate_property)
+    _ -> Error(ExpectedFormObject)
+  }
+}
+
+fn validate_property(property: Property) -> Result(Nil, ConfigFault) {
+  case lowercase(trim(property.name)) {
+    "password" -> Error(PasswordField(property.name))
+    _ -> validate_nested_fields(property.shape)
+  }
+}
+
+fn validate_nested_fields(shape: Shape) -> Result(Nil, ConfigFault) {
+  case shape {
+    Fields(_) -> validate_form(shape)
+    Items(element) -> validate_nested_fields(element)
+    _ -> Ok(Nil)
   }
 }

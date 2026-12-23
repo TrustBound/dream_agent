@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data)
 
 ## Usage
 
@@ -1406,5 +1406,140 @@ pub fn review_plan(
   opened: Timestamp,
 ) -> Result(ReviewPlan, Error(AgentError)) {
   build_review_plan(approval, schedules, opened_at: opened)
+}
+```
+
+## Ask for data
+
+Register `create_question_tool` with `add_tool` only for agents allowed to propose a choice. The model can supply a header, question, choices and a multi-select flag. The harness supplies the respondent matcher. Treat labels, previews and other model content as untrusted. When `run_tool` returns `Returned(AwaitingAnswer(request))`, pause the call. Keep its original ID for the eventual tool result. Present the question only to an authorized recipient. On reply, check current eligibility and the open version, then use `validate_answer`. Return only the permitted answer to the model. An answer never authorizes another action.
+
+Applications can also build a `FormQuestion` from a typed object schema or propose an `OpenUrlQuestion`. The form builder checks nested records and lists for fields named `password` without regard to case or surrounding spaces. A password type cannot be expressed in the schema. This structural check cannot identify every attempt to solicit a secret in free text. Inspect external form definitions before converting them. Review link destinations separately. No URL opens here and `UrlOpened` cannot prove sign-in or payment.
+
+There is no automatic response unless the harness supplies both a delay and a valid answer. An explicit fallback is checked before opening the question. The harness owns timer delivery and persistence. `set_answer_after` accepts only a question policy. A declined question is distinct from denial of an action.
+
+### Register a question tool with an explicit fallback <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/survey.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Matcher}
+import dream_agent/question.{Declined, create_question_policy, set_answer_after}
+import dream_agent/tool.{type Tool, create_question_tool}
+import gleam/time/duration.{type Duration}
+
+pub fn survey(respondent: Matcher, delay: Duration) -> Tool(services) {
+  create_question_policy(answered_by: respondent)
+  |> set_answer_after(after: delay, with: Declined)
+  |> create_question_tool
+}
+```
+
+### Build a checked form <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/order_form.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/question.{type Question, create_form_question}
+import dream_agent/schema.{build_schema, field, integer_schema}
+import dream_errors.{type Error}
+
+pub fn order_form() -> Result(Question, Error(AgentError)) {
+  let schema = {
+    use number <- field("order", integer_schema(), "Order number")
+    build_schema(number)
+  }
+  create_form_question(schema, message: "Which order?")
+}
+```
+
+### Render the original fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/render_form.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/question.{type Question, FormQuestion, get_form_definition}
+import gleam/json.{to_string}
+import gleam/option.{type Option, None, Some}
+
+pub fn render_form(question: Question) -> Option(String) {
+  case question {
+    FormQuestion(_, form) -> Some(to_string(get_form_definition(form)))
+    _ -> None
+  }
+}
+```
+
+### Validate the supplied data <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_response.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/question.{
+  type Answer, type Question, FormAnswer, validate_answer,
+}
+import dream_errors.{type Error}
+import gleam/json.{type Json}
+
+pub fn check_response(
+  question: Question,
+  values: Json,
+) -> Result(Answer, Error(AgentError)) {
+  validate_answer(question, FormAnswer(values))
+}
+```
+
+### Present an application question without a fallback <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/present_question.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Matcher}
+import dream_agent/error.{type AgentError}
+import dream_agent/question.{
+  type Question, type QuestionRequest, build_question_request,
+  create_question_policy,
+}
+import dream_errors.{type Error}
+
+pub fn present_question(
+  question: Question,
+  respondent: Matcher,
+) -> Result(QuestionRequest, Error(AgentError)) {
+  build_question_request(
+    question,
+    create_question_policy(answered_by: respondent),
+  )
+}
+```
+
+### Read a choice proposal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/choice_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/question.{type Question, choice_schema}
+import dream_agent/schema.{parse_input}
+import dream_errors.{type Error}
+
+pub fn choice_input(raw: String) -> Result(Question, Error(AgentError)) {
+  parse_input(raw, using: choice_schema())
+}
+```
+
+### Check the schema before rendering <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/form_definition.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/schema.{type Schema, form_to_json}
+import dream_errors.{type Error}
+import gleam/json.{type Json}
+
+pub fn form_definition(
+  schema: Schema(value),
+) -> Result(Json, Error(AgentError)) {
+  form_to_json(schema)
+}
+```
+
+### Read a boolean field <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/multiple_selection.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/schema.{boolean_schema, parse_input}
+import dream_errors.{type Error}
+
+pub fn multiple_selection(raw: String) -> Result(Bool, Error(AgentError)) {
+  parse_input(raw, using: boolean_schema())
 }
 ```

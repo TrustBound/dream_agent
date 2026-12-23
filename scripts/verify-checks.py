@@ -190,6 +190,16 @@ def main():
                           ["Type mismatch", "Approval", "ReviewSchedule"],
                           "import dream_agent/permission.{add_reminder}\n"
                           "import gleam/time/duration.{seconds}")
+        expect_type_error(copy, "a question fallback on an approval",
+                          'set_answer_after(dream_access.ask(answered_by: dream_access.role("reader")), after: seconds(0), with: Declined)',
+                          ["Type mismatch", "Approval", "QuestionPolicy"],
+                          "import dream_agent/question.{Declined, set_answer_after}\n"
+                          "import gleam/time/duration.{seconds}")
+        expect_type_error(copy, "a form answer granting approval",
+                          'let grant: Approval = FormAnswer(object([]))\n  grant',
+                          ["Type mismatch", "Approval", "Answer"],
+                          "import dream_agent/question.{FormAnswer}\n"
+                          "import gleam/json.{object}")
         internal = copy / "src" / package / "internal"
         internal.mkdir(parents=True, exist_ok=True)
         (internal / "fixture.gleam").write_text("pub type Secret { Secret }\n")
