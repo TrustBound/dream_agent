@@ -14,13 +14,14 @@ def expect_failure(root, problem, marker):
     print(f"Detected {problem}")
 
 
-def expect_type_error(root, problem, expression, markers):
+def expect_type_error(root, problem, expression, markers, imports=""):
     source = root / "src/invalid_command.gleam"
     source.write_text(
         "import dream_agent/agent.{agent, type Agent, create_binding}\n"
         "import dream_agent/execution.{StartCommand}\n"
         "import dream_access.{Principal, create_agent_ref}\n"
         "import dream_uuid.{nil}\n"
+        f"{imports}\n"
         "pub fn invalid() {\n"
         '  let definition: Agent(Nil, String, String) = agent(name: "helper")\n'
         "  let helper = create_binding(definition, reference: create_agent_ref(nil))\n"
@@ -72,6 +73,21 @@ def main():
         expect_type_error(copy, "a mismatched managed input",
                           'StartCommand(agent: helper, input: 42, by: Principal("lee", "company", []))',
                           ["Type mismatch", "String", "Int"])
+
+        expect_type_error(copy, "an attempt ID replacing an action reference",
+                          "let action: ActionRef = AttemptId(nil)\n  action",
+                          ["Type mismatch", "ActionRef", "AttemptId"],
+                          "import dream_agent/action.{type ActionRef, AttemptId}")
+        expect_type_error(copy, "a provider call ID replacing an action reference",
+                          'let action: ActionRef = "provider-use"\n  action',
+                          ["Type mismatch", "ActionRef", "String"],
+                          "import dream_agent/action.{type ActionRef}")
+        expect_type_error(copy, "a handler incompatible with its tool schema",
+                          'tool(name: "a", description: "Example", input: integer_schema(), '
+                          'run: fn(value, _call, _services) { Ok(text_output(value)) })',
+                          ["Type mismatch", "String", "Int"],
+                          "import dream_agent/schema.{integer_schema}\n"
+                          "import dream_agent/tool.{tool, text_output}")
 
         internal = copy / "src" / package / "internal"
         internal.mkdir(parents=True, exist_ok=True)
