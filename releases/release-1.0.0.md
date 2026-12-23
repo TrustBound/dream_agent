@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Encode streamed Anthropic Messages requests with typed tool definitions and correlated observations.
 - Build versioned OpenTelemetry span descriptions for agent runs, model calls and tools.
 - Rebuild model history for the current audience and keep the origin of each permitted part.
 - Link incoming topic deliveries to the exact run and subscriber while preserving session order across handoffs.

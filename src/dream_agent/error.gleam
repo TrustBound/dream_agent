@@ -3,9 +3,9 @@
 import dream_agent/failure.{
   type ProviderFailure, ConnectionFailed, DestinationNotWritten,
   DuplicateAgentName, DuplicateProvider, FolderNotRead, FutureMigration,
-  InvalidCopyCommand, MissingExecution, Overloaded, PackageNotFound,
-  ProviderMismatch, ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch,
-  TimestampInUse, UnexpectedRequest,
+  InvalidCopyCommand, InvalidRequest, MissingExecution, Overloaded,
+  PackageNotFound, ProviderMismatch, ScriptExhausted, ScriptStopped,
+  SourceNotRead, StateMismatch, TimestampInUse, UnexpectedRequest,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -134,6 +134,7 @@ fn provider_failure_to_error(
   failure: ProviderFailure,
 ) -> Error(AgentError) {
   case failure {
+    InvalidRequest(_) -> Invalid("Invalid provider request", error)
     UnexpectedRequest(_) -> Invalid("Unexpected scripted request", error)
     ScriptExhausted -> Failed("Model script exhausted", error)
     ScriptStopped -> Unavailable("Model script stopped", error)

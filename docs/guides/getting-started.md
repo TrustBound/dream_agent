@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request)
 
 ## Usage
 
@@ -1220,5 +1220,47 @@ pub fn span_metadata(
   |> set_run(run, path: "research")
   |> set_usage(usage)
   |> set_cost(cost)
+}
+```
+
+## Prepare an Anthropic request
+
+Use `create_anthropic_model` and `serialize_request` for [Messages](https://platform.claude.com/docs/en/api/messages/create). The encoder passes through the requested output token count and maps the caller's [effort](https://platform.claude.com/docs/en/build-with-claude/effort). Choose a compatible model. Your transport supplies authentication, API version and destination separately. Keep the encoded body out of logs and public events.
+
+Pass only current, authorized messages. The encoder preserves tool order and groups stable instructions before current ones. It combines adjacent user content and places [client tool results](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls) first. Each result must follow a matching call by ID and name. Supply a complete batch. Notices become labeled JSON data in a text block. An unknown outcome carries a warning that the effect may have occurred. A result block cannot authorize a retry.
+
+The base encoder accepts text, images, PDF and plain text documents. It returns typed failures for incompatible private state, reasoning, opaque provider items, custom model options, structured output, caching and server context features. This helper builds the body only. It sends no request and chooses no retry policy.
+
+### Encode a private Messages request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/anthropic_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/anthropic.{create_anthropic_model, serialize_request}
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/message.{UserMessage, UserText}
+import dream_agent/provider.{
+  type Effort, ModelRequest, NoCache, ServerContext, StableInstructions,
+}
+import gleam/option.{None}
+
+pub fn anthropic_request(
+  model_id: String,
+  effort: Effort,
+  tokens: Int,
+) -> Result(String, ProviderFailure) {
+  ModelRequest(
+    reference: "first",
+    model: create_anthropic_model(model_id),
+    instructions: [StableInstructions("Translate into Italian.")],
+    tools: [],
+    messages: [UserMessage([UserText("Good morning")])],
+    output: None,
+    effort:,
+    max_output_tokens: tokens,
+    cache: NoCache,
+    context: ServerContext(False, False),
+    state: None,
+    cache_key: "example",
+  )
+  |> serialize_request
 }
 ```
