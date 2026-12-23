@@ -177,6 +177,13 @@ def main():
                           ["Type mismatch", "History", "Selection"],
                           "import dream_agent/history.{get_messages, Selection}\n"
                           "import gleam/set")
+        expect_type_error(copy, "an unverified selection passed to the token counter",
+                          'apply_compactions(Selection([],set.new()),[],'
+                          'count_tokens: fn(_) { Ok(0) })',
+                          ["Type mismatch", "History", "Selection"],
+                          "import dream_agent/history.{Selection}\n"
+                          "import dream_agent/compaction.{apply_compactions}\n"
+                          "import gleam/set")
         expect_type_error(copy, "an unpaired call inside a journal reply",
                           'Reply(Untraceable,[Sourced(Untraceable,'
                           'ToolUse("call","read",object([])))])',

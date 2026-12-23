@@ -5,6 +5,7 @@ import dream_agent/agent_test
 import dream_agent/anthropic_schema_test
 import dream_agent/anthropic_stream_test
 import dream_agent/anthropic_test
+import dream_agent/compaction_test
 import dream_agent/config_test
 import dream_agent/error_test
 import dream_agent/event_stream_test
@@ -49,6 +50,7 @@ pub fn main() {
     provider_test.tests(),
     event_stream_test.tests(),
     history_test.tests(),
+    compaction_test.tests(),
     message_test.tests(),
     migration_test.tests(),
     mock_model_test.tests(),

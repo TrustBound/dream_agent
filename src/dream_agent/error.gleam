@@ -3,8 +3,9 @@
 import dream_agent/failure.{
   type ProviderFailure, ConnectionFailed, DestinationNotWritten,
   DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, FolderNotRead,
-  FutureMigration, InvalidCopyCommand, InvalidRequest, MissingExecution,
-  Overloaded, PackageNotFound, ProviderMismatch, ScriptExhausted, ScriptStopped,
+  FutureMigration, InvalidCopyCommand, InvalidRecentCount, InvalidRequest,
+  InvalidTokenMeasurement, InvalidTokenThreshold, MissingExecution, Overloaded,
+  PackageNotFound, ProviderMismatch, ScriptExhausted, ScriptStopped,
   SourceNotRead, StateMismatch, TimestampInUse, UnexpectedRequest,
 }
 import dream_agent/identity.{type RunId}
@@ -62,6 +63,12 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     StoredOutputInvalid(_) -> Invalid("Invalid stored output", error)
     ConfigInvalid(DuplicateReviewSchedule(_)) ->
       Conflict("Duplicate review schedule", error)
+    ConfigInvalid(InvalidTokenThreshold(_)) ->
+      Invalid("Invalid compaction token threshold", error)
+    ConfigInvalid(InvalidRecentCount(_)) ->
+      Invalid("Invalid protected result count", error)
+    ConfigInvalid(InvalidTokenMeasurement(_)) ->
+      Invalid("Invalid token measurement", error)
     ConfigInvalid(_) -> Invalid("Invalid schema definition", error)
     AnswerInvalid(_) -> Invalid("Invalid schema input", error)
     MessageInvalid(_) -> Invalid("Invalid journal message", error)

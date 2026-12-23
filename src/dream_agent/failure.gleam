@@ -7,6 +7,12 @@ import gleam/option.{type Option}
 
 /// A problem in a definition supplied by the caller.
 pub type ConfigFault {
+  /// A token threshold cannot describe a negative quantity.
+  InvalidTokenThreshold(value: Int)
+  /// A protected suffix counts observations, including protected tools.
+  InvalidRecentCount(value: Int)
+  /// The supplied model counter did not return a token count.
+  InvalidTokenMeasurement(value: Int)
   /// No model or executable stage has been supplied.
   MissingExecution
   /// Active display names must select a unique route.
