@@ -4,6 +4,7 @@
 
 ### Added
 
+- Create plain or edited session branches with an authenticated editor, typed step checks, inherited corrections and an atomic audit. Durable stores need migration 12 and scoped read access to the edit links.
 - Clear older tool results from authorized model input with caller-defined token measurements, protected tools and recent results. Keep the original journal and effect evidence intact. Exhaustive matches on `ConfigFault` need `InvalidTokenThreshold`, `InvalidRecentCount` and `InvalidTokenMeasurement`.
 - Resume explicitly stored OpenAI responses with scoped source checks and round-trip encrypted reasoning in private stateless history. Durable installations need migration 11.
 - Read streamed OpenAI text and function calls with correlated terminal output, usage and typed incomplete or failed dispositions. Exhaustive matches on `StopReason` and `ProviderFailure` need `ResponseIncomplete` and `ResponseFailed` respectively.

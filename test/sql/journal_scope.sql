@@ -42,7 +42,7 @@ RESET ROLE;
 -- different tenant must still fail even when row security permits the row.
 BEGIN;
 GRANT SELECT, INSERT, UPDATE ON agent_sessions, agent_steps, agent_run_trees, agent_runs,
-  agent_fork_sources, agent_billable_attempts, agent_audit, agent_usage, agent_feeds,
+  agent_fork_sources, agent_fork_edits, agent_billable_attempts, agent_audit, agent_usage, agent_feeds,
   agent_feed_entries, agent_wakeups TO agent_runtime;
 SET LOCAL ROLE agent_runtime;
 SET LOCAL dream_agent.scope = 'runtime';
