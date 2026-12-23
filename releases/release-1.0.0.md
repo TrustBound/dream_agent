@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Verify scoped run storage and immutable step history against an isolated PostgreSQL cluster in CI.
+
 - Validate pinned stage results and collect typed input independently of authorization.
 - Validate complete tool batches and return the next model request with results in proposal order.
 - Read typed model answers and expose unexecuted tool requests in order.
