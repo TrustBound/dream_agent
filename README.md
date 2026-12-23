@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Read streamed OpenAI text and function calls with correlated terminal output, usage and typed incomplete or failed dispositions.
 - Encode streamed OpenAI Responses requests with ordered input items and checked tool correlations.
 - Route each model attempt through provider and budget admission, preserving typed failures and unresolved accounting outcomes.
 - Collect choices, forms and link acknowledgements separately from tool authorization.

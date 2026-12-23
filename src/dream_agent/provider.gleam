@@ -8,8 +8,8 @@ import dream_agent/error.{
 }
 import dream_agent/failure.{
   type ProviderFailure, ConnectionFailed, CredentialsRejected, InvalidRequest,
-  Overloaded, ProviderMismatch, RateLimited, RequestRejected, ResponseUnreadable,
-  SpendCapReached, StateMismatch, StreamBroken,
+  Overloaded, ProviderMismatch, RateLimited, RequestRejected, ResponseFailed,
+  ResponseUnreadable, SpendCapReached, StateMismatch, StreamBroken,
 }
 import dream_agent/internal/provider/sse.{
   type Frame, type Reader, create_reader, parse_chunk, validate_end,
@@ -256,6 +256,8 @@ pub type StopReason {
   PausedByProvider
   /// The provider could not enforce the requested schema. Keep the usage.
   SchemaEnforcementFailed
+  /// The provider supplied an incomplete outcome with no more specific mapping.
+  ResponseIncomplete(reason: Option(String))
 }
 
 /// Private events for an authorized adapter consumer. Keep these out of public feeds.
@@ -792,7 +794,9 @@ fn apply_result(
 
 fn get_guidance(cause: AgentError) -> FailureGuidance {
   case cause.reason {
-    ProviderFailed(_, RateLimited(_)) -> ConsultGate
+    ProviderFailed(_, RateLimited(_))
+    | ProviderFailed(_, ResponseFailed(_, "rate_limit_exceeded", _)) ->
+      ConsultGate
     ProviderFailed(_, Overloaded)
     | ProviderFailed(_, ConnectionFailed(_))
     | ProviderFailed(_, StreamBroken(_)) -> ConsultBackoff
