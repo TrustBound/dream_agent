@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request)
 
 ## Usage
 
@@ -1829,5 +1829,39 @@ import dream_agent/history.{type History, type Source, get_sources}
 
 pub fn source_chain(view: History) -> List(Source) {
   get_sources(view)
+}
+```
+
+## Sign a Bedrock request
+
+Select the trusted Bedrock runtime host and AWS region in application configuration. Pass the raw model ID and the exact JSON bytes. The driver gets current keys from its own credential or role provider. Supply the matching session token for temporary keys. The signer uses the timestamp supplied by the caller, the `bedrock` service scope and OTP crypto. A missing identity or invalid key material returns `CredentialsRejected` before sending.
+
+Implement the transport with HTTPS. Use the given POST method, host, path, headers and bytes unchanged. Keep the credential source, signed headers and body out of diagnostics. Record only the `RequestRecord` after applying application policy. Never forward authentication to a different endpoint or include private headers in transport errors. The signer does not fetch keys, perform network I/O or schedule retries.
+
+The fixture signatures were generated offline with AWS Smithy SignatureV4 using synthetic keys. See [AWS Signature Version 4](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html), the [Bedrock runtime model](https://github.com/boto/botocore/blob/develop/botocore/data/bedrock-runtime/2023-09-30/service-2.json) and [streaming invocation](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithResponseStream.html).
+
+### Pass temporary keys to a trusted transport <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/sign_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/bedrock.{
+  type Request, type Transport, create_credentials, run_signed_request,
+  set_session_token,
+}
+import dream_agent/failure.{type ProviderFailure}
+import gleam/option.{Some}
+import gleam/time/timestamp.{type Timestamp}
+
+pub fn sign_request(
+  request: Request,
+  at: Timestamp,
+  access: String,
+  secret: String,
+  token: String,
+  send: Transport(response),
+) -> Result(response, ProviderFailure) {
+  let identity =
+    create_credentials(access_key_id: access, secret_access_key: secret)
+    |> set_session_token(token)
+  run_signed_request(request, at:, credentials: fn() { Some(identity) }, send:)
 }
 ```

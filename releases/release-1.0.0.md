@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Sign Bedrock JSON requests with AWS Signature Version 4 using application credentials and OTP crypto. Keep transient headers separate from request records. Exhaustive matches on `RequestFault` need `InvalidBedrockHost`, `InvalidSigningRegion` and `InvalidModelId`.
 - Run a checked summary through model admission and preserve the ordered source identities of every input, including tool outcomes and hook-retained facts.
 - Create plain or edited session branches with an authenticated editor, typed step checks, inherited corrections and an atomic audit. Durable stores need migration 12 and scoped read access to the edit links.
 - Clear older tool results from authorized model input with caller-defined token measurements, protected tools and recent results. Keep the original journal and effect evidence intact. Exhaustive matches on `ConfigFault` need `InvalidTokenThreshold`, `InvalidRecentCount` and `InvalidTokenMeasurement`.
