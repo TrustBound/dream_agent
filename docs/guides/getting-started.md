@@ -2309,3 +2309,81 @@ pub fn playback_provider(
   create_playback_provider(active, name: "example", describe:)
 }
 ```
+
+Use one gate directory per local runtime. Give every adapter sharing a quota the same non-secret key. An independent allowance owner receives `TurnRequested` and offers available capacity with `apply_capacity`. The grant identifies the selected attempt. Debit only a grant and reclaim a `TurnReturned` when budget admission refuses it. Keep offering available capacity while there is demand. Offers can overlap in-flight work. The gate sets no rate or concurrency policy.
+
+On `PauseUntil`, schedule the shared wake for that key using the same monotonic clock. Replace an earlier wake when the deadline extends. A `Paused` result consumes no capacity and needs no caller timer. A grant is never replayed. Keep settlement and recovery in the admission callbacks. Separate directories and nodes do not coordinate.
+
+### Share a provider identity across callers <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/turn_directory.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/gate.{
+  type Gate, type Gates, type ProviderKey, type Signal, find_gate, start_gates,
+}
+import dream_errors.{type Error}
+import gleam/erlang/process.{type Subject}
+
+pub fn turn_directory(
+  keys: List(ProviderKey),
+  key: ProviderKey,
+  signals: Subject(Signal),
+) -> #(Gates, Result(Gate, Error(AgentError))) {
+  let gates = start_gates(keys, signals: signals)
+  #(gates, find_gate(key, gates))
+}
+```
+
+### Offer capacity to the next organization <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/offer_turn.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/gate.{type Allocation, type Gate, apply_capacity}
+import dream_errors.{type Error}
+
+pub fn offer_turn(
+  gate: Gate,
+  now: Int,
+) -> Result(Allocation, Error(AgentError)) {
+  apply_capacity(gate, now_milliseconds: now)
+}
+```
+
+### Connect the gate to provider admission <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/turn_admission.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/gate.{type Gate, type Turn, handle_outcome, require_turn}
+import dream_agent/provider.{
+  type Admission, type BudgetEntry, type ModelAttempt, Admission,
+}
+import dream_errors.{type Error}
+
+pub fn turn_admission(
+  gate: Gate,
+  organization: String,
+  now: fn() -> Int,
+  admit: fn(ModelAttempt, Turn) ->
+    Result(List(BudgetEntry(budget)), Error(AgentError)),
+) -> Admission(Turn, budget) {
+  Admission(
+    enter: fn(attempt) {
+      require_turn(attempt.id, gate, organization: organization)
+    },
+    admit: admit,
+    finish: fn(_attempt, turn, outcome) {
+      handle_outcome(turn, outcome, observed_milliseconds: now())
+    },
+  )
+}
+```
+
+### Release waiting model callers <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/close_directory.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/gate.{type Gates, stop_gates}
+
+pub fn close_directory(gates: Gates) -> Nil {
+  stop_gates(gates)
+}
+```

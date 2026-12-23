@@ -15,7 +15,8 @@ import dream_agent/outcome.{
   DecisionNotFound, DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded,
   HistoryDenied, InvalidStepReply, LimitReached, MessageInvalid,
   MigrationConflict, OwnershipLost, PlaybackExhausted, PlaybackKeyConflict,
-  PlaybackStopped, PriceNotSet, ProviderFailed, RealModelCallRefused,
+  PlaybackStopped, PriceNotSet, ProviderFailed, ProviderGateMissing,
+  ProviderGateStopped, ProviderTurnClosed, RealModelCallRefused,
   RecordingMismatch, RunChanged, RunFinished, RunNotFound, SchemaOutOfDate,
   StoredInputInvalid, StoredOutputInvalid, UnknownAgent, UnknownProvider,
 }
@@ -52,6 +53,9 @@ pub type Reason =
 /// ```
 pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
   case error.reason {
+    ProviderGateMissing -> NotFound("Provider gate missing", error)
+    ProviderGateStopped -> Unavailable("Provider gate stopped", error)
+    ProviderTurnClosed -> Conflict("Provider turn closed", error)
     ProviderFailed(_, failure) -> provider_failure_to_error(error, failure)
     ConfigInvalid(MissingExecution) ->
       Invalid("Agent needs a model or a stage", error)

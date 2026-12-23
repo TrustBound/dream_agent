@@ -160,6 +160,12 @@ pub type AnswerRefusal {
 
 /// The typed cause retained when an operation fails.
 pub type Reason {
+  /// The quota identity is not registered here.
+  ProviderGateMissing
+  /// The process coordinating provider turns has exited.
+  ProviderGateStopped
+  /// The turn has already closed or its caller exited.
+  ProviderTurnClosed
   /// The private adapter failure and the request it belongs to.
   ProviderFailed(reference: String, failure: ProviderFailure)
   /// Invalid schema definition.
