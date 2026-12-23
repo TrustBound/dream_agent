@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history)
 
 ## Usage
 
@@ -1792,5 +1792,42 @@ pub fn correct_observation(
   fork_request(session: session, at: position)
   |> set_step_edit(ToolResultEdit([ResultText(correction)]))
   |> create_fork(store, by: editor)
+}
+```
+
+## Summarize authorized history
+
+The driver selects a prefix using the application's trigger and recent-turn policy. Read just that prefix for the current audience. Supply the summarization model, instruction, output budget and a fresh attempt identity. Allocate separate envelope and body identifiers for the same compaction step. The model receives the authorized messages with no tools or prior provider handle. Use only stable policy text in the instructions. Put private context in sourced history.
+
+Run the application's `before_compaction` hook before admission. It can skip, proceed or retain a fact from the authorized inputs. The hook is trusted to attribute the text correctly. The retained fact survives verbatim in the notice even when the model omits it. A failed check stops the operation. The provider turn, spending authorization and settlement use `run_attempt`. A model receipt must settle before the store can receive a summary.
+
+Save the returned `SummaryWrite` in the driver's store callback as a `compaction` step. Recheck the version and audience there. Commit the attempt link, full derived origins and removable body together. On a failed save reconcile the existing attempt before further work. The receipt and write are private. Keep the original history independently readable. Load the derived notice through `load_history` for every reuse. A missing original, including a transitive source, removes the entire notice. Rebuild from permitted inputs or use the still-authorized originals.
+
+### Summarize a selected prefix <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/summarize_prefix.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{type History}
+import dream_agent/summary.{
+  type SummaryDriver, type SummaryRequest, type SummaryResult, run_summary,
+}
+import dream_errors.{type Error}
+
+pub fn summarize_prefix(
+  prefix: History,
+  job: SummaryRequest,
+  driver: SummaryDriver(turn, budget),
+) -> Result(SummaryResult(budget), Error(AgentError)) {
+  run_summary(prefix, job, driver)
+}
+```
+
+### Inspect the inputs of a derived notice <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/source_chain.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/history.{type History, type Source, get_sources}
+
+pub fn source_chain(view: History) -> List(Source) {
+  get_sources(view)
 }
 ```

@@ -25,6 +25,7 @@ import dream_agent/question_test
 import dream_agent/replay_test
 import dream_agent/schema_test.{reading}
 import dream_agent/scripted_loop_test
+import dream_agent/summary_test
 import dream_agent/suspension_test
 import dream_agent/tool_test
 import dream_agent/trace_test
@@ -52,6 +53,7 @@ pub fn main() {
     provider_test.tests(),
     event_stream_test.tests(),
     history_test.tests(),
+    summary_test.tests(),
     compaction_test.tests(),
     message_test.tests(),
     migration_test.tests(),

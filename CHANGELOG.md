@@ -4,6 +4,7 @@
 
 ### Added
 
+- Run a checked summary through model admission and preserve the ordered source identities of every input, including tool outcomes and hook-retained facts.
 - Create plain or edited session branches with an authenticated editor, typed step checks, inherited corrections and an atomic audit. Durable stores need migration 12 and scoped read access to the edit links.
 - Clear older tool results from authorized model input with caller-defined token measurements, protected tools and recent results. Keep the original journal and effect evidence intact. Exhaustive matches on `ConfigFault` need `InvalidTokenThreshold`, `InvalidRecentCount` and `InvalidTokenMeasurement`.
 - Resume explicitly stored OpenAI responses with scoped source checks and round-trip encrypted reasoning in private stateless history. Durable installations need migration 11.

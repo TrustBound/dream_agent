@@ -20,7 +20,9 @@ import dream_agent/outcome.{AmbiguousToolCalls, HistoryDenied}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
 import gleam/json.{type Json}
-import gleam/list.{all, filter, filter_map, flat_map, map, try_each, unique}
+import gleam/list.{
+  all, append, filter, filter_map, flat_map, map, try_each, unique,
+}
 import gleam/option.{None}
 import gleam/result.{try}
 import gleam/set.{type Set, contains}
@@ -192,6 +194,54 @@ pub fn get_messages(history: History) -> List(Message) {
   flat_map(history.entries, entry_to_messages)
 }
 
+/// Read the ordered dependency set of the visible projection. Include every
+/// envelope, part, observation and transitive input once at first encounter.
+///
+/// ### Inspect the inputs of a derived notice <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/source_chain.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/history.{type History, type Source, get_sources}
+///
+/// pub fn source_chain(view: History) -> List(Source) {
+///   get_sources(view)
+/// }
+/// ```
+pub fn get_sources(history: History) -> List(Source) {
+  unique(flat_map(history.entries, entry_to_sources))
+}
+
+fn entry_to_sources(entry: Entry) -> List(Source) {
+  case entry {
+    Input(origin, parts) ->
+      append(origin_to_sources(origin), flat_map(parts, item_to_sources))
+    Reply(origin, parts) ->
+      append(origin_to_sources(origin), flat_map(parts, reply_to_sources))
+  }
+}
+
+fn item_to_sources(item: Sourced(item)) -> List(Source) {
+  origin_to_sources(item.origin)
+}
+
+fn reply_to_sources(item: Sourced(ReplyPart)) -> List(Source) {
+  case item.value {
+    Exchange(_, _, _, outcome, parts) ->
+      append(
+        item_to_sources(item),
+        append(item_to_sources(outcome), flat_map(parts, item_to_sources)),
+      )
+    _ -> item_to_sources(item)
+  }
+}
+
+fn origin_to_sources(origin: Origin) -> List(Source) {
+  case origin {
+    Untraceable | Derived(_, []) -> []
+    Original(source) -> [source]
+    Derived(source, inputs) -> [source, ..inputs]
+  }
+}
+
 fn require_organization(
   audience: AudienceAccess,
 ) -> Result(String, Error(AgentError)) {
@@ -235,10 +285,9 @@ fn is_readable(source: Source, scope: Scope) -> Bool {
 }
 
 fn has_access(origin: Origin, scope: Scope) -> Bool {
-  case origin {
-    Untraceable | Derived(_, []) -> False
-    Original(source) -> is_readable(source, scope)
-    Derived(source, inputs) ->
+  case origin_to_sources(origin) {
+    [] -> False
+    [source, ..inputs] ->
       is_readable(source, scope) && all(inputs, is_dependency(_, source, scope))
   }
 }
