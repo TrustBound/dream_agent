@@ -1,13 +1,28 @@
-//// Encode a private, already authorized OpenAI Responses request.
+//// Encode authorized OpenAI Responses inputs and read private streamed replies.
 //// This module makes no network calls and holds no credentials.
 
 import dream_agent/failure.{type ProviderFailure}
 import dream_agent/internal/openai/request.{
   type Context, First, Follow, Private, provider_name, serialize_body,
 }
-import dream_agent/provider.{type Model, type ModelRequest, Model, ModelOptions}
+import dream_agent/internal/openai/response.{
+  type State, apply_event, create_state,
+}
+import dream_agent/provider.{
+  type EventStream, type Model, type ModelEvent, type ModelRequest,
+  type ModelResponse, Model, ModelOptions, apply_chunk, create_event_stream,
+  get_stream_result,
+}
+import gleam/erlang/process.{type Subject}
 import gleam/list.{map}
 import gleam/option.{type Option, None, Some}
+import gleam/result.{map as map_result}
+
+/// Incremental reader for a single private Responses stream.
+pub opaque type ResponseStream {
+  /// Preserve the transport framing and the provider's item correlations.
+  ResponseStream(stream: EventStream(State, ModelResponse))
+}
 
 /// The harness decides whether this request uses provider-held history.
 pub type Conversation {
@@ -200,6 +215,94 @@ pub fn set_image_detail(request: Request, detail: ImageDetail) -> Request {
 /// ```
 pub fn serialize_request(request: Request) -> Result(String, ProviderFailure) {
   serialize_body(request.input, request.context, request.detail)
+}
+
+/// Start a reader. Send unchecked deltas only to trusted consumers.
+///
+/// ### Read a streamed Responses reply <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/streamed_response.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/failure.{type ProviderFailure}
+/// import dream_agent/openai.{
+///   apply_response_chunk, create_response_stream, get_response,
+/// }
+/// import dream_agent/provider.{type ModelEvent, type ModelResponse}
+/// import gleam/erlang/process.{type Subject}
+/// import gleam/list.{try_fold}
+/// import gleam/result.{try}
+///
+/// pub fn streamed_response(
+///   chunks: List(BitArray),
+///   events: Subject(ModelEvent),
+/// ) -> Result(ModelResponse, ProviderFailure) {
+///   let initial = create_response_stream(events:)
+///   use final <- try(try_fold(chunks, initial, apply_response_chunk))
+///   get_response(final)
+/// }
+/// ```
+pub fn create_response_stream(
+  events events: Subject(ModelEvent),
+) -> ResponseStream {
+  ResponseStream(create_event_stream(create_state(events), handle: apply_event))
+}
+
+/// Accept bytes that may cross a UTF-8 or SSE boundary.
+///
+/// ### Read a streamed Responses reply <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/streamed_response.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/failure.{type ProviderFailure}
+/// import dream_agent/openai.{
+///   apply_response_chunk, create_response_stream, get_response,
+/// }
+/// import dream_agent/provider.{type ModelEvent, type ModelResponse}
+/// import gleam/erlang/process.{type Subject}
+/// import gleam/list.{try_fold}
+/// import gleam/result.{try}
+///
+/// pub fn streamed_response(
+///   chunks: List(BitArray),
+///   events: Subject(ModelEvent),
+/// ) -> Result(ModelResponse, ProviderFailure) {
+///   let initial = create_response_stream(events:)
+///   use final <- try(try_fold(chunks, initial, apply_response_chunk))
+///   get_response(final)
+/// }
+/// ```
+pub fn apply_response_chunk(
+  stream: ResponseStream,
+  bytes: BitArray,
+) -> Result(ResponseStream, ProviderFailure) {
+  map_result(apply_chunk(stream.stream, bytes), ResponseStream)
+}
+
+/// Read a fully checked terminal reply. Incomplete output cannot request tools.
+///
+/// ### Read a streamed Responses reply <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/streamed_response.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/failure.{type ProviderFailure}
+/// import dream_agent/openai.{
+///   apply_response_chunk, create_response_stream, get_response,
+/// }
+/// import dream_agent/provider.{type ModelEvent, type ModelResponse}
+/// import gleam/erlang/process.{type Subject}
+/// import gleam/list.{try_fold}
+/// import gleam/result.{try}
+///
+/// pub fn streamed_response(
+///   chunks: List(BitArray),
+///   events: Subject(ModelEvent),
+/// ) -> Result(ModelResponse, ProviderFailure) {
+///   let initial = create_response_stream(events:)
+///   use final <- try(try_fold(chunks, initial, apply_response_chunk))
+///   get_response(final)
+/// }
+/// ```
+pub fn get_response(
+  stream: ResponseStream,
+) -> Result(ModelResponse, ProviderFailure) {
+  get_stream_result(stream.stream)
 }
 
 fn conversation_to_context(conversation: Conversation) -> Context {

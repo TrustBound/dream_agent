@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream)
 
 ## Usage
 
@@ -1660,5 +1660,33 @@ pub fn responses_continuation(
   input
   |> create_request(ContinueConversation(sources, pending))
   |> serialize_request
+}
+```
+
+## Read a Responses stream
+
+Supply a private event subject and pass the transport bytes in order. [Responses streaming events](https://developers.openai.com/api/docs/guides/streaming-responses) use an output position and item ID. The reader correlates those separately from the function call ID and verifies the accumulated fragments against terminal output. Keep unchecked text and tool arguments off public feeds.
+
+Only a completed response with `ToolUseRequested` contains callable proposals. Authority and schema checks still apply. Refused and incomplete turns can retain text and usage without releasing any calls. A failed response keeps its provider ID, code and private message. A lost connection without a terminal response is a stream failure. Reconcile the attempt before considering further work.
+
+### Read a streamed Responses reply <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/streamed_response.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/openai.{
+  apply_response_chunk, create_response_stream, get_response,
+}
+import dream_agent/provider.{type ModelEvent, type ModelResponse}
+import gleam/erlang/process.{type Subject}
+import gleam/list.{try_fold}
+import gleam/result.{try}
+
+pub fn streamed_response(
+  chunks: List(BitArray),
+  events: Subject(ModelEvent),
+) -> Result(ModelResponse, ProviderFailure) {
+  let initial = create_response_stream(events:)
+  use final <- try(try_fold(chunks, initial, apply_response_chunk))
+  get_response(final)
 }
 ```

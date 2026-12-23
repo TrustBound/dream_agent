@@ -114,6 +114,8 @@ pub type ProviderFailure {
   StreamBroken(message: String)
   /// The provider returned an error within an established stream.
   StreamRejected(code: String, message: String)
+  /// A terminal failure attached to a specific provider response.
+  ResponseFailed(id: String, code: String, message: String)
   /// The JSON error may contain private data. Keep it in developer diagnostics.
   InvalidProviderData(reason: DecodeError)
   /// The adapter could not interpret the response.

@@ -7,8 +7,9 @@ import dream_agent/error.{
 }
 import dream_agent/failure.{
   ConnectionFailed, CredentialsRejected, InvalidRequest, Overloaded,
-  ProviderMismatch, RateLimited, RequestRejected, SpendCapReached, StateMismatch,
-  StreamBroken, StreamRejected, UnsupportedModelOptions,
+  ProviderMismatch, RateLimited, RequestRejected, ResponseFailed,
+  SpendCapReached, StateMismatch, StreamBroken, StreamRejected,
+  UnsupportedModelOptions,
 }
 import dream_agent/limit.{ReportedSpend, Reservation}
 import dream_agent/mock_model.{
@@ -100,6 +101,45 @@ pub fn tests() -> TestSuite {
         "Expected the operation to report rate evidence with the original delay to the gate once",
       )
     }),
+    it(
+      "report a rate failure with a response identity through the same gate",
+      fn() {
+        // Arrange
+        let input = model_request()
+        let attempt = ModelAttempt(AttemptId(nil), input)
+        let assert Ok(entries) = store().admit
+        let cause = ResponseFailed("resp", "rate_limit_exceeded", "busy")
+        let error =
+          agent_error_to_dream_error(AgentError(
+            None,
+            None,
+            ProviderFailed(input.reference, cause),
+          ))
+        let failed = ModelFailed(entries, error, ConsultGate)
+
+        // Act
+        let actual =
+          observe([attempt], [Exchange(input, Error(cause))], store())
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Observation(
+            [Recorded(failed)],
+            [
+              Entered(attempt),
+              Checked(attempt, attempt.id),
+              Finished(attempt, attempt.id, failed),
+            ],
+            [Received(input), Closed([])],
+          ),
+        )
+        |> or_fail_with(
+          "Expected the operation to report a rate failure with a response identity through the same gate",
+        )
+      },
+    ),
     it("keep an absent rate delay distinct from a supplied value", fn() {
       // Arrange
       let input = model_request()
