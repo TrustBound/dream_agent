@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields)
 
 ## Usage
 
@@ -2035,5 +2035,73 @@ pub fn revisit(
   signal: Signal,
 ) -> Result(Option(work), ListenerFailure(problem)) {
   handle_signal(listener, signal)
+}
+```
+
+## Protect complete text fields
+
+Register secrets with add_secret_text when building your configuration. Each registry has its own filter. Adding a provider registers the complete values of its secret headers, including repeated headers, and the credentials after the scheme in Authorization and Proxy-Authorization. A transport that obtains credentials separately must register those values in the same scope before any output. Keep credentials in services. Never log settings, callbacks, registry values, raw errors or model requests.
+
+At each journal, event, trace and recording boundary, apply the filter to each complete text value before escaping it for storage or sending it. Include error paths. Format typed errors with format_error and protect the resulting message. Never forward private provider deltas. Join fragments into a complete field and apply the appropriate content checks and authorization before delivery. Export a span only after applying remove_span_secrets to the completed span.
+
+The filter replaces matching source bytes with the literal [secret]. Overlap is independent of registration order. Empty values contribute no match. An encoded representation or a substring of a credential may differ from the registered value. Register any such representation that can occur separately. Use trusted schema names and keep sensitive content out of identifiers. The filter cannot intercept a harness writing directly to its own files, logs or database. Keep lossless application state separate from these protected output views.
+
+### Protect an assembled field before JSON encoding <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/protected_field.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/protection.{add_text, create_secrets, remove_secrets}
+import dream_agent/provider.{type Provider, add_header_secrets}
+import gleam/json.{type Json, string}
+import gleam/string.{concat}
+
+pub fn protected_field(
+  chunks: List(String),
+  provider: Provider,
+  token token: String,
+) -> Json {
+  let secrets =
+    create_secrets() |> add_text(token) |> add_header_secrets(provider)
+  concat(chunks) |> remove_secrets(secrets) |> string
+}
+```
+
+### Register private text in one scope <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/protected_registry.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{
+  type Registry, add_provider, add_secret_text, create_config, get_secrets,
+  validate_config,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/protection.{remove_secrets}
+import dream_agent/provider.{type Provider}
+import dream_errors.{type Error}
+
+pub fn protected_registry(
+  provider: Provider,
+  token: String,
+) -> Result(Registry(services), Error(AgentError)) {
+  create_config()
+  |> add_secret_text(token)
+  |> add_provider(provider)
+  |> validate_config
+}
+
+pub fn protected_text(text: String, registry: Registry(services)) -> String {
+  remove_secrets(text, get_secrets(registry))
+}
+```
+
+### Protect tracing labels before export <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/protected_span.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{type Registry, get_secrets}
+import dream_agent/trace.{type SpanDescription, remove_span_secrets}
+
+pub fn protected_span(
+  span: SpanDescription,
+  registry: Registry(services),
+) -> SpanDescription {
+  remove_span_secrets(span, get_secrets(registry))
 }
 ```

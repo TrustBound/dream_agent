@@ -10,10 +10,11 @@ import dream_agent/internal/trace/genai_names.{
   tool_name,
 }
 import dream_agent/money.{type Microdollars, microdollars_to_int}
+import dream_agent/protection.{type Secrets, remove_secrets}
 import dream_agent/provider.{type Model}
 import dream_agent/usage.{type Usage}
 import dream_uuid.{to_string}
-import gleam/dict.{type Dict, delete, insert, new}
+import gleam/dict.{type Dict, delete, insert, map_values, new}
 
 /// An operation to describe before applying the harness's instrumentation.
 pub type Operation {
@@ -180,6 +181,36 @@ pub fn set_cost(span: SpanDescription, cost: Microdollars) -> SpanDescription {
   set_attribute(span, cost_microdollars, Measurement(microdollars_to_int(cost)))
 }
 
+/// Protect a completed span before export. Instrumentation keys and the
+/// convention revision are schema constants. Numeric measurements stay exact.
+///
+/// ### Protect tracing labels before export <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/protected_span.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{type Registry, get_secrets}
+/// import dream_agent/trace.{type SpanDescription, remove_span_secrets}
+///
+/// pub fn protected_span(
+///   span: SpanDescription,
+///   registry: Registry(services),
+/// ) -> SpanDescription {
+///   remove_span_secrets(span, get_secrets(registry))
+/// }
+/// ```
+pub fn remove_span_secrets(
+  span: SpanDescription,
+  secrets: Secrets,
+) -> SpanDescription {
+  SpanDescription(
+    ..span,
+    name: remove_secrets(span.name, secrets),
+    // The standard dictionary callback takes only the key and value.
+    attributes: map_values(span.attributes, fn(_key, value) {
+      apply_label(value, secrets)
+    }),
+  )
+}
+
 fn create_span(
   operation: String,
   key: String,
@@ -214,4 +245,11 @@ fn set_attribute(
   value: Attribute,
 ) -> SpanDescription {
   SpanDescription(..span, attributes: insert(span.attributes, key, value))
+}
+
+fn apply_label(value: Attribute, secrets: Secrets) -> Attribute {
+  case value {
+    Measurement(_) -> value
+    Label(text) -> Label(remove_secrets(text, secrets))
+  }
 }
