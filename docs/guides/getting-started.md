@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing)
 
 ## Usage
 
@@ -1190,5 +1190,35 @@ pub fn authorized_input(
 ) -> Result(#(List(Entry), List(Message)), Error(AgentError)) {
   use view <- try(load_history(journal, read, for: audience))
   Ok(#(get_entries(view), get_messages(view)))
+}
+```
+
+## Describe operations for tracing
+
+The `trace` module builds metadata for your own instrumentation. It uses [OpenTelemetry GenAI v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0/docs/gen-ai) for [agent runs](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/gen-ai-agent-spans.md), [model calls](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md) and [tool calls](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/execute-tool.md). Run ID, agent path and cost are Dream Agent extensions. Your harness controls span lifetime, nesting, export and access.
+
+Use registered, non-sensitive names and paths. The helper leaves model options out of the description. Keep run IDs out of span names. Attach usage when reported and cost when known, including an explicit zero for a free call. Cache reads and writes contribute to total input once. The optional cache breakdown follows the convention for nonzero counts. Describing an operation sends no data.
+
+### Describe a model call for a tracing adapter <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/span_metadata.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/identity.{type RunId}
+import dream_agent/money.{type Microdollars}
+import dream_agent/provider.{type Model}
+import dream_agent/trace.{
+  type SpanDescription, ModelCall, build_span, set_cost, set_run, set_usage,
+}
+import dream_agent/usage.{type Usage}
+
+pub fn span_metadata(
+  model: Model,
+  run: RunId,
+  usage: Usage,
+  cost: Microdollars,
+) -> SpanDescription {
+  build_span(ModelCall(model))
+  |> set_run(run, path: "research")
+  |> set_usage(usage)
+  |> set_cost(cost)
 }
 ```
