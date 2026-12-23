@@ -8,6 +8,7 @@ import dream_agent/mock_model_test
 import dream_agent/money_test
 import dream_agent/outcome_test
 import dream_agent/provider_test
+import dream_agent/replay_test
 import dream_agent/schema_test.{reading}
 import dream_agent/scripted_loop_test
 import dream_agent/suspension_test
@@ -28,6 +29,7 @@ pub fn main() {
     migration_test.tests(),
     mock_model_test.tests(),
     money_test.tests(),
+    replay_test.tests(),
     schema_test.tests(),
     reading(),
     scripted_loop_test.tests(),
