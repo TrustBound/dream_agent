@@ -47,7 +47,7 @@ pub fn tests() -> TestSuite {
     }),
     it("reject an older installation", fn() {
       // Act
-      let actual = installed(2)
+      let actual = installed(schema_version - 1)
 
       // Assert
       actual
@@ -55,14 +55,18 @@ pub fn tests() -> TestSuite {
       |> be_equal(
         Error(Failed(
           "Storage schema is out of date",
-          AgentError(None, None, SchemaOutOfDate(2, 3)),
+          AgentError(
+            None,
+            None,
+            SchemaOutOfDate(schema_version - 1, schema_version),
+          ),
         )),
       )
       |> or_fail_with("Expected the operation to reject an older installation")
     }),
     it("reject a newer installation", fn() {
       // Act
-      let actual = installed(4)
+      let actual = installed(schema_version + 1)
 
       // Assert
       actual
@@ -70,7 +74,11 @@ pub fn tests() -> TestSuite {
       |> be_equal(
         Error(Failed(
           "Storage schema is out of date",
-          AgentError(None, None, SchemaOutOfDate(4, 3)),
+          AgentError(
+            None,
+            None,
+            SchemaOutOfDate(schema_version + 1, schema_version),
+          ),
         )),
       )
       |> or_fail_with("Expected the operation to reject a newer installation")
@@ -99,6 +107,10 @@ pub fn tests() -> TestSuite {
             "3_usage_audit_outbox.sql",
             "20240301000001-dream_agent_3_usage_audit_outbox.sql",
           ),
+          Copy(
+            "4_journal_transactions.sql",
+            "20240301000002-dream_agent_4_journal_transactions.sql",
+          ),
         ]),
       )
       |> or_fail_with(
@@ -114,6 +126,7 @@ pub fn tests() -> TestSuite {
           "20240101000000-dream_agent_1_earlier.sql",
           "20240101000001-dream_agent_2_old_name.sql",
           "20240101000002-dream_agent_3_other.sql",
+          "20240101000003-dream_agent_4_other.sql",
         ]
 
         // Act
@@ -148,6 +161,10 @@ pub fn tests() -> TestSuite {
           Copy(
             "3_usage_audit_outbox.sql",
             "20240229235959-dream_agent_3_usage_audit_outbox.sql",
+          ),
+          Copy(
+            "4_journal_transactions.sql",
+            "20240301000000-dream_agent_4_journal_transactions.sql",
           ),
         ]),
       )
@@ -186,6 +203,10 @@ pub fn tests() -> TestSuite {
           Copy(
             "3_usage_audit_outbox.sql",
             "20240301000001-dream_agent_3_usage_audit_outbox.sql",
+          ),
+          Copy(
+            "4_journal_transactions.sql",
+            "20240301000002-dream_agent_4_journal_transactions.sql",
           ),
         ]),
       )
@@ -302,6 +323,8 @@ pub fn tests() -> TestSuite {
         write(folder <> "/20240101000001-dream_agent_2_b.sql", "old")
       let assert Ok(Nil) =
         write(folder <> "/20240101000002-dream_agent_3_c.sql", "old")
+      let assert Ok(Nil) =
+        write(folder <> "/20240101000003-dream_agent_4_d.sql", "old")
 
       // Act
       let actual = command_copy(folder)
@@ -322,7 +345,7 @@ pub fn tests() -> TestSuite {
       let assert Ok(Nil) =
         write(folder <> "/20240101000001-dream_agent_2_b.sql", "old")
       let assert Ok(expected) = read("priv/migrations/3_usage_audit_outbox.sql")
-      let assert Ok([destination]) = copied(folder)
+      let assert Ok([destination, ..]) = copied(folder)
 
       // Act
       let actual = read(destination)

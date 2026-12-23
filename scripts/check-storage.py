@@ -85,6 +85,35 @@ def check_copies(files, env):
         return migrations
 
 
+def check_writer_locks(psql, env, support):
+    # Synchronize on the result of the actual start statement. The observer
+    # skips locked rows and must see the new step only after COMMIT.
+    start = support + (ROOT / "test/sql/writer_lock.sql").read_text()
+    inspect = support + (ROOT / "test/sql/inspect_writer.sql").read_text()
+
+    def observe(expected):
+        result = subprocess.run(psql, env=env, input=inspect, text=True,
+                                stdout=subprocess.PIPE, check=True)
+        if result.stdout.strip() != expected:
+            raise SystemExit(f"Unexpected tree, session and step visibility {result.stdout!r}")
+
+    with subprocess.Popen(psql, env=env, text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as writer:
+        try:
+            writer.stdin.write(start)
+            writer.stdin.flush()
+            if writer.stdout.readline().strip() != "4":
+                raise SystemExit("The lead did not follow the child in session order")
+            observe("f|f|f")
+            writer.stdin.write("COMMIT;\n")
+        finally:
+            writer.stdin.close()
+        if writer.wait():
+            raise SystemExit("The journal transaction failed")
+    observe("t|t|t")
+    print("Verified tree and session locks and commit visibility from another connection")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -101,6 +130,8 @@ def check_schema(psql, env):
     for file, (up, _) in zip(files, migrations):
         migrate(up)
         execute(support + (ROOT / "test/sql" / file.name).read_text())
+        if file.name == "4_journal_transactions.sql":
+            check_writer_locks(psql, env, support)
     for _, down in reversed(migrations):
         migrate(down)
     execute((ROOT / "test/sql/removed.sql").read_text())

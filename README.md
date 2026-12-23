@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Record durable step starts and finish them once under the current run tree lease.
 - Copy numbered SQL migrations into an application in UTC order and check the installed schema version.
 - Link usage to billable attempts, retain unresolved costs and order events across a run tree.
 - Record the review required by a harness, preserve prior decisions and track explicitly scheduled timers.
