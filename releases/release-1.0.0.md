@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Distinguish a missing cost receipt from zero spend and retain audit and event references after body removal.
 - Keep a closed decision bound to the original action while a replacement revision goes through review.
 - Verify scoped run storage and immutable step history against an isolated PostgreSQL cluster in CI.
 
