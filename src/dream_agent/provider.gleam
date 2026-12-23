@@ -10,6 +10,7 @@ import dream_agent/failure.{
   type ProviderFailure, ConnectionFailed, CredentialsRejected, InvalidRequest,
   Overloaded, ProviderMismatch, RateLimited, RequestRejected, ResponseFailed,
   ResponseUnreadable, SpendCapReached, StateMismatch, StreamBroken,
+  StreamRejected,
 }
 import dream_agent/internal/provider/sse.{
   type Frame, type Reader, create_reader, parse_chunk, validate_end,
@@ -795,6 +796,7 @@ fn apply_result(
 fn get_guidance(cause: AgentError) -> FailureGuidance {
   case cause.reason {
     ProviderFailed(_, RateLimited(_))
+    | ProviderFailed(_, StreamRejected("throttlingException", _))
     | ProviderFailed(_, ResponseFailed(_, "rate_limit_exceeded", _)) ->
       ConsultGate
     ProviderFailed(_, Overloaded)

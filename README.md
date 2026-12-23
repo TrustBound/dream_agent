@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Decode split Bedrock event streams with checksum validation, typed headers, model chunks and provider exception handling.
 - Sign Bedrock JSON requests with AWS Signature Version 4 using application credentials and OTP crypto. Keep transient headers separate from request records.
 - Run a checked summary through model admission and preserve the ordered source identities of every input, including tool outcomes and hook-retained facts.
 - Create plain or edited session branches with an authenticated editor, typed step checks, inherited corrections and an atomic audit. Durable stores need migration 12 and scoped read access to the edit links.

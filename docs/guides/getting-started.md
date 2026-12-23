@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream)
 
 ## Usage
 
@@ -1863,5 +1863,44 @@ pub fn sign_request(
     create_credentials(access_key_id: access, secret_access_key: secret)
     |> set_session_token(token)
   run_signed_request(request, at:, credentials: fn() { Some(identity) }, send:)
+}
+```
+
+## Read a Bedrock event stream
+
+Feed bytes from one response in transport order. The reader verifies the prelude and full message checksums specified by [Amazon EventStream](https://smithy.io/2.0/aws/amazon-eventstream.html). It buffers only received fragments. The service owns the protocol's additional payload and header size checks.
+
+For [InvokeModelWithResponseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ResponseStream.html), decode the model's bytes from each `chunk`. For [ConverseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html), interpret each named event using the Converse schema. Keep payloads, headers and exception details private. Use `ResponseReady` only after the model adapter has validated the response. Continue checking the transport through EOF before accepting the result. Discard a failed stream. The admission path routes `throttlingException` evidence to the provider gate without scheduling any further work. Never synthesize completion from the end of the connection.
+
+### Read a scripted Bedrock model stream <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bedrock_frames.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/bedrock_stream.{
+  type Event, apply_chunk, create_stream, get_stream_result, parse_model_chunk,
+}
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/provider.{type StreamStep, Reading, ResponseReady}
+import gleam/list.{reverse, try_fold}
+import gleam/result.{try}
+
+pub fn bedrock_frames(
+  chunks: List(BitArray),
+) -> Result(List(BitArray), ProviderFailure) {
+  let stream = create_stream([], handle: handle_event)
+  use final <- try(try_fold(chunks, stream, apply_chunk))
+  get_stream_result(final)
+}
+
+// A scripted model uses a dedicated terminal payload. Real adapters
+// must verify their own provider's terminal response.
+fn handle_event(
+  parts: List(BitArray),
+  event: Event,
+) -> Result(StreamStep(List(BitArray), List(BitArray)), ProviderFailure) {
+  use payload <- try(parse_model_chunk(event))
+  case payload {
+    <<"done":utf8>> -> Ok(ResponseReady(reverse(parts)))
+    _ -> Ok(Reading([payload, ..parts]))
+  }
 }
 ```
