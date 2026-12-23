@@ -132,6 +132,7 @@ def check_schema(psql, env):
         execute(support + (ROOT / "test/sql" / file.name).read_text())
         if file.name == "4_journal_transactions.sql":
             check_writer_locks(psql, env, support)
+    execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
     for _, down in reversed(migrations):
         migrate(down)
     execute((ROOT / "test/sql/removed.sql").read_text())
