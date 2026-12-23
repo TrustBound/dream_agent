@@ -1,6 +1,7 @@
 //// Shared execution and decision values. Finishing execution says nothing
 //// about whether an evaluator has checked the goal or judged it achieved.
 
+import dream_access.{type AgentRef}
 import dream_agent/failure.{
   type ConfigFault, type ProviderFailure, type SchemaFault,
 }
@@ -193,8 +194,10 @@ pub type Reason {
   BudgetNotSet
   /// Price not set.
   PriceNotSet(provider: String, model: String)
-  /// Unknown agent.
-  UnknownAgent(name: String)
+  /// No active registration in the requested scope.
+  UnknownAgent(reference: AgentRef)
+  /// Multiple bindings match the selected scope and definition version.
+  AmbiguousAgent(reference: AgentRef)
   /// Unknown provider.
   UnknownProvider(name: String)
   /// Storage schema is out of date.
