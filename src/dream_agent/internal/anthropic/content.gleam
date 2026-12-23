@@ -8,6 +8,7 @@ import dream_agent/failure.{
 import dream_agent/internal/anthropic/binding.{
   type Endpoint, build_redacted_block, build_signed_block,
 }
+import dream_agent/internal/provider/prompt.{serialize_notice}
 import dream_agent/message.{
   type AssistantPart, type ResultPart, type ToolOutcome, type ToolResult,
   type UserPart, AssistantText, Cancelled, Denied, Failed, Notice,
@@ -32,7 +33,7 @@ pub fn user_to_block(part: UserPart) -> Result(Json, ProviderFailure) {
     UserText(text) -> Ok(build_text(text))
     UserImage(media, data) -> build_image(media, data)
     UserDocument(media, name, data) -> build_document(media, name, data)
-    Notice(from, text) -> Ok(build_notice(from, text))
+    Notice(from, text) -> Ok(build_text(serialize_notice(from, text)))
   }
 }
 
@@ -64,16 +65,6 @@ pub fn result_to_block(result: ToolResult) -> Result(Json, ProviderFailure) {
   ]
   let content = build_result_fields(result.outcome, parts)
   Ok(object(append(fields, content)))
-}
-
-fn build_notice(from: String, text: String) -> Json {
-  object([
-    #("type", string("notice")),
-    #("from", string(from)),
-    #("text", string(text)),
-  ])
-  |> json.to_string
-  |> build_text
 }
 
 fn build_result_fields(

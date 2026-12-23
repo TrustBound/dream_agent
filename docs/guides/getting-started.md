@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider)
 
 ## Usage
 
@@ -1970,5 +1970,34 @@ pub fn streamed_bedrock_claude(
   let stream = create_claude_stream(events:)
   use final <- try(try_fold(chunks, stream, apply_claude_chunk))
   get_claude_response(final)
+}
+```
+
+## Run a Bedrock provider
+
+Supply a Runtime for the trusted endpoint. Its profile callback selects ClaudeMessages or ConverseMessages and reports actual context size, tool, structured output and explicit checkpoint support per model. For Converse, the fields callback maps each effort to that model’s additionalModelRequestFields or returns UnsupportedEffort. A successful empty list explicitly requests no extra fields. Map only documented settings for the selected model. Keep credentials in the credential source.
+
+The built-in Converse profile supports text, notices and client tool turns. Unsupported input types and incompatible settings fail before dispatch. The adapter applies [structured output](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html) and explicit prefix checkpoints only for compatible profiles. Keep signed headers private, send the exact bytes and reject HTTP errors in the trusted transport. On success return the request ID, a reader and a close callback. The transport owns the connection. It must report failures as errors and signal clean EOF with None.
+
+For [ConverseStream](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html), the AWS request ID supplies the response identity. The reader requires a message stop followed by usage metadata, then clean EOF. Unexpected event shapes fail explicitly. Filtered and malformed stops retain the supplied reason in ResponseIncomplete. Text and tool deltas are private. Invoke tools only on an accepted tool stop after the harness has checked permissions. Use run_attempt for admission, budgeting and accounting.
+
+### Connect a Bedrock transport to a provider <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bedrock_provider.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/bedrock.{type Runtime, create_bedrock_provider}
+import dream_agent/error.{type AgentError}
+import dream_agent/provider.{
+  type ModelEvent, type ModelReceipt, type ModelRequest, run_request,
+}
+import dream_errors.{type Error}
+import gleam/erlang/process.{type Subject}
+
+pub fn bedrock_provider(
+  request: ModelRequest,
+  runtime: Runtime,
+  events: Subject(ModelEvent),
+) -> Result(ModelReceipt, Error(AgentError)) {
+  let provider = create_bedrock_provider(runtime)
+  run_request(request, provider, events:)
 }
 ```

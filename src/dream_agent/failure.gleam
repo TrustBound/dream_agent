@@ -91,6 +91,12 @@ pub type RequestFault {
   UnsupportedProviderItem
   /// The adapter cannot apply these model-specific settings.
   UnsupportedModelOptions
+  /// The chosen wire profile cannot send these tool definitions.
+  UnsupportedTools
+  /// The selected model cannot represent the requested reasoning effort.
+  UnsupportedEffort
+  /// The requested image input cannot be represented by this profile.
+  UnsupportedImage
   /// The requested structured output is unavailable.
   UnsupportedOutput
   /// The requested prompt caching mode is unavailable.

@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Connect Claude and Converse streaming models through create_bedrock_provider with injected credentials, clock, model features and transport. Exhaustive RequestFault matches need UnsupportedTools, UnsupportedEffort and UnsupportedImage.
 - Send Claude Messages over signed Bedrock requests and decode streaming replies with provider-bound thinking, explicit prefix checkpoints and separate cache usage.
 - Decode split Bedrock event streams with checksum validation, typed headers, model chunks and provider exception handling.
 - Sign Bedrock JSON requests with AWS Signature Version 4 using application credentials and OTP crypto. Keep transient headers separate from request records. Exhaustive matches on `RequestFault` need `InvalidBedrockHost`, `InvalidSigningRegion` and `InvalidModelId`.
