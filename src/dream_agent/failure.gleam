@@ -49,6 +49,12 @@ pub type SchemaFault {
 /// Domain failures returned by provider adapters. Keep raw details private.
 /// A failed response is not evidence that repeating the call is safe.
 pub type ProviderFailure {
+  /// The next scripted exchange expected a different request.
+  UnexpectedRequest(expected_reference: String)
+  /// The test supplied no further exchanges.
+  ScriptExhausted
+  /// The owner exited or the test stopped this script.
+  ScriptStopped
   /// Provider-reported delay evidence, when available.
   RateLimited(retry_after_milliseconds: Option(Int))
   /// The provider refused spend.

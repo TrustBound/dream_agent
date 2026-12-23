@@ -630,3 +630,91 @@ pub fn answer(
   parse_output(definition, raw)
 }
 ```
+
+## Script provider exchanges
+
+Use a fresh script per test. Supply the complete expected request and either a response or a typed provider failure for each exchange. The caller supplies capabilities and usage. Inspect the observed requests in a private test process. The scripted adapter provides terminal responses and performs no external work. Provider routing and prior-state checks still happen before the adapter.
+
+The provider compares the complete typed request in order. JSON fields use the encoded representation supplied by the fixture. Use matching encoders when building requests. An unexpected request leaves the expected exchange pending. A scripted failure consumes its exchange. Exhaustion always returns a typed failure. No real provider is consulted.
+
+The script is owned by the creating test process. Stop it explicitly for earlier cleanup. Check the observer’s Closed event for unconsumed exchanges. A stopped script cannot fall back to a live request.
+
+### Route to a local model <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/scripted_model.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/mock_model.{create_mock_model}
+import dream_agent/provider.{type Model, ModelOptions}
+
+pub fn scripted_model() -> Model {
+  create_mock_model(id: "orders", options: ModelOptions([]))
+}
+```
+
+### Use a private observer for a scripted provider <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/scenario.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/mock_model.{
+  type Exchange, type Script, type ScriptEvent, create_mock_provider,
+  start_script,
+}
+import dream_agent/provider.{type Capabilities, type Provider}
+import gleam/erlang/process.{type Subject}
+
+pub fn scenario(
+  exchanges: List(Exchange),
+  observed: Subject(ScriptEvent),
+  describe: fn(String) -> Capabilities,
+) -> #(Script, Provider) {
+  let script = start_script(exchanges, observed:)
+  #(script, create_mock_provider(script, describe:))
+}
+```
+
+### Stop a script when the test is done <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/finish_fixture.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/mock_model.{type Script, stop_script}
+
+pub fn finish_fixture(script: Script) -> Nil {
+  stop_script(script)
+}
+```
+
+### Expect a text response <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/final_exchange.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/mock_model.{type Exchange, Exchange, create_text_reply}
+import dream_agent/provider.{type ModelRequest}
+import dream_agent/usage.{type Usage}
+
+pub fn final_exchange(expected: ModelRequest, usage: Usage) -> Exchange {
+  let response =
+    create_text_reply("Order shipped.", message_id: "answer", usage:)
+  Exchange(expected, Ok(response))
+}
+```
+
+### Script a tool proposal without running it <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tool_exchange.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/mock_model.{type Exchange, Exchange, create_tool_reply}
+import dream_agent/provider.{type ModelRequest}
+import dream_agent/usage.{type Usage}
+import gleam/json.{type Json}
+
+pub fn tool_exchange(
+  expected: ModelRequest,
+  arguments: Json,
+  usage: Usage,
+) -> Exchange {
+  let response =
+    create_tool_reply(
+      name: "lookup",
+      arguments:,
+      call_id: "call",
+      message_id: "proposal",
+      usage:,
+    )
+  Exchange(expected, Ok(response))
+}
+```

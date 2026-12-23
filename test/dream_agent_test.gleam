@@ -3,10 +3,12 @@
 import dream_agent/agent_test
 import dream_agent/error_test
 import dream_agent/message_test
+import dream_agent/mock_model_test
 import dream_agent/money_test
 import dream_agent/outcome_test
 import dream_agent/provider_test
 import dream_agent/schema_test.{reading}
+import dream_agent/scripted_loop_test
 import dream_agent/tool_test
 import dream_agent/usage_test
 import dream_test/coverage.{json_path, minimum_percent, show_missing}
@@ -20,9 +22,11 @@ pub fn main() {
     outcome_test.tests(),
     provider_test.tests(),
     message_test.tests(),
+    mock_model_test.tests(),
     money_test.tests(),
     schema_test.tests(),
     reading(),
+    scripted_loop_test.tests(),
     tool_test.tests(),
     usage_test.tests(),
   ])

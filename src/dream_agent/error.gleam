@@ -2,7 +2,8 @@
 
 import dream_agent/failure.{
   type ProviderFailure, ConnectionFailed, MissingExecution, Overloaded,
-  ProviderMismatch, StateMismatch,
+  ProviderMismatch, ScriptExhausted, ScriptStopped, StateMismatch,
+  UnexpectedRequest,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -107,6 +108,9 @@ fn provider_failure_to_error(
   failure: ProviderFailure,
 ) -> Error(AgentError) {
   case failure {
+    UnexpectedRequest(_) -> Invalid("Unexpected scripted request", error)
+    ScriptExhausted -> Failed("Model script exhausted", error)
+    ScriptStopped -> Unavailable("Model script stopped", error)
     ProviderMismatch | StateMismatch ->
       Invalid("Provider or context mismatch", error)
     ConnectionFailed(_) | Overloaded ->
