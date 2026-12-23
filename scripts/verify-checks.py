@@ -143,6 +143,36 @@ def main():
                           "import dream_agent/identity.{DefinitionVersion}\n"
                           "import dream_agent/schema.{integer_schema}\nimport gleam/json.{int}")
 
+        codec_imports = (
+            "import dream_agent/config.{Codec, Definition, add_agent, "
+            "add_historical_agent, create_config}\n"
+            "import dream_agent/identity.{DefinitionVersion}\n"
+            "import gleam/dynamic/decode\nimport gleam/json"
+        )
+        expect_type_error(copy, "an incompatible input codec",
+                          'add_agent(create_config(),helper,definition:Definition('
+                          'DefinitionVersion("v1"),Codec(json.int,decode.int),'
+                          'Codec(json.string,decode.string)))',
+                          ["Type mismatch", "String", "Int"], codec_imports)
+        expect_type_error(copy, "an incompatible historical output codec",
+                          'add_historical_agent(create_config(),helper,definition:Definition('
+                          'DefinitionVersion("v1"),Codec(json.string,decode.string),'
+                          'Codec(json.int,decode.int)))',
+                          ["Type mismatch", "String", "Int"], codec_imports)
+        expect_type_error(copy, "a codec with incompatible encode and decode types",
+                          'Codec(json.string,decode.int)',
+                          ["Type mismatch", "String", "Int"], codec_imports)
+        expect_type_error(copy, "a stored result substituted for a stored input",
+                          'let output = StoredOutput(Pin(create_agent_ref(nil),'
+                          'DefinitionVersion("version")),"private")\n'
+                          '  let assert Ok(registry) = validate_config(create_config())\n'
+                          '  restore_state(output,registry,reference:"run")',
+                          ["Type mismatch", "StoredInput", "StoredOutput"],
+                          "import dream_agent/config.{StoredOutput, Pin, "
+                          "restore_state, validate_config, create_config}\n"
+                          "import dream_agent/identity.{DefinitionVersion}")
+
+
         internal = copy / "src" / package / "internal"
         internal.mkdir(parents=True, exist_ok=True)
         (internal / "fixture.gleam").write_text("pub type Secret { Secret }\n")

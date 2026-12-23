@@ -24,6 +24,7 @@ import dream_agent/schema.{type Schema, parse_input, schema_to_json}
 import dream_errors.{type Error}
 import gleam/dict.{type Dict, from_list, get}
 import gleam/erlang/reference.{type Reference, new}
+import gleam/function.{identity}
 import gleam/json.{type Json, to_string}
 import gleam/list.{append, filter_map, length, map, try_map, unique}
 import gleam/option.{type Option, None}
@@ -176,13 +177,45 @@ pub fn create_state(
   input value: input,
   reference reference: String,
 ) -> State(services, output) {
+  create_mapped_state(
+    agent,
+    input: value,
+    reference: reference,
+    transform: identity,
+  )
+}
+
+/// Preserve the plan and transform only the successfully parsed final value.
+/// Use a pure conversion when preparing a result for a storage boundary.
+///
+/// ### Project a typed turn result <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mapped_turn.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent}
+/// import dream_agent/turn.{type State, create_mapped_state}
+/// import gleam/int.{to_string}
+///
+/// pub fn mapped_turn(
+///   agent: Agent(services, Int, Int),
+///   value: Int,
+///   reference reference: String,
+/// ) -> State(services, String) {
+///   create_mapped_state(agent, input: value, reference:, transform: to_string)
+/// }
+/// ```
+pub fn create_mapped_state(
+  agent: Agent(services, input, output),
+  input value: input,
+  reference reference: String,
+  transform transform: fn(output) -> mapped,
+) -> State(services, mapped) {
   case create_initial_work(agent, value) {
     Error(reason) -> Unprepared(reason)
     Ok(work) ->
       // Only the local state stores the framework callback for typed output.
       Pending(
         Turn(create_request_binding(reference), work, [], fn(raw) {
-          parse_output(agent, raw)
+          apply_transform(raw, agent, transform)
         }),
       )
   }
@@ -368,6 +401,14 @@ pub fn apply_reply(
   use expected <- try(require_binding(state))
   use _ <- try(validate_position(expected, reply.binding))
   route_reply(state, expected.branch == reply.binding.branch, reply.result)
+}
+
+fn apply_transform(
+  raw: String,
+  agent: Agent(services, input, output),
+  transform: fn(output) -> mapped,
+) -> Result(mapped, Error(AgentError)) {
+  map_result(parse_output(agent, raw), transform)
 }
 
 fn create_request_binding(reference: String) -> Binding {

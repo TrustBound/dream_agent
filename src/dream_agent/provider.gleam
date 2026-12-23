@@ -259,6 +259,28 @@ pub fn provider(
   Provider(name, settings, send, describe)
 }
 
+/// Return the adapter name used for registry lookup without exposing credentials.
+///
+/// ### Resolve an adapter for a selected model <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_provider.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{type Registry, find_provider}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/provider.{type Model, get_name}
+/// import dream_errors.{type Error}
+/// import gleam/result.{map}
+///
+/// pub fn registered_provider(
+///   model: Model,
+///   registry: Registry(services),
+/// ) -> Result(String, Error(AgentError)) {
+///   find_provider(model, registry) |> map(get_name)
+/// }
+/// ```
+pub fn get_name(provider: Provider) -> String {
+  provider.name
+}
+
 /// Begin with no URL override and no credential headers.
 ///
 /// ### Read an explicit endpoint <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/settings.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>

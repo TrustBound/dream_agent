@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents)
 
 ## Usage
 
@@ -947,5 +947,171 @@ pub fn recover_effect(
   under access: Access,
 ) -> Replay(output) {
   build_replay(PendingEffect(effect, evidence), pinned: binding, under: access)
+}
+```
+
+## Register versioned agents
+
+Use a separate configuration for each trusted scope. Register adapters and typed bindings in any order. Validate the complete configuration before serving requests. A model names its provider. The provider name must be unique among adapters. Active agent names must also be unique for routing. Only an opaque agent reference identifies the agent. One active binding can coexist with historical versions, including versions that used a different name or a different input type.
+
+Treat the agent reference and definition version as durable run metadata. Select a trusted binding and its definition before writing the input. Keep the private body separately removable. The input description for a model can be lossy. Supply a reversible codec for each stored type and test that it round-trips. The compiler checks both types. Only the harness can establish semantic compatibility when two codecs use the same type. Change the version when the representation changes.
+
+Resolve the recorded pin before decoding or reading tools. Recovering an initial turn executes no model or tool. Rebuild any later progress from the authorized journal and check the original receipts. Check permissions again before any dispatch. The harness authenticates storage metadata, validates the acting chain and controls access to providers and private output.
+
+### Register current and historical definitions <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{
+  type Definition, type Registry, Codec, Definition, add_agent,
+  add_historical_agent, add_provider, create_config, validate_config,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type DefinitionVersion}
+import dream_agent/provider.{type Provider}
+import dream_errors.{type Error}
+import gleam/dynamic/decode
+import gleam/json
+
+pub fn text_definition(
+  version: DefinitionVersion,
+) -> Definition(String, String) {
+  let text = Codec(json.string, decode.string)
+  Definition(version, text, text)
+}
+
+pub fn registered(
+  active: AgentBinding(services, String, String),
+  previous: AgentBinding(services, String, String),
+  provider: Provider,
+  current version: DefinitionVersion,
+  prior historical: DefinitionVersion,
+) -> Result(Registry(services), Error(AgentError)) {
+  create_config()
+  |> add_provider(provider)
+  |> add_agent(active, definition: text_definition(version))
+  |> add_historical_agent(previous, definition: text_definition(historical))
+  |> validate_config
+}
+```
+
+### Look up an active version <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/current_pin.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AgentRef}
+import dream_agent/config.{type Registry, find_active_pin}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type DefinitionVersion}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn current_pin(
+  reference: AgentRef,
+  registry: Registry(services),
+) -> Result(DefinitionVersion, Error(AgentError)) {
+  use pin <- try(find_active_pin(reference, registry))
+  Ok(pin.version)
+}
+```
+
+### Resolve an adapter for a selected model <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_provider.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{type Registry, find_provider}
+import dream_agent/error.{type AgentError}
+import dream_agent/provider.{type Model, get_name}
+import dream_errors.{type Error}
+import gleam/result.{map}
+
+pub fn registered_provider(
+  model: Model,
+  registry: Registry(services),
+) -> Result(String, Error(AgentError)) {
+  find_provider(model, registry) |> map(get_name)
+}
+```
+
+### Look up the original tools <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/pinned_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{type Pin, type Registry, find_tools}
+import dream_agent/error.{type AgentError}
+import dream_agent/tool.{type Tool}
+import dream_errors.{type Error}
+
+pub fn pinned_tools(
+  pin: Pin,
+  registry: Registry(services),
+) -> Result(List(Tool(services)), Error(AgentError)) {
+  find_tools(pin, registry)
+}
+```
+
+### Encode a typed private input <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/persist_text.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition, type StoredInput, serialize_input}
+
+pub fn persist_text(
+  value: String,
+  binding: AgentBinding(services, String, String),
+  definition: Definition(String, String),
+) -> StoredInput {
+  serialize_input(value, binding, definition:)
+}
+```
+
+### Restore a turn under its original registration <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recover_turn.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{
+  type Registry, type StoredInput, type StoredOutput, restore_state,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/turn.{type State}
+import dream_errors.{type Error}
+
+pub fn recover_turn(
+  input: StoredInput,
+  registry: Registry(services),
+  reference reference: String,
+) -> Result(State(services, StoredOutput), Error(AgentError)) {
+  restore_state(input, registry, reference:)
+}
+```
+
+### Read a typed private output <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/read_text.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{
+  type Definition, type StoredOutput, deserialize_output,
+}
+import dream_agent/error.{type AgentError}
+import dream_errors.{type Error}
+
+pub fn read_text(
+  value: StoredOutput,
+  binding: AgentBinding(services, String, String),
+  definition: Definition(String, String),
+) -> Result(String, Error(AgentError)) {
+  deserialize_output(value, binding, definition:)
+}
+```
+
+### Project a typed turn result <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mapped_turn.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent}
+import dream_agent/turn.{type State, create_mapped_state}
+import gleam/int.{to_string}
+
+pub fn mapped_turn(
+  agent: Agent(services, Int, Int),
+  value: Int,
+  reference reference: String,
+) -> State(services, String) {
+  create_mapped_state(agent, input: value, reference:, transform: to_string)
 }
 ```
