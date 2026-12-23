@@ -13,12 +13,13 @@ import dream_agent/outcome.{
   AmbiguousAgent, AmbiguousToolCalls, AnswerInvalid, AnswerRefused, BudgetNotSet,
   ConfigInvalid, ContentRemoved, CopyFailed, DecisionChanged, DecisionClosed,
   DecisionNotFound, DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded,
-  HistoryDenied, InvalidStepReply, LimitReached, MessageInvalid,
-  MigrationConflict, OwnershipLost, PlaybackExhausted, PlaybackKeyConflict,
-  PlaybackStopped, PriceNotSet, ProviderFailed, ProviderGateMissing,
-  ProviderGateStopped, ProviderTurnClosed, RealModelCallRefused,
-  RecordingMismatch, RunChanged, RunFinished, RunNotFound, SchemaOutOfDate,
-  StoredInputInvalid, StoredOutputInvalid, UnknownAgent, UnknownProvider,
+  HistoryDenied, InvalidAllowance, InvalidRateHeader, InvalidStepReply,
+  LimitReached, MessageInvalid, MigrationConflict, OwnershipLost,
+  PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped, PriceNotSet,
+  ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
+  RealModelCallRefused, RecordingMismatch, RepeatedRateHeader, RunChanged,
+  RunFinished, RunNotFound, SchemaOutOfDate, StoredInputInvalid,
+  StoredOutputInvalid, UnknownAgent, UnknownProvider,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
@@ -53,6 +54,9 @@ pub type Reason =
 /// ```
 pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
   case error.reason {
+    InvalidRateHeader(_, _) -> Invalid("Invalid rate header", error)
+    RepeatedRateHeader(_, _) -> Invalid("Repeated rate header", error)
+    InvalidAllowance -> Invalid("Invalid stated allowance", error)
     ProviderGateMissing -> NotFound("Provider gate missing", error)
     ProviderGateStopped -> Unavailable("Provider gate stopped", error)
     ProviderTurnClosed -> Conflict("Provider turn closed", error)

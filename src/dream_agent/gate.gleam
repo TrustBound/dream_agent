@@ -1,10 +1,11 @@
 //// Share one provider gate per non-secret quota identity in a local runtime.
 //// Capacity comes from the allowance owner. Callers never implement their own
-//// retry timers. Use the same monotonic millisecond clock for every timestamp.
+//// retry timers. Use monotonic milliseconds for turns and wall time for HTTP observations.
 
 import dream_agent/action.{type AttemptId}
 import dream_agent/error.{type AgentError}
-import dream_agent/failure.{RateLimited}
+import dream_agent/failure.{type ProviderFailure, RateLimited}
+import dream_agent/internal/provider/headers.{parse_headers}
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/internal/provider/rotation.{
   type Rotation, add_waiter, create_rotation, get_next, remove_waiter,
@@ -13,10 +14,11 @@ import dream_agent/outcome.{
   ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
 }
 import dream_agent/provider.{
-  type AttemptOutcome, BudgetRefused, ConsultGate, ModelFailed,
+  type AttemptOutcome, type ModelResponse, type RateReport, type RateSource,
+  type StatedRates, BudgetRefused, ConsultGate, ModelFailed, ModelResponse,
 }
 import dream_errors.{type Error, get_cause}
-import dream_uuid.{type Uuid}
+import dream_uuid.{type Uuid, to_string}
 import gleam/dict.{type Dict, delete, get, insert, new, values}
 import gleam/erlang/process.{
   type Down, type Monitor, type Pid, type Selector, type Subject,
@@ -26,9 +28,10 @@ import gleam/erlang/process.{
 }
 import gleam/function.{identity}
 import gleam/list.{each}
-import gleam/option.{type Option, None, Some}
+import gleam/option.{type Option, None, Some, or}
 import gleam/result.{try}
 import gleam/set.{fold, from_list}
+import gleam/time/timestamp.{type Timestamp}
 
 /// Bind this to the provider account or quota pool, never to a credential.
 pub type ProviderKey {
@@ -38,6 +41,8 @@ pub type ProviderKey {
 
 /// Messages for the local allowance owner, free of prompts and credentials.
 pub type Signal {
+  /// Use stated settings even when the provider has no remaining counters.
+  RatesReceived(key: ProviderKey, report: RateReport)
   /// A caller joined the queue. Offer capacity only when available.
   TurnRequested(key: ProviderKey, attempt: AttemptId)
   /// The budget refused the call before dispatch.
@@ -65,7 +70,7 @@ pub opaque type Gates {
 /// A single process serializes grants and feedback for this key.
 pub opaque type Gate {
   /// Commands are private to the gate.
-  Gate(pid: Pid, inbox: Subject(Command))
+  Gate(pid: Pid, inbox: Subject(Command), key: ProviderKey)
 }
 
 /// A grant belongs to its issuing gate until completion or caller exit.
@@ -75,6 +80,7 @@ pub opaque type Turn {
 }
 
 type Command {
+  Observe(RateReport, Subject(Result(RateReport, Error(AgentError))))
   Request(
     organization: String,
     attempt: AttemptId,
@@ -308,6 +314,84 @@ pub fn stop_gates(gates: Gates) -> Nil {
   each(values(gates.entries), stop_gate)
 }
 
+/// Interpret an HTTP observation for the receiving gate. The allowance owner
+/// receives a snapshot, never a reservation. Preserve the provider outcome
+/// separately if header processing fails.
+///
+/// ### Report provider counters to the correct gate <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/observe_headers.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/gate.{type Gate, handle_headers}
+/// import dream_agent/provider.{type RateReport, type RateSource, type StatedRates}
+/// import dream_errors.{type Error}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn observe_headers(
+///   headers: List(#(String, String)),
+///   gate: Gate,
+///   source: RateSource,
+///   stated: StatedRates,
+///   at: Timestamp,
+/// ) -> Result(RateReport, Error(AgentError)) {
+///   handle_headers(headers, gate, source: source, stated: stated, observed_at: at)
+/// }
+/// ```
+pub fn handle_headers(
+  headers: List(#(String, String)),
+  gate: Gate,
+  source source: RateSource,
+  stated stated: StatedRates,
+  observed_at observed: Timestamp,
+) -> Result(RateReport, Error(AgentError)) {
+  let ProviderKey(scope) = gate.key
+  use report <- try(parse_headers(
+    headers,
+    source,
+    to_string(scope),
+    observed,
+    stated,
+  ))
+  let reply = new_subject()
+  run_command(gate, reply, Observe(report, reply))
+}
+
+/// Enrich a decoded adapter result from the same exchange. Retain any
+/// existing observation or delay. Only a rate failure can carry Retry-After
+/// into the gate's completion path.
+///
+/// ### Attach the snapshot without starting a retry <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/observed_response.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/failure.{type ProviderFailure}
+/// import dream_agent/gate.{apply_observation}
+/// import dream_agent/provider.{type ModelResponse, type RateReport}
+///
+/// pub fn observed_response(
+///   response: Result(ModelResponse, ProviderFailure),
+///   report: RateReport,
+/// ) -> Result(ModelResponse, ProviderFailure) {
+///   apply_observation(response, report)
+/// }
+/// ```
+pub fn apply_observation(
+  response: Result(ModelResponse, ProviderFailure),
+  report: RateReport,
+) -> Result(ModelResponse, ProviderFailure) {
+  case response {
+    Ok(value) ->
+      Ok(
+        ModelResponse(
+          ..value,
+          rate_observation: or(value.rate_observation, report.observation),
+        ),
+      )
+    Error(RateLimited(delay)) ->
+      Error(RateLimited(or(delay, report.retry_after_milliseconds)))
+    Error(reason) -> Error(reason)
+  }
+}
+
 fn add_gate(
   entries: Dict(ProviderKey, Gate),
   key: ProviderKey,
@@ -317,7 +401,7 @@ fn add_gate(
   let ready = new_subject()
   // The child takes ownership of its command mailbox.
   let pid = spawn(fn() { start_gate(owner, ready, key, signals) })
-  insert(entries, key, Gate(pid, receive_forever(ready)))
+  insert(entries, key, Gate(pid, receive_forever(ready), key))
 }
 
 fn stop_gate(gate: Gate) -> Nil {
@@ -376,10 +460,22 @@ fn run_gate(selector: Selector(Command), state: State) -> Nil {
           Waiter(monitor(caller), attempt, reply),
         ),
       )
+    Observe(report, reply) ->
+      run_gate(selector, handle_report(state, report, reply))
     Offer(now, reply) -> run_gate(selector, apply_offer(state, now, reply))
     Finish(reference, feedback, reply) ->
       run_gate(selector, handle_finish(state, reference, feedback, reply))
   }
+}
+
+fn handle_report(
+  state: State,
+  report: RateReport,
+  reply: Subject(Result(RateReport, Error(AgentError))),
+) -> State {
+  send(state.signals, RatesReceived(state.key, report))
+  send(reply, Ok(report))
+  state
 }
 
 fn add_request(state: State, organization: String, waiter: Waiter) -> State {

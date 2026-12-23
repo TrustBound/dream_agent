@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Read scoped Anthropic and OpenAI rate headers while keeping configured allowances independent.
 - Share provider turns fairly across organizations and honor Retry-After once per quota identity.
 - Guard model dispatch before admission in offline configurations and serve recordings through a local playback provider.
 - Match protected playback requests in order and identify the nearest exchange without exposing request data.

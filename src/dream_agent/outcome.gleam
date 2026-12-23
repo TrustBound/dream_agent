@@ -160,6 +160,12 @@ pub type AnswerRefusal {
 
 /// The typed cause retained when an operation fails.
 pub type Reason {
+  /// A recognized rate header could not be decoded.
+  InvalidRateHeader(scope: String, name: String)
+  /// The adapter supplied conflicting occurrences of a single-valued header.
+  RepeatedRateHeader(scope: String, name: String)
+  /// A stated request or token allowance was negative.
+  InvalidAllowance
   /// The quota identity is not registered here.
   ProviderGateMissing
   /// The process coordinating provider turns has exited.

@@ -2387,3 +2387,42 @@ pub fn close_directory(gates: Gates) -> Nil {
   stop_gates(gates)
 }
 ```
+
+Pass response headers alongside the configured allowance for that adapter. The local gate assigns its own non-secret scope. Use [Anthropic](https://platform.claude.com/docs/en/api/rate-limits) absolute reset times or [OpenAI](https://developers.openai.com/api/docs/guides/rate-limits) relative intervals. Use `StatedOnly` for adapters without rate counters. The allowance owner receives the original settings as well as any reported ceilings and remaining counters. A missing header supplies no new counter. A reset time alone never requests a retry.
+
+Keep the original result and its accounting evidence if header processing fails. Pass a successful report only to the matching exchange and finish its turn once. Use the wall clock at receipt for HTTP dates and the monotonic clock at receipt for the gate deadline.
+
+### Report provider counters to the correct gate <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/observe_headers.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/gate.{type Gate, handle_headers}
+import dream_agent/provider.{type RateReport, type RateSource, type StatedRates}
+import dream_errors.{type Error}
+import gleam/time/timestamp.{type Timestamp}
+
+pub fn observe_headers(
+  headers: List(#(String, String)),
+  gate: Gate,
+  source: RateSource,
+  stated: StatedRates,
+  at: Timestamp,
+) -> Result(RateReport, Error(AgentError)) {
+  handle_headers(headers, gate, source: source, stated: stated, observed_at: at)
+}
+```
+
+### Attach the snapshot without starting a retry <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/observed_response.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/gate.{apply_observation}
+import dream_agent/provider.{type ModelResponse, type RateReport}
+
+pub fn observed_response(
+  response: Result(ModelResponse, ProviderFailure),
+  report: RateReport,
+) -> Result(ModelResponse, ProviderFailure) {
+  apply_observation(response, report)
+}
+```
