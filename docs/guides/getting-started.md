@@ -206,3 +206,43 @@ pub fn journal() -> Result(Message, Error(AgentError)) {
   |> deserialize_message
 }
 ```
+
+Create the agent independently of authentication. A managed StartCommand carries a typed input and a current Dream Access principal. The harness authenticates this principal and the runtime must check authority. Creating a command performs no work. Execution summaries omit private content and say nothing about goal achievement. Import reason constructors from dream_agent/outcome and use dream_agent/error for the shared error envelope.
+
+### Report the category of a refusal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/refusal.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{AgentError, agent_error_to_dream_error, format_error}
+import dream_agent/outcome.{AnswerRefused, WrongOrganization}
+import dream_errors.{get_kind_name}
+import gleam/option.{None}
+
+pub fn refusal() -> #(String, String) {
+  let cause = AgentError(None, None, AnswerRefused(WrongOrganization))
+  let error = agent_error_to_dream_error(cause)
+  #(get_kind_name(error), format_error(cause))
+}
+```
+
+### Name a standalone agent <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/standalone.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent, agent, get_name}
+
+pub fn standalone() -> String {
+  let helper: Agent(Nil, String, String) = agent(name: "helper")
+  get_name(helper)
+}
+```
+
+### Separate execution from assessment <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/summary.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/outcome.{
+  type ExecutionSummary, Completed, TextOutput, outcome_to_summary,
+}
+
+pub fn summary() -> ExecutionSummary {
+  outcome_to_summary(Completed(TextOutput("private")))
+}
+```

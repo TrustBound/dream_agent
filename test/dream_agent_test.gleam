@@ -1,7 +1,10 @@
 //// Run every public suite with native line coverage.
 
+import dream_agent/agent_test
+import dream_agent/error_test
 import dream_agent/message_test
 import dream_agent/money_test
+import dream_agent/outcome_test
 import dream_agent/schema_test.{reading}
 import dream_agent/usage_test
 import dream_test/coverage.{json_path, minimum_percent, show_missing}
@@ -10,6 +13,9 @@ import dream_test/runner.{exit_on_failure, results_reporters, run}
 
 pub fn main() {
   runner.new([
+    agent_test.tests(),
+    error_test.tests(),
+    outcome_test.tests(),
     message_test.tests(),
     money_test.tests(),
     schema_test.tests(),

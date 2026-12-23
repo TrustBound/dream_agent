@@ -14,6 +14,24 @@ def expect_failure(root, problem, marker):
     print(f"Detected {problem}")
 
 
+def expect_type_error(root, problem, expression, markers):
+    source = root / "src/invalid_command.gleam"
+    source.write_text(
+        "import dream_agent/agent.{agent, type Agent}\n"
+        "import dream_agent/execution.{StartCommand}\n"
+        "pub fn invalid() {\n"
+        '  let helper: Agent(Nil, String, String) = agent(name: "helper")\n'
+        f"  {expression}\n"
+        "}\n"
+    )
+    result = subprocess.run(["gleam", "check"], cwd=root, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if not result.returncode or not all(marker in result.stdout for marker in markers):
+        raise SystemExit(f"Unexpected result for {problem}\n{result.stdout}")
+    source.unlink()
+    print(f"Detected {problem}")
+
+
 def main():
     package = tomllib.loads(Path("gleam.toml").read_text())["name"]
     with tempfile.TemporaryDirectory() as directory:
@@ -34,6 +52,13 @@ def main():
         readme.write_text(original.replace("// ->", "// stale ->", 1))
         expect_failure(copy, "a stale example", "README.md:")
         readme.write_text(original)
+
+        expect_type_error(copy, "a missing managed principal",
+                          'StartCommand(agent: helper, input: "read")',
+                          ["Incorrect arity", " - by"])
+        expect_type_error(copy, "an unscoped caller",
+                          'StartCommand(agent: helper, input: "read", by: "lee")',
+                          ["Type mismatch", "Principal", "String"])
 
         internal = copy / "src" / package / "internal"
         internal.mkdir(parents=True, exist_ok=True)

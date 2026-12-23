@@ -3,14 +3,15 @@
 //// describe structure and construct records. They must be pure.
 
 import dream_agent/error.{
-  type AgentError, AgentError, AnswerInvalid, ConfigInvalid,
+  type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{
   type ConfigFault, type PathPart, ChangedDefinition, DuplicateChoice,
   DuplicateField, Field, Index, InvalidFieldContinuation, MalformedJson,
   MissingField, SchemaFault, UnexpectedField, UnknownChoice, WrongType,
 }
-import dream_errors.{type Error, Invalid}
+import dream_agent/outcome.{AnswerInvalid, ConfigInvalid}
+import dream_errors.{type Error}
 import gleam/dict.{type Dict, from_list, get, keys}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{
@@ -340,7 +341,7 @@ pub fn parse_input(
 }
 
 fn schema_fault_to_error(fault: SchemaFault) -> Error(AgentError) {
-  Invalid("Invalid schema input", AgentError(None, None, AnswerInvalid(fault)))
+  agent_error_to_dream_error(AgentError(None, None, AnswerInvalid(fault)))
 }
 
 fn parse_value(
@@ -479,10 +480,7 @@ fn parse_record(
 }
 
 fn config_fault_to_error(reason: ConfigFault) -> Error(AgentError) {
-  Invalid(
-    "Invalid schema definition",
-    AgentError(run_id: None, agent: None, reason: ConfigInvalid(reason)),
-  )
+  agent_error_to_dream_error(AgentError(None, None, ConfigInvalid(reason)))
 }
 
 fn get_label(choice: #(String, value)) -> String {

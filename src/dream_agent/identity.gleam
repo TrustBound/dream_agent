@@ -7,3 +7,27 @@ pub type RunId {
   /// The UUID allocated by the owner of the run.
   RunId(Uuid)
 }
+
+/// The conversation to which a run belongs.
+pub type SessionId {
+  /// Stable across handoffs in the same session.
+  SessionId(Uuid)
+}
+
+/// An individual pending or resolved decision.
+pub type DecisionId {
+  /// Distinct from its run and from a reviewer.
+  DecisionId(Uuid)
+}
+
+/// A committed execution state.
+pub type RunVersion {
+  /// Compare this version when advancing a snapshot.
+  RunVersion(Uuid)
+}
+
+/// A registered version of an agent definition.
+pub type DefinitionVersion {
+  /// A harness-supplied version identifying the definition and codecs.
+  DefinitionVersion(String)
+}
