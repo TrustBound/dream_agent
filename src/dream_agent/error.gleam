@@ -1,16 +1,20 @@
 //// Public failure context. Keep private causes out of display text.
 
+import dream_agent/failure.{
+  type ProviderFailure, ConnectionFailed, Overloaded, ProviderMismatch,
+  StateMismatch,
+}
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
   AnswerInvalid, AnswerRefused, BudgetNotSet, ConfigInvalid, ContentRemoved,
   DecisionChanged, DecisionClosed, DecisionNotFound, DefinitionUnavailable,
   EditDoesNotFit, ExposureUnbounded, InvalidStepReply, LimitReached,
-  MessageInvalid, MigrationConflict, OwnershipLost, PriceNotSet,
+  MessageInvalid, MigrationConflict, OwnershipLost, PriceNotSet, ProviderFailed,
   RealModelCallRefused, RecordingMismatch, RunChanged, RunFinished, RunNotFound,
   SchemaOutOfDate, UnknownAgent, UnknownProvider,
 }
 import dream_errors.{
-  type Error, Conflict, Failed, Invalid, NotFound, get_message,
+  type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
 }
 import gleam/option.{type Option}
 
@@ -42,6 +46,7 @@ pub type Reason =
 /// ```
 pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
   case error.reason {
+    ProviderFailed(_, failure) -> provider_failure_to_error(error, failure)
     ConfigInvalid(_) -> Invalid("Invalid schema definition", error)
     AnswerInvalid(_) -> Invalid("Invalid schema input", error)
     MessageInvalid(_) -> Invalid("Invalid journal message", error)
@@ -92,4 +97,17 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
 /// ```
 pub fn format_error(error: AgentError) -> String {
   agent_error_to_dream_error(error) |> get_message
+}
+
+fn provider_failure_to_error(
+  error: AgentError,
+  failure: ProviderFailure,
+) -> Error(AgentError) {
+  case failure {
+    ProviderMismatch | StateMismatch ->
+      Invalid("Provider or context mismatch", error)
+    ConnectionFailed(_) | Overloaded ->
+      Unavailable("Provider unavailable", error)
+    _ -> Failed("Provider request failed", error)
+  }
 }

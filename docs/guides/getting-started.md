@@ -246,3 +246,94 @@ pub fn summary() -> ExecutionSummary {
   outcome_to_summary(Completed(TextOutput("private")))
 }
 ```
+
+A provider supplies its own settings and named send and capability functions. The illustrated adapter reports synthetic capabilities and rejects unauthenticated sends. Supply generation settings explicitly. Use a separate private event subject per request. Check provider state against currently permitted sources before reuse. Matching a cache key alone grants no access. Keep settings, raw events and failure details out of public feeds. Treat remaining quota and reset times as observations, never as authorization to send more work.
+
+### Describe an independent adapter <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/adapter.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/failure.{type ProviderFailure, CredentialsRejected}
+import dream_agent/provider.{
+  type Capabilities, type ModelEvent, type ModelRequest, type ModelResponse,
+  type Provider, type ProviderSettings, Capabilities, create_settings,
+  get_capabilities, provider,
+}
+import gleam/erlang/process.{type Subject}
+
+pub fn adapter() -> Provider {
+  provider(
+    name: "example",
+    settings: create_settings(),
+    send: send_request,
+    describe: features,
+  )
+}
+
+pub fn capabilities() -> Capabilities {
+  get_capabilities(adapter(), "example-model")
+}
+
+fn features(_model_id: String) -> Capabilities {
+  Capabilities(
+    context_tokens: 8192,
+    forced_tool_use: False,
+    structured_output: True,
+    automatic_cache: False,
+    server_compaction: False,
+    holds_state: False,
+  )
+}
+
+fn send_request(
+  _settings: ProviderSettings,
+  _request: ModelRequest,
+  _events: Subject(ModelEvent),
+) -> Result(ModelResponse, ProviderFailure) {
+  Error(CredentialsRejected)
+}
+```
+
+### Read an explicit endpoint <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/settings.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/provider.{create_settings, get_base_url, set_base_url}
+import gleam/option.{type Option}
+
+pub fn settings() -> Option(String) {
+  create_settings() |> set_base_url("https://example.invalid") |> get_base_url
+}
+```
+
+### Pass credentials to the adapter <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/headers.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/provider.{
+  add_secret_header, create_settings, get_secret_headers,
+}
+
+pub fn headers(token: String) -> List(#(String, String)) {
+  create_settings()
+  |> add_secret_header("authorization", token)
+  |> get_secret_headers
+}
+```
+
+### Correlate an adapter response <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/provider.{
+  type ModelEvent, type ModelReceipt, type ModelRequest, type Provider,
+  run_request,
+}
+import dream_errors.{type Error}
+import gleam/erlang/process.{type Subject}
+
+pub fn dispatch(
+  request: ModelRequest,
+  adapter: Provider,
+  events: Subject(ModelEvent),
+) -> Result(ModelReceipt, Error(AgentError)) {
+  run_request(request, adapter, events: events)
+}
+```

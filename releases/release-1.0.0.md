@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Describe provider capabilities, pass private settings to independent adapters and correlate responses with usage, stop reasons and quota evidence.
 - Build standalone agent values, scope managed starts to a principal and map typed execution outcomes and errors. Reason constructors now live in dream_agent/outcome.
 - Round-trip typed message parts, provider data and tool outcomes through private journal JSON.
 - Decode JSON against the same closed schema and locate failures by field and array index.

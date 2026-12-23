@@ -1,7 +1,9 @@
 //// Shared execution and decision values. Finishing execution says nothing
 //// about whether an evaluator has checked the goal or judged it achieved.
 
-import dream_agent/failure.{type ConfigFault, type SchemaFault}
+import dream_agent/failure.{
+  type ConfigFault, type ProviderFailure, type SchemaFault,
+}
 import dream_agent/identity.{type DecisionId, type RunId}
 import dream_agent/limit.{type Limit}
 import gleam/json.{type DecodeError, type Json}
@@ -157,6 +159,8 @@ pub type AnswerRefusal {
 
 /// The typed cause retained when an operation fails.
 pub type Reason {
+  /// The private adapter failure and the request it belongs to.
+  ProviderFailed(reference: String, failure: ProviderFailure)
   /// Invalid schema definition.
   ConfigInvalid(ConfigFault)
   /// Invalid schema input.
