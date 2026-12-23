@@ -1,12 +1,13 @@
 //// Run every public suite with native line coverage.
 
-import dream_agent/money_test.{tests}
+import dream_agent/money_test
+import dream_agent/usage_test
 import dream_test/coverage.{json_path, minimum_percent, show_missing}
 import dream_test/reporters/bdd
 import dream_test/runner.{exit_on_failure, results_reporters, run}
 
 pub fn main() {
-  runner.new([tests()])
+  runner.new([money_test.tests(), usage_test.tests()])
   |> results_reporters([bdd.new()])
   |> runner.coverage(
     coverage.new()

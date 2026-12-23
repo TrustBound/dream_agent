@@ -19,13 +19,11 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         copy = Path(directory) / package
         shutil.copytree(".", copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-        suite = next(path for path in (copy / "test").rglob("*_test.gleam")
-                     if "be_equal(" in path.read_text())
+        suite = copy / "test/dream_agent/money_test.gleam"
         original = suite.read_text()
-        if package == "dream_agent":
-            expected, wrong = "be_equal(5_000_000)", "be_equal(5_000_001)"
-        else:
-            expected, wrong = "be_equal(Allow)", 'be_equal(Deny("fixture"))'
+        expected, wrong = 'be_equal(5_000_000)', 'be_equal(5_000_001)'
+        if expected not in original:
+            raise SystemExit(f"Fixture assertion missing from {suite}")
         suite.write_text(original.replace(expected, wrong, 1))
         subprocess.run(["gleam", "format", str(suite)], check=True, cwd=copy)
         expect_failure(copy, "a failing assertion", "1 failed")
