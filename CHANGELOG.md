@@ -4,6 +4,7 @@
 
 ### Added
 
+- Expose immutable state, typed step requests and replies, and inspection of model work without starting a server.
 - Script ordered provider exchanges, observe complete requests and exercise tool proposals, text answers and typed failures without network access.
 - Build and inspect model-backed agents with typed inputs, structured answers and ordered tools independently of the managed runtime.
 - Define typed tools with call-scoped services, action identities, independent destination guarantees and optional read-only status queries.
