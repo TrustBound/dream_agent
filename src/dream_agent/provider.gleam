@@ -2,26 +2,92 @@
 //// an authorized context, an explicit request identity and the provider's
 //// own capabilities. This module schedules no work and makes no policy choices.
 
+import dream_agent/action.{type AttemptId}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{
-  type ProviderFailure, ProviderMismatch, ResponseUnreadable, StateMismatch,
-  StreamBroken,
+  type ProviderFailure, ConnectionFailed, CredentialsRejected, InvalidRequest,
+  Overloaded, ProviderMismatch, RateLimited, RequestRejected, ResponseUnreadable,
+  SpendCapReached, StateMismatch, StreamBroken,
 }
 import dream_agent/internal/provider/sse.{
   type Frame, type Reader, create_reader, parse_chunk, validate_end,
 }
+import dream_agent/limit.{type SpendMode}
 import dream_agent/message.{type AssistantPart, type Message}
 import dream_agent/outcome.{ProviderFailed}
 import dream_agent/usage.{type Usage}
-import dream_errors.{type Error}
+import dream_errors.{type Error, get_cause}
 import gleam/erlang/process.{type Subject}
 import gleam/json.{type Json}
 import gleam/list.{reverse, try_fold}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 import gleam/time/timestamp.{type Timestamp}
+
+/// One proposed billable invocation. Allocate a fresh ID for another
+/// attempt, including a retry of the same logical request.
+pub type ModelAttempt {
+  /// The request contains no API credentials.
+  ModelAttempt(id: AttemptId, request: ModelRequest)
+}
+
+/// Evidence returned by the caller's atomic budget admission.
+pub type BudgetEntry(budget) {
+  /// The budget supplies its own identity and spending mode.
+  BudgetEntry(budget: budget, mode: SpendMode)
+}
+
+/// Integrate the provider gate and the application's accounting store.
+pub type Admission(turn, budget) {
+  /// Acquire the provider turn first. Admit all applicable budgets in a
+  /// single durable operation before dispatch. Finish every acquired turn
+  /// even if the budget refused it. A failure to finish needs reconciliation.
+  Admission(
+    enter: fn(ModelAttempt) -> Result(turn, Error(AgentError)),
+    admit: fn(ModelAttempt, turn) ->
+      Result(List(BudgetEntry(budget)), Error(AgentError)),
+    finish: fn(ModelAttempt, turn, AttemptOutcome(budget)) ->
+      Result(Nil, Error(AgentError)),
+  )
+}
+
+/// Where to direct a provider failure. No case schedules another call.
+pub type FailureGuidance {
+  /// Route the original rate evidence to the shared provider gate once.
+  ConsultGate
+  /// Ask the existing policy whether to back off. Reconcile exposure first.
+  ConsultBackoff
+  /// The provider refused the operation permanently for this request.
+  Terminal
+  /// No retry guidance was supplied for this cause.
+  NoGuidance
+}
+
+/// Evidence passed to the owner of the acquired turn.
+pub type AttemptOutcome(budget) {
+  /// Nothing reached the provider. Return the unused turn.
+  BudgetRefused(error: Error(AgentError))
+  /// Use the receipt for settlement and rate observations.
+  ModelReceived(budgets: List(BudgetEntry(budget)), receipt: ModelReceipt)
+  /// Preserve uncertain exposure. A transport failure does not prove no work.
+  ModelFailed(
+    budgets: List(BudgetEntry(budget)),
+    error: Error(AgentError),
+    guidance: FailureGuidance,
+  )
+}
+
+/// Separate refusal before a turn from an attempt with a finalization step.
+pub type AttemptResult(budget) {
+  /// No turn was acquired and nothing was sent.
+  NotAdmitted(error: Error(AgentError))
+  /// The completion callback recorded this outcome, including any refusal.
+  Recorded(outcome: AttemptOutcome(budget))
+  /// Recover by attempt ID. Do not dispatch again to repair a lost write.
+  Unreconciled(outcome: AttemptOutcome(budget), error: Error(AgentError))
+}
 
 /// A named integration with separate configuration and adapter callbacks.
 pub opaque type Provider {
@@ -588,7 +654,9 @@ pub fn get_capabilities(provider: Provider, model_id: String) -> Capabilities {
   provider.describe(model_id)
 }
 
-/// Invoke the selected adapter for this request. Pass a dedicated subject
+/// Invoke the adapter directly. Use run_attempt for coordinated execution.
+/// This low-level operation does not acquire a turn or check a budget.
+/// Pass a dedicated subject
 /// for this request's private events. The caller rechecks source permissions.
 ///
 /// ### Correlate an adapter response <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
@@ -615,21 +683,134 @@ pub fn run_request(
   provider: Provider,
   events events: Subject(ModelEvent),
 ) -> Result(ModelReceipt, Error(AgentError)) {
-  case request.model.provider == provider.name {
-    False -> Error(create_failure(request, ProviderMismatch))
-    True -> run_scoped_request(request, provider, events)
+  use Nil <- try(validate_route(request, provider))
+  run_adapter(request, provider, events)
+}
+
+/// Coordinate one attempt through a provider turn and budget admission.
+/// Allocation, durable accounting and any retry decision belong to the driver.
+/// Use a fresh attempt ID and go through admission again for each new call.
+///
+/// ### Dispatch through the provider gate and budget store <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/admitted_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/action.{type AttemptId}
+/// import dream_agent/provider.{
+///   type Admission, type AttemptResult, type ModelEvent, type ModelRequest,
+///   type Provider, ModelAttempt, run_attempt,
+/// }
+/// import gleam/erlang/process.{type Subject}
+///
+/// pub fn admitted_request(
+///   request: ModelRequest,
+///   provider: Provider,
+///   admission: Admission(turn, budget),
+///   attempt: AttemptId,
+///   events: Subject(ModelEvent),
+/// ) -> AttemptResult(budget) {
+///   run_attempt(ModelAttempt(attempt, request), provider, admission, events:)
+/// }
+/// ```
+pub fn run_attempt(
+  attempt: ModelAttempt,
+  provider: Provider,
+  admission: Admission(turn, budget),
+  events events: Subject(ModelEvent),
+) -> AttemptResult(budget) {
+  case validate_route(attempt.request, provider) {
+    Error(reason) -> NotAdmitted(reason)
+    Ok(Nil) -> handle_turn(attempt, provider, admission, events)
   }
 }
 
-fn run_scoped_request(
+fn validate_route(
+  request: ModelRequest,
+  provider: Provider,
+) -> Result(Nil, Error(AgentError)) {
+  case
+    request.model.provider == provider.name,
+    match_state(request.state, request)
+  {
+    False, _ -> Error(create_failure(request, ProviderMismatch))
+    True, False -> Error(create_failure(request, StateMismatch))
+    True, True -> Ok(Nil)
+  }
+}
+
+fn run_adapter(
   request: ModelRequest,
   provider: Provider,
   events: Subject(ModelEvent),
 ) -> Result(ModelReceipt, Error(AgentError)) {
-  case match_state(request.state, request) {
-    False -> Error(create_failure(request, StateMismatch))
-    True ->
-      apply_adapter(provider.send(provider.settings, request, events), request)
+  apply_adapter(provider.send(provider.settings, request, events), request)
+}
+
+fn handle_turn(
+  attempt: ModelAttempt,
+  provider: Provider,
+  admission: Admission(turn, budget),
+  events: Subject(ModelEvent),
+) -> AttemptResult(budget) {
+  case admission.enter(attempt) {
+    Error(reason) -> NotAdmitted(reason)
+    Ok(turn) -> {
+      let result =
+        apply_admission(
+          attempt.request,
+          provider,
+          events,
+          admission.admit(attempt, turn),
+        )
+      let recorded = admission.finish(attempt, turn, result)
+      handle_completion(result, recorded)
+    }
+  }
+}
+
+fn apply_admission(
+  request: ModelRequest,
+  provider: Provider,
+  events: Subject(ModelEvent),
+  decision: Result(List(BudgetEntry(budget)), Error(AgentError)),
+) -> AttemptOutcome(budget) {
+  case decision {
+    Error(reason) -> BudgetRefused(reason)
+    Ok(entries) -> apply_result(run_adapter(request, provider, events), entries)
+  }
+}
+
+fn apply_result(
+  result: Result(ModelReceipt, Error(AgentError)),
+  entries: List(BudgetEntry(budget)),
+) -> AttemptOutcome(budget) {
+  case result {
+    Ok(receipt) -> ModelReceived(entries, receipt)
+    Error(reason) ->
+      ModelFailed(entries, reason, get_guidance(get_cause(reason)))
+  }
+}
+
+fn get_guidance(cause: AgentError) -> FailureGuidance {
+  case cause.reason {
+    ProviderFailed(_, RateLimited(_)) -> ConsultGate
+    ProviderFailed(_, Overloaded)
+    | ProviderFailed(_, ConnectionFailed(_))
+    | ProviderFailed(_, StreamBroken(_)) -> ConsultBackoff
+    ProviderFailed(_, SpendCapReached)
+    | ProviderFailed(_, CredentialsRejected)
+    | ProviderFailed(_, RequestRejected(_, _, _))
+    | ProviderFailed(_, InvalidRequest(_)) -> Terminal
+    _ -> NoGuidance
+  }
+}
+
+fn handle_completion(
+  result: AttemptOutcome(budget),
+  recorded: Result(Nil, Error(AgentError)),
+) -> AttemptResult(budget) {
+  case recorded {
+    Ok(Nil) -> Recorded(result)
+    Error(reason) -> Unreconciled(result, reason)
   }
 }
 

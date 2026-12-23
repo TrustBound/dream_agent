@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt)
 
 ## Usage
 
@@ -1541,5 +1541,38 @@ import dream_errors.{type Error}
 
 pub fn multiple_selection(raw: String) -> Result(Bool, Error(AgentError)) {
   parse_input(raw, using: boolean_schema())
+}
+```
+
+## Admit a model attempt
+
+Use `run_attempt` for each billable invocation. Supply a new `AttemptId` even when the logical request is unchanged. The standalone `run_request` calls an adapter directly and has no accounting or scheduling. The application supplies the following operations through `Admission`.
+
+- `enter` acquires a turn for the correct provider key. A refusal prevents budget admission and dispatch.
+- `admit` checks the current budget rules for this turn and request. Claim the attempt ID and all applicable budgets together, atomically. Reject a reused ID. Return an entry for each budget with its stored mode. Use `ReportedSpend` for an existing reported-spend budget and `Reservation` only after reserving a trustworthy bound. An empty list represents an explicit admission with no applicable cost cap.
+- `finish` receives the acquired turn even if admission failed. Return unused capacity for `BudgetRefused`. Record the original outcome, account for usage and feed the provider gate rate observations. Retain exposure when charges are uncertain. On a rate response forward the original `RateLimited` evidence to the shared gate once. Do not add a separate pause for that request.
+
+`Recorded` means the callback acknowledged the outcome. Inspect it for a receipt, budget refusal or provider failure. `Unreconciled` retains the outcome and the recording error together. Check the durable record before taking any further action. Recover interrupted operations by ID even when the process died before `finish` ran.
+
+For `ConsultBackoff`, consult the existing retry policy after checking for partial effects. `Terminal` identifies a refusal for this request. `NoGuidance` carries no retry instruction. No result schedules an automatic retry or a fallback. Route any authorized subsequent attempt through both checks again. Only a durable implementation of the callbacks can enforce a shared budget.
+
+### Dispatch through the provider gate and budget store <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/admitted_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/action.{type AttemptId}
+import dream_agent/provider.{
+  type Admission, type AttemptResult, type ModelEvent, type ModelRequest,
+  type Provider, ModelAttempt, run_attempt,
+}
+import gleam/erlang/process.{type Subject}
+
+pub fn admitted_request(
+  request: ModelRequest,
+  provider: Provider,
+  admission: Admission(turn, budget),
+  attempt: AttemptId,
+  events: Subject(ModelEvent),
+) -> AttemptResult(budget) {
+  run_attempt(ModelAttempt(attempt, request), provider, admission, events:)
 }
 ```

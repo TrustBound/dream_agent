@@ -200,6 +200,11 @@ def main():
                           ["Type mismatch", "Approval", "Answer"],
                           "import dream_agent/question.{FormAnswer}\n"
                           "import gleam/json.{object}")
+        expect_type_error(copy, "a provider call ID replacing a billable attempt ID",
+                          'ModelAttempt("call", request())',
+                          ["Type mismatch", "AttemptId", "String"],
+                          "import dream_agent/provider.{type ModelRequest, ModelAttempt}\n"
+                          "fn request() -> ModelRequest { panic }")
         internal = copy / "src" / package / "internal"
         internal.mkdir(parents=True, exist_ok=True)
         (internal / "fixture.gleam").write_text("pub type Secret { Secret }\n")
