@@ -4,6 +4,7 @@
 
 ### Added
 
+- Copy numbered SQL migrations into an application in UTC order and check the installed schema version.
 - Add scoped usage, budget exposure, audit records and feed positions to the PostgreSQL schema.
 - Store decision versions, immutable history, explicit review bindings, action revisions and scoped timers.
 - Add the first Dream Migrate SQL file for sessions, runs, ownership and journal steps. Preserve start facts and permit a single finish.

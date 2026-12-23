@@ -76,3 +76,21 @@ pub type ProviderFailure {
   /// The previous or returned state belongs to another provider or context.
   StateMismatch
 }
+
+/// A failure while preparing the host application's SQL files.
+pub type MigrationFault {
+  /// The command did not supply a destination.
+  InvalidCopyCommand
+  /// A migration sorts after the copy instant.
+  FutureMigration(existing: String, current: String)
+  /// The first new timestamp belongs to an existing migration.
+  TimestampInUse(stamp: String)
+  /// The application folder could not be listed.
+  FolderNotRead(folder: String, code: String)
+  /// The installed package directory could not be resolved.
+  PackageNotFound(code: String)
+  /// A packaged SQL file could not be read.
+  SourceNotRead(path: String, code: String)
+  /// A new file could not be written exclusively.
+  DestinationNotWritten(path: String, code: String)
+}

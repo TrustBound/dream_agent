@@ -3,6 +3,7 @@
 import dream_agent/agent_test
 import dream_agent/error_test
 import dream_agent/message_test
+import dream_agent/migration_test
 import dream_agent/mock_model_test
 import dream_agent/money_test
 import dream_agent/outcome_test
@@ -24,6 +25,7 @@ pub fn main() {
     outcome_test.tests(),
     provider_test.tests(),
     message_test.tests(),
+    migration_test.tests(),
     mock_model_test.tests(),
     money_test.tests(),
     schema_test.tests(),

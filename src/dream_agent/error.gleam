@@ -1,14 +1,15 @@
 //// Public failure context. Keep private causes out of display text.
 
 import dream_agent/failure.{
-  type ProviderFailure, ConnectionFailed, MissingExecution, Overloaded,
-  ProviderMismatch, ScriptExhausted, ScriptStopped, StateMismatch,
-  UnexpectedRequest,
+  type ProviderFailure, ConnectionFailed, DestinationNotWritten, FolderNotRead,
+  FutureMigration, InvalidCopyCommand, MissingExecution, Overloaded,
+  PackageNotFound, ProviderMismatch, ScriptExhausted, ScriptStopped,
+  SourceNotRead, StateMismatch, TimestampInUse, UnexpectedRequest,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
   AmbiguousAgent, AnswerInvalid, AnswerRefused, BudgetNotSet, ConfigInvalid,
-  ContentRemoved, DecisionChanged, DecisionClosed, DecisionNotFound,
+  ContentRemoved, CopyFailed, DecisionChanged, DecisionClosed, DecisionNotFound,
   DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded, InvalidStepReply,
   LimitReached, MessageInvalid, MigrationConflict, OwnershipLost, PriceNotSet,
   ProviderFailed, RealModelCallRefused, RecordingMismatch, RunChanged,
@@ -72,6 +73,20 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     AmbiguousAgent(_) -> Conflict("Ambiguous agent registration", error)
     UnknownAgent(_) -> Failed("Unknown agent", error)
     UnknownProvider(_) -> Failed("Unknown provider", error)
+    CopyFailed(InvalidCopyCommand) ->
+      Invalid("Usage: copy --to <migration folder>", error)
+    CopyFailed(FutureMigration(_, _)) ->
+      Conflict("A migration is dated in the future", error)
+    CopyFailed(TimestampInUse(_)) ->
+      Conflict("The current migration timestamp is already in use", error)
+    CopyFailed(FolderNotRead(_, _)) ->
+      Failed("Cannot read the application migration folder", error)
+    CopyFailed(PackageNotFound(_)) ->
+      Failed("Cannot locate the Dream Agent package", error)
+    CopyFailed(SourceNotRead(_, _)) ->
+      Failed("Cannot read a packaged migration", error)
+    CopyFailed(DestinationNotWritten(_, _)) ->
+      Failed("Cannot create the application migration", error)
     SchemaOutOfDate(_, _) -> Failed("Storage schema is out of date", error)
     DefinitionUnavailable -> Failed("Definition unavailable", error)
     ContentRemoved -> Failed("Content removed", error)

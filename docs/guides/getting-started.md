@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema)
 
 ## Usage
 
@@ -843,5 +843,63 @@ pub fn order_question(reference reference: String) -> State(Nil, Int) {
     answer: integer_schema(),
     reference:,
   )
+}
+```
+
+## Install the durable schema
+
+Run `gleam run -m dream_agent/migration -- copy --to priv/migrations` in the host project with its migration folder in place. Review and commit the new files, then use Dream Migrate to apply them. The command never connects to a database. Each new file gets the next UTC second in package order, starting at the time of the copy. It identifies previous copies by their Dream Agent number and leaves their bytes alone. A future stamp or a collision with the first new stamp produces a typed error before writing. Dream Migrate requires unique timestamps.
+
+Before starting workers, read the single version from `agent_schema_version` and pass it to `validate_schema`. Both older and newer versions return `SchemaOutOfDate` with the installed and required versions. Treat an unreadable or absent row as a storage failure. Standalone turns require no schema.
+
+### Check the installed schema <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/installed.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/migration.{validate_schema}
+import dream_errors.{type Error}
+
+pub fn installed(version: Int) -> Result(Nil, Error(AgentError)) {
+  validate_schema(version)
+}
+```
+
+### Preview the UTC migration names <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/planned.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/migration.{type Copy, build_copies}
+import dream_errors.{type Error}
+import gleam/time/timestamp.{type Timestamp}
+
+pub fn planned(
+  names: List(String),
+  at now: Timestamp,
+) -> Result(List(Copy), Error(AgentError)) {
+  build_copies(names, at: now)
+}
+```
+
+### Copy into an application folder <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/copied.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/migration.{copy_migrations}
+import dream_errors.{type Error}
+
+pub fn copied(folder: String) -> Result(List(String), Error(AgentError)) {
+  copy_migrations(folder)
+}
+```
+
+### Call the copy command from a host CLI <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/command_copy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/migration.{run_command}
+import dream_errors.{type Error}
+
+pub fn command_copy(folder: String) -> Result(List(String), Error(AgentError)) {
+  run_command(["copy", "--to", folder])
 }
 ```
