@@ -4,6 +4,7 @@
 
 ### Added
 
+- Decode JSON against the same closed schema and locate failures by field and array index.
 - Generate JSON Schema for typed records, optional fields, lists and string enums.
 - Price usage by provider, model and price version, with separate cache rates.
 - Store and add signed integer microdollars.

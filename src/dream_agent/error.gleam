@@ -1,6 +1,6 @@
 //// Public failure context. Validation can fail before a run exists.
 
-import dream_agent/failure.{type ConfigFault}
+import dream_agent/failure.{type ConfigFault, type SchemaFault}
 import dream_agent/identity.{type RunId}
 import gleam/option.{type Option}
 
@@ -14,4 +14,6 @@ pub type AgentError {
 pub type Reason {
   /// A caller-supplied definition is not usable.
   ConfigInvalid(ConfigFault)
+  /// An answer failed validation against its typed schema.
+  AnswerInvalid(SchemaFault)
 }

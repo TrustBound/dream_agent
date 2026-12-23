@@ -147,3 +147,21 @@ pub fn document() -> Result(Json, Error(AgentError)) {
   schema_to_json(integer_schema())
 }
 ```
+
+Pass the original definition to parse_input. A ConfigInvalid identifies a broken definition. An AnswerInvalid locates a bad value with exact keys and zero-based array indices. An omitted optional key gives None. An explicit null fails its declared string or integer type. Treat parser diagnostics and field names as private data.
+
+### Read a typed answer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/answers.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/schema.{build_schema, field, integer_schema, parse_input}
+import dream_errors.{type Error}
+
+pub fn answers() -> Result(Int, Error(AgentError)) {
+  let schema = {
+    use amount <- field("amount_cents", integer_schema(), "Amount in cents")
+    build_schema(amount)
+  }
+  parse_input("{\"amount_cents\":250}", using: schema)
+}
+```
