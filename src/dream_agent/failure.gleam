@@ -69,6 +69,12 @@ pub type SchemaFault {
 
 /// A request that cannot be represented faithfully by this adapter.
 pub type RequestFault {
+  /// The configured Bedrock endpoint was not a host authority.
+  InvalidBedrockHost
+  /// The AWS signing scope requires a region name.
+  InvalidSigningRegion
+  /// The operation requires a model identifier in one path segment.
+  InvalidModelId
   /// The tools and their immediately following observations do not match.
   InvalidToolCorrelation
   /// The image input requires an explicit fidelity setting.
