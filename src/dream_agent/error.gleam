@@ -1,8 +1,8 @@
 //// Public failure context. Keep private causes out of display text.
 
 import dream_agent/failure.{
-  type ProviderFailure, ConnectionFailed, Overloaded, ProviderMismatch,
-  StateMismatch,
+  type ProviderFailure, ConnectionFailed, MissingExecution, Overloaded,
+  ProviderMismatch, StateMismatch,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -47,6 +47,8 @@ pub type Reason =
 pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
   case error.reason {
     ProviderFailed(_, failure) -> provider_failure_to_error(error, failure)
+    ConfigInvalid(MissingExecution) ->
+      Invalid("Agent needs a model or a stage", error)
     ConfigInvalid(_) -> Invalid("Invalid schema definition", error)
     AnswerInvalid(_) -> Invalid("Invalid schema input", error)
     MessageInvalid(_) -> Invalid("Invalid journal message", error)

@@ -5,18 +5,40 @@ import dream_access.{
   authorize_action, create_agent_ref, permission, rules, through,
 }
 import dream_agent/agent.{
-  type Agent, agent, create_binding, find_binding, get_agent, get_agent_ref,
-  get_name,
+  type Agent, type ModelDefinition, ModelDefinition, add_tool, agent,
+  create_binding, find_binding, format_input, get_agent, get_agent_ref, get_name,
+  input, instructions, model, output, parse_output, validate_agent,
 }
 import dream_agent/error.{AgentError}
 import dream_agent/execution.{StartCommand}
-import dream_agent/outcome.{AmbiguousAgent, UnknownAgent}
-import dream_errors.{Conflict, Failed}
+import dream_agent/failure.{
+  DuplicateChoice, MalformedJson, MissingExecution, SchemaFault,
+}
+import dream_agent/outcome.{
+  AmbiguousAgent, AnswerInvalid, ConfigInvalid, UnknownAgent,
+}
+import dream_agent/provider.{
+  type Model, type ToolDefinition, Model, ModelOptions,
+}
+import dream_agent/schema.{enum_schema, integer_schema, string_schema}
+import dream_agent/tool.{
+  type ToolCall, type ToolFailure, type ToolOutput, get_definition, tool,
+}
+import dream_errors.{Conflict, Failed, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, nil}
-import gleam/option.{None}
+import gleam/json.{UnexpectedEndOfInput, to_string}
+import gleam/list.{try_map}
+import gleam/option.{type Option, None, Some}
+import gleam/result.{map}
+import snippets/answer.{answer}
+import snippets/assistant.{assistant}
+import snippets/calculator.{calculator}
+import snippets/equipped.{equipped}
+import snippets/inspect_definition.{inspect_definition}
+import snippets/question.{question}
 import snippets/registration.{registration}
 import snippets/resolve_agent.{resolve_agent}
 import snippets/standalone.{standalone}
@@ -283,5 +305,386 @@ pub fn tests() -> TestSuite {
         "Expected the operation to reject a delegation through an extra unapproved agent",
       )
     }),
+    it("reject an agent without a model or stage", fn() {
+      // Act
+      let actual = validate_agent(agent(name: "empty"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Agent needs a model or a stage",
+          AgentError(None, Some("empty"), ConfigInvalid(MissingExecution)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject an agent without a model or stage",
+      )
+    }),
+    it("require an executable definition before formatting input", fn() {
+      // Arrange
+      let definition = agent(name: "empty") |> input(unexpected_input)
+
+      // Act
+      let actual = format_input(definition, "ignored")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Agent needs a model or a stage",
+          AgentError(None, Some("empty"), ConfigInvalid(MissingExecution)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to require an executable definition before formatting input",
+      )
+    }),
+    it("require an executable definition before reading output", fn() {
+      // Arrange
+      let definition = agent(name: "empty") |> output(integer_schema())
+
+      // Act
+      let actual = parse_output(definition, "17")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Agent needs a model or a stage",
+          AgentError(None, Some("empty"), ConfigInvalid(MissingExecution)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to require an executable definition before reading output",
+      )
+    }),
+    it("describe a text model without running a provider", fn() {
+      // Act
+      let actual = validate_agent(assistant())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(ModelDefinition(
+          "translator",
+          example_model(),
+          ["Translate the given sentence."],
+          [],
+          None,
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to describe a text model without running a provider",
+      )
+    }),
+    it("preserve the complete text input", fn() {
+      // Act
+      let actual = question(assistant(), "  hello\n🌱  ")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("  hello\n🌱  "))
+      |> or_fail_with(
+        "Expected the operation to preserve the complete text input",
+      )
+    }),
+    it("return raw text without requiring a JSON string", fn() {
+      // Act
+      let actual = answer(assistant(), "  hello\n🌱  ")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("  hello\n🌱  "))
+      |> or_fail_with(
+        "Expected the operation to return raw text without requiring a JSON string",
+      )
+    }),
+    it("render a typed application value as a question", fn() {
+      // Act
+      let actual = question(calculator(example_model()), 21)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("Double 21"))
+      |> or_fail_with(
+        "Expected the operation to render a typed application value as a question",
+      )
+    }),
+    it("read the declared structured output", fn() {
+      // Act
+      let actual = answer(calculator(example_model()), "42")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(42))
+      |> or_fail_with(
+        "Expected the operation to read the declared structured output",
+      )
+    }),
+    it("retain malformed JSON details for a structured answer", fn() {
+      // Act
+      let actual = parse_output(calculator(example_model()), "{")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid schema input",
+          AgentError(
+            None,
+            None,
+            AnswerInvalid(SchemaFault([], MalformedJson(UnexpectedEndOfInput))),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to retain malformed JSON details for a structured answer",
+      )
+    }),
+    it("inspect the output schema without invoking the input formatter", fn() {
+      // Arrange
+      let definition = calculator(example_model()) |> input(unexpected_input)
+
+      // Act
+      let actual = map(validate_agent(definition), answer_schema)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Some("{\"type\":\"integer\"}")))
+      |> or_fail_with(
+        "Expected the operation to inspect the output schema without invoking the input formatter",
+      )
+    }),
+    it("preserve an explicit text description when changing the model", fn() {
+      // Arrange
+      let definition =
+        assistant()
+        |> input(describe_person)
+        |> model(Model("example", "other", ModelOptions([])))
+
+      // Act
+      let actual = format_input(definition, "Lee")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("For Lee"))
+      |> or_fail_with(
+        "Expected the operation to preserve an explicit text description when changing the model",
+      )
+    }),
+    it("preserve an explicit JSON text reader when changing the model", fn() {
+      // Arrange
+      let definition =
+        assistant() |> output(string_schema()) |> model(example_model())
+
+      // Act
+      let actual = parse_output(definition, "\"Lee\"")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("Lee"))
+      |> or_fail_with(
+        "Expected the operation to preserve an explicit JSON text reader when changing the model",
+      )
+    }),
+    it("fail validation on an invalid answer schema", fn() {
+      // Arrange
+      let definition =
+        assistant() |> output(enum_schema(#("go", True), [#("go", False)]))
+
+      // Act
+      let actual = validate_agent(definition)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid schema definition",
+          AgentError(None, None, ConfigInvalid(DuplicateChoice("go"))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to fail validation on an invalid answer schema",
+      )
+    }),
+    it("fail validation on a malformed tool declaration", fn() {
+      // Arrange
+      let invalid =
+        tool(
+          name: "invalid",
+          description: "Invalid",
+          input: enum_schema(#("go", True), [#("go", False)]),
+          run: unexpected_handler,
+        )
+      let definition = assistant() |> add_tool(invalid)
+
+      // Act
+      let actual = validate_agent(definition)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid schema definition",
+          AgentError(None, None, ConfigInvalid(DuplicateChoice("go"))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to fail validation on a malformed tool declaration",
+      )
+    }),
+    it("retain the order of tools with different input types", fn() {
+      // Arrange
+      let first =
+        tool(
+          name: "z",
+          description: "First",
+          input: integer_schema(),
+          run: unexpected_handler,
+        )
+      let second =
+        tool(
+          name: "a",
+          description: "Second",
+          input: string_schema(),
+          run: unexpected_handler,
+        )
+      let definition = assistant() |> add_tool(first)
+
+      // Act
+      let actual =
+        map(try_map(equipped(definition, second), get_definition), names)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(["z", "a"]))
+      |> or_fail_with(
+        "Expected the operation to retain the order of tools with different input types",
+      )
+    }),
+    it(
+      "inspect ordered instructions and tools without calling the handlers",
+      fn() {
+        // Arrange
+        let first =
+          tool(
+            name: "z",
+            description: "First",
+            input: integer_schema(),
+            run: unexpected_handler,
+          )
+        let second =
+          tool(
+            name: "a",
+            description: "Second",
+            input: string_schema(),
+            run: unexpected_handler,
+          )
+        let definition = assistant() |> add_tool(first)
+        let combined = definition |> instructions("Second.") |> add_tool(second)
+
+        // Act
+        let actual = map(validate_agent(combined), describe_plan)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(#(["Translate the given sentence.", "Second."], ["z", "a"])),
+        )
+        |> or_fail_with(
+          "Expected the operation to inspect ordered instructions and tools without calling the handlers",
+        )
+      },
+    ),
+    it("inspect the same typed model through a managed binding", fn() {
+      // Arrange
+      let definition = calculator(example_model())
+      let expected = validate_agent(definition)
+      let binding = create_binding(definition, reference: create_agent_ref(nil))
+
+      // Act
+      let actual = inspect_definition(binding)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(expected)
+      |> or_fail_with(
+        "Expected the operation to inspect the same typed model through a managed binding",
+      )
+    }),
+    it("keep executable type information across a managed start", fn() {
+      // Arrange
+      let binding =
+        create_binding(
+          calculator(example_model()),
+          reference: create_agent_ref(nil),
+        )
+      let command = StartCommand(binding, 0, Principal("lee", "lab", []))
+
+      // Act
+      let actual = format_input(get_agent(command.agent), command.input)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("Double 0"))
+      |> or_fail_with(
+        "Expected the operation to keep executable type information across a managed start",
+      )
+    }),
   ])
+}
+
+fn example_model() -> Model {
+  Model("example", "small", ModelOptions([]))
+}
+
+fn unexpected_input(_input: String) -> String {
+  panic as "Inspection must not format a prompt"
+}
+
+fn describe_person(name: String) -> String {
+  "For " <> name
+}
+
+fn unexpected_handler(
+  _input: input,
+  _call: ToolCall,
+  _services: Nil,
+) -> Result(ToolOutput, ToolFailure) {
+  panic as "Inspection must not run a tool"
+}
+
+fn answer_schema(definition: ModelDefinition) -> Option(String) {
+  option.map(definition.output, to_string)
+}
+
+fn tool_name(definition: ToolDefinition) -> String {
+  definition.name
+}
+
+fn names(tools: List(ToolDefinition)) -> List(String) {
+  list.map(tools, tool_name)
+}
+
+fn describe_plan(definition: ModelDefinition) -> #(List(String), List(String)) {
+  #(definition.instructions, names(definition.tools))
 }

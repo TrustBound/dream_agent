@@ -6,6 +6,8 @@ import gleam/option.{type Option}
 
 /// A problem in a definition supplied by the caller.
 pub type ConfigFault {
+  /// No model or executable stage has been supplied.
+  MissingExecution
   /// An object declares one property more than once.
   DuplicateField(name: String)
   /// Two choices have the same JSON string label.
