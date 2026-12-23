@@ -2,10 +2,11 @@
 
 ## What is Dream Agent?
 
-Dream Agent provides building blocks for a harness you control. This first slice handles costs without starting a model, a database or a server.
+Dream Agent provides building blocks for a harness you control. Describe typed JSON inputs and calculate costs without starting a model, database or server.
 
 ## Features
 
+- Generate JSON Schema for typed records, optional fields, lists and string enums.
 - Price usage by provider, model and price version, with separate cache rates.
 - Store and add signed integer microdollars.
 - Display exact charges including fractions of a cent.
@@ -34,7 +35,7 @@ The first release is in development. Check out the release branch and run `make 
 
 ## Requirements
 
-CI uses Gleam 1.19.2 and Erlang/OTP 28 with native coverage. The library uses only the Gleam standard library at runtime.
+CI uses Gleam 1.19.2 and Erlang/OTP 28 with native coverage. The library uses the Gleam standard library, Gleam JSON, Dream Errors and Dream UUID.
 
 ## About Dream
 

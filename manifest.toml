@@ -12,6 +12,7 @@ packages = [
   { name = "dream_snippets", version = "1.0.0", build_tools = ["gleam"], requirements = ["gleam_stdlib", "simplifile", "tom"], otp_app = "dream_snippets", source = "hex", outer_checksum = "77912484128E2B5791115E920FA651B78D0D7139A0BD9C222EECD1CC8372EDFC" },
   { name = "dream_standards", version = "1.0.0", build_tools = ["gleam"], requirements = ["dream_quality", "gleam_stdlib"], otp_app = "dream_standards", source = "hex", outer_checksum = "3458CBC48143B9A0F1059CB1ADA8439F1EE510856C177CC0FBFC13CC79DE6036" },
   { name = "dream_test", version = "3.1.0", build_tools = ["gleam"], requirements = ["gleam_erlang", "gleam_json", "gleam_otp", "gleam_regexp", "gleam_stdlib"], otp_app = "dream_test", source = "hex", outer_checksum = "A2B0A75410D010F51CC7F8CC89C4CB1B5112FC9E8BB4A83D296067F69A761525" },
+  { name = "dream_uuid", version = "1.0.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "dream_uuid", source = "hex", outer_checksum = "230E0687C447198FEC541E7C1DE21DAA1368CA9DC78F34DDABE095C0F9567E48" },
   { name = "filepath", version = "1.1.2", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "filepath", source = "hex", outer_checksum = "B06A9AF0BF10E51401D64B98E4B627F1D2E48C154967DA7AF4D0914780A6D40A" },
   { name = "glance", version = "7.0.1", build_tools = ["gleam"], requirements = ["gleam_stdlib", "glexer"], otp_app = "glance", source = "hex", outer_checksum = "5C4745111DEDCCE177D137D52EF3CB6676F020D1852E8DEB15F640EC8A592695" },
   { name = "gleam_erlang", version = "1.3.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_erlang", source = "hex", outer_checksum = "1124AD3AA21143E5AF0FC5CF3D9529F6DB8CA03E43A55711B60B6B7B3874375C" },
@@ -27,8 +28,11 @@ packages = [
 ]
 
 [requirements]
+dream_errors = { version = ">= 2.0.0 and < 3.0.0" }
 dream_quality = { git = "https://github.com/TrustBound/dream_quality.git", ref = "69b0f3457b337b7169fd76923c1d34a97e0654eb" }
 dream_snippets = { version = ">= 1.0.0 and < 2.0.0" }
 dream_standards = { version = ">= 1.0.0 and < 2.0.0" }
 dream_test = { version = ">= 3.0.0 and < 4.0.0" }
+dream_uuid = { version = ">= 1.0.0 and < 2.0.0" }
+gleam_json = { version = ">= 3.0.2 and < 4.0.0" }
 gleam_stdlib = { version = ">= 1.3.0 and < 2.0.0" }

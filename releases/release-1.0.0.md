@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Generate JSON Schema for typed records, optional fields, lists and string enums.
 - Price usage by provider, model and price version, with separate cache rates.
 - Store and add signed integer microdollars.
 - Display exact charges including fractions of a cent.
