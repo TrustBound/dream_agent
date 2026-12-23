@@ -2114,6 +2114,10 @@ A run can supply its own tree budget in place of the application budget. No amou
 
 Each monetary cap requires ReportedSpend or Reservation. Reported spending can overrun while calls are in flight. A reservation requires a trustworthy upper bound for covered charges. Preserve the versioned conversion when accounting in another unit. Resolution neither reserves money nor chooses a mode. The admission driver must check all scopes together and settle actual usage separately.
 
+Install migration 15 for durable monetary exposure. Write the billable attempt and its agent_exposure rows together under the current ownership and budget locks. Supply the price version, any conversion version, the original bound when known and the outstanding amount. A missing outstanding amount means unknown exposure. A budget row must name its spending mode. The insert captures the scoped budget's mode, amount, unit and scope under a shared row lock. Supplying conflicting terms fails. The invoker must be able to select and lock the budget under its row policy.
+
+Read the original terms from each exposure during recovery. A later budget edit cannot change them. A null exposure mode identifies a row written before migration 15. Its original terms are unverified. Reconcile it from independent records before relying on a historical mode. Applying the down migration discards the captured terms. This storage step does not decide whether a charge can be admitted.
+
 ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
