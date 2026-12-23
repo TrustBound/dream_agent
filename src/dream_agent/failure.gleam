@@ -19,6 +19,10 @@ pub type ConfigFault {
   DuplicateField(name: String)
   /// Two choices have the same JSON string label.
   DuplicateChoice(label: String)
+  /// Forms describe objects with named fields.
+  ExpectedFormObject
+  /// A password must be exchanged outside the question channel.
+  PasswordField(name: String)
   /// A field continuation ended in a scalar or array instead of an object.
   InvalidFieldContinuation(name: String)
 }
@@ -43,6 +47,10 @@ pub type InputFault {
   UnexpectedField
   /// A string did not identify a declared choice.
   UnknownChoice
+  /// One label appeared more than once in a selection.
+  RepeatedSelection
+  /// The question asks the respondent to choose a single answer.
+  MultipleSelections
   /// A field continuation changed the definition in response to input.
   ChangedDefinition
 }

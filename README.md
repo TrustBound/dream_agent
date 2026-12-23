@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Collect choices, forms and link acknowledgements separately from tool authorization.
 - Declare permission modes and plan reviewer timelines by exact Dream Access policy version.
 - Flush journal batches under row security and check each tree claim before returning committed step receipts. Durable installations need migration 10.
 - Encode Anthropic structured replies and per-tool strict inputs while retaining local schema checks.
