@@ -30,6 +30,74 @@ import snippets/scripted_model.{scripted_model}
 
 pub fn tests() -> TestSuite {
   describe("Typed turn planning", [
+    it("repeat inspection of the identical scripted state", fn() {
+      // Arrange
+      let state =
+        create_state(
+          calculator(scripted_model()),
+          input: 21,
+          reference: "standalone",
+        )
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let first = Ok(NeedModel(request))
+
+      // Act
+      let actual = get_plan(state)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(first)
+      |> or_fail_with(
+        "Expected the operation to repeat inspection of the identical scripted state",
+      )
+    }),
+    it("retain the pending work when the harness prepares a reply", fn() {
+      // Arrange
+      let state =
+        create_state(
+          calculator(scripted_model()),
+          input: 21,
+          reference: "standalone",
+        )
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let response =
+        create_text_reply(
+          "42",
+          message_id: "answer",
+          usage: Usage(1, 2, 0, 0, 1, 0),
+        )
+      let _prepared = create_reply(request, result: Ok(response))
+
+      // Act
+      let actual = get_plan(state)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(NeedModel(request)))
+      |> or_fail_with(
+        "Expected the operation to retain the pending work when the harness prepares a reply",
+      )
+    }),
+    it("retain the same failure on repeated inspection", fn() {
+      // Arrange
+      let state =
+        create_state(agent(name: "empty"), input: 21, reference: "standalone")
+      let assert Error(reason) = get_plan(state)
+      let first = Error(reason)
+
+      // Act
+      let actual = get_plan(state)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(first)
+      |> or_fail_with(
+        "Expected the operation to retain the same failure on repeated inspection",
+      )
+    }),
     it("inspect the model and ordered prompt without any services", fn() {
       // Arrange
       let assert Ok(NeedModel(request)) =

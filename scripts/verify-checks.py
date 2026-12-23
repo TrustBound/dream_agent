@@ -102,6 +102,31 @@ def main():
                           "import dream_agent/schema.{integer_schema}\n"
                           "import dream_agent/tool.{type Tool, tool, text_output}")
 
+        expect_type_error(copy, "a typed turn with the wrong input",
+                          'create_state(definition, input: 12, reference: "turn")',
+                          ["Type mismatch", "String", "Int"],
+                          "import dream_agent/turn.{create_state}")
+        expect_type_error(copy, "a turn with an omitted input",
+                          'create_state(definition, reference: "turn")',
+                          ["Incorrect arity", " - input"],
+                          "import dream_agent/turn.{create_state}")
+        expect_type_error(copy, "a tool batch answering a model step",
+                          'let state = create_state(definition, input: "hello", reference: "a")\n'
+                          '  let assert Ok(NeedModel(request)) = get_plan(state)\n'
+                          '  create_reply(request, result: Ok(ToolBatchResult([])))',
+                          ["Type mismatch", "ModelResponse", "ToolBatchResult"],
+                          "import dream_agent/turn.{create_state, get_plan, NeedModel, "
+                          "create_reply, ToolBatchResult}")
+        expect_type_error(copy, "a model response answering a tool step",
+                          'let assert Ok(NeedTools(request)) = get_plan(create_state('
+                          'definition, input: "hello", reference: "a"))\n'
+                          '  create_reply(request, result: Ok(create_text_reply("done", '
+                          'message_id: "answer", usage: Usage(1, 2, 0, 0, 1, 0))))',
+                          ["Type mismatch", "ModelResponse", "ToolBatchResult"],
+                          "import dream_agent/turn.{create_state, get_plan, NeedTools, create_reply}\n"
+                          "import dream_agent/mock_model.{create_text_reply}\n"
+                          "import dream_agent/usage.{Usage}")
+
         internal = copy / "src" / package / "internal"
         internal.mkdir(parents=True, exist_ok=True)
         (internal / "fixture.gleam").write_text("pub type Secret { Secret }\n")
