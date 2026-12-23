@@ -19,7 +19,7 @@ def expect_type_error(root, problem, expression, markers, imports=""):
     source.write_text(
         "import dream_agent/agent.{agent, type Agent, create_binding, input, model, format_input, add_tool}\n"
         "import dream_agent/execution.{StartCommand}\n"
-        "import dream_access.{Principal, create_agent_ref}\n"
+        "import dream_access.{type Approval, Principal, create_agent_ref}\n"
         "import dream_uuid.{nil}\n"
         f"{imports}\n"
         "pub fn invalid() {\n"
@@ -126,6 +126,22 @@ def main():
                           "import dream_agent/turn.{create_state, get_plan, NeedTools, create_reply}\n"
                           "import dream_agent/mock_model.{create_text_reply}\n"
                           "import dream_agent/usage.{Usage}")
+
+        expect_type_error(copy, "a data answer used as an approval",
+                          'let review: Approval = InputAnswer(int(1182))\n  review',
+                          ["Type mismatch", "Approval", "InputAnswer"],
+                          "import dream_agent/turn.{InputAnswer}\n"
+                          "import gleam/json.{int}")
+        expect_type_error(copy, "a data answer used as a stage result",
+                          'let work = StageWork(DefinitionVersion("v1"),"lookup","order",int(1182))\n'
+                          '  let state = create_stage_state(work, output: integer_schema(), reference:"one")\n'
+                          '  let assert Ok(NeedStage(request)) = get_plan(state)\n'
+                          '  create_reply(request, result: Ok(InputAnswer(int(1182))))',
+                          ["Type mismatch", "StageResult", "InputAnswer"],
+                          "import dream_agent/turn.{StageWork, create_stage_state, NeedStage, "
+                          "get_plan, create_reply, InputAnswer}\n"
+                          "import dream_agent/identity.{DefinitionVersion}\n"
+                          "import dream_agent/schema.{integer_schema}\nimport gleam/json.{int}")
 
         internal = copy / "src" / package / "internal"
         internal.mkdir(parents=True, exist_ok=True)
