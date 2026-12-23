@@ -9,31 +9,29 @@ import dream_agent/error.{
 }
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/message.{
-  type Message, type ToolResult, AssistantText, UserMessage, UserText,
+  type AssistantPart, type Message, type ToolResult, AssistantMessage,
+  AssistantText, ToolUse, UserMessage, UserText,
 }
 import dream_agent/outcome.{
-  type ReplyMismatch, IncompatibleAnswer, InvalidStepReply, WrongBranch,
-  WrongExecution, WrongStep,
+  type ReplyMismatch, IncompatibleAnswer, InvalidStepReply, InvalidToolResults,
+  WrongBranch, WrongExecution, WrongStep,
 }
 import dream_agent/provider.{
   type InstructionBlock, type Model, type ModelResponse, type ToolDefinition,
-  EndOfTurn, StableInstructions,
+  EndOfTurn, StableInstructions, ToolUseRequested,
 }
 import dream_errors.{type Error}
 import gleam/erlang/reference.{type Reference, new}
 import gleam/json.{type Json}
-import gleam/list.{map}
+import gleam/list.{append, filter_map, map, unique}
 import gleam/option.{type Option, None}
 import gleam/result.{map as map_result, try}
+import gleam/string.{concat}
 
 /// An immutable local snapshot. The caller owns execution and persistence.
 pub opaque type State(services, output) {
   /// Planning reads an already prepared value and performs no effects.
-  Pending(
-    plan: Plan(output),
-    binding: Binding,
-    read: fn(String) -> Result(output, Error(AgentError)),
-  )
+  Pending(Turn(output))
   /// Retain the original configuration error for inspection.
   Unprepared(reason: Error(AgentError))
   /// A completed turn no longer retains the definition.
@@ -128,11 +126,21 @@ pub opaque type Reply {
 // A local request identity pins the exact prepared definition without copying
 // executable callbacks or private prompt history into the reply.
 type Binding {
-  Binding(execution: String, branch: Reference)
+  Binding(execution: String, position: Int, branch: Reference)
+}
+
+type Turn(output) {
+  Turn(
+    binding: Binding,
+    work: ModelWork,
+    proposals: List(ToolProposal),
+    read: fn(String) -> Result(output, Error(AgentError)),
+  )
 }
 
 type Observation {
   ModelAnswer(ModelResponse)
+  ToolAnswers(ToolBatchResult)
 }
 
 /// Prepare the initial request from a typed value and a distinct execution
@@ -160,12 +168,15 @@ pub fn create_state(
   input value: input,
   reference reference: String,
 ) -> State(services, output) {
-  let binding = Binding(reference, new())
-  case create_initial_plan(agent, value, binding) {
+  case create_initial_work(agent, value) {
     Error(reason) -> Unprepared(reason)
-    Ok(plan) ->
+    Ok(work) ->
       // Only the local state stores the framework callback for typed output.
-      Pending(plan, binding, fn(raw) { parse_output(agent, raw) })
+      Pending(
+        Turn(Binding(reference, 0, new()), work, [], fn(raw) {
+          parse_output(agent, raw)
+        }),
+      )
   }
 }
 
@@ -193,7 +204,7 @@ pub fn get_plan(
 ) -> Result(Plan(output), Error(AgentError)) {
   case state {
     Unprepared(reason) -> Error(reason)
-    Pending(plan, _, _) -> Ok(plan)
+    Pending(turn) -> Ok(get_pending_plan(turn))
     Complete(value) -> Ok(Produced(value))
   }
 }
@@ -270,22 +281,97 @@ pub fn apply_reply(
   case state {
     Unprepared(reason) -> Error(reason)
     Complete(_) -> Error(create_mismatch(WrongStep))
-    Pending(_, binding, read) -> apply_pending(binding, read, reply)
+    Pending(turn) -> apply_pending(turn, reply)
+  }
+}
+
+fn get_pending_plan(turn: Turn(output)) -> Plan(output) {
+  case turn.proposals {
+    [] -> NeedModel(StepRequest(turn.work, turn.binding, ModelAnswer))
+    proposals ->
+      NeedTools(StepRequest(
+        ToolBatch(proposals, turn.work.tools),
+        turn.binding,
+        ToolAnswers,
+      ))
   }
 }
 
 fn apply_pending(
-  binding: Binding,
-  read: fn(String) -> Result(output, Error(AgentError)),
+  turn: Turn(output),
   reply: Reply,
 ) -> Result(State(services, output), Error(AgentError)) {
-  use _ <- try(validate_binding(binding, reply.binding))
+  use _ <- try(validate_binding(turn.binding, reply.binding))
   use observation <- try(reply.result)
-  let ModelAnswer(answer) = observation
-  case answer.stop, answer.parts {
-    EndOfTurn, [AssistantText(text)] -> map_result(read(text), Complete)
+  case observation {
+    ModelAnswer(answer) -> apply_model_reply(turn, answer)
+    ToolAnswers(_) -> Error(create_mismatch(InvalidToolResults))
+  }
+}
+
+fn apply_model_reply(
+  turn: Turn(output),
+  answer: ModelResponse,
+) -> Result(State(services, output), Error(AgentError)) {
+  let proposals = filter_map(answer.parts, find_proposal)
+  case answer.stop, proposals {
+    EndOfTurn, [] -> apply_final_text(turn, answer.parts)
+    ToolUseRequested, [_, ..] -> create_tool_turn(turn, answer.parts, proposals)
     _, _ -> Error(create_mismatch(IncompatibleAnswer))
   }
+}
+
+fn find_proposal(part: AssistantPart) -> Result(ToolProposal, Nil) {
+  case part {
+    ToolUse(call_id, name, arguments) ->
+      Ok(ToolProposal(call_id, name, arguments))
+    _ -> Error(Nil)
+  }
+}
+
+fn apply_final_text(
+  turn: Turn(output),
+  parts: List(AssistantPart),
+) -> Result(State(services, output), Error(AgentError)) {
+  case filter_map(parts, find_text) {
+    [] -> Error(create_mismatch(IncompatibleAnswer))
+    texts -> map_result(turn.read(concat(texts)), Complete)
+  }
+}
+
+fn find_text(part: AssistantPart) -> Result(String, Nil) {
+  case part {
+    AssistantText(text) -> Ok(text)
+    _ -> Error(Nil)
+  }
+}
+
+fn create_tool_turn(
+  turn: Turn(output),
+  parts: List(AssistantPart),
+  proposals: List(ToolProposal),
+) -> Result(State(services, output), Error(AgentError)) {
+  let calls = map(proposals, get_call_id)
+  case unique(calls) == calls {
+    False -> Error(create_mismatch(IncompatibleAnswer))
+    True -> Ok(create_successor(turn, AssistantMessage(parts), proposals))
+  }
+}
+
+fn get_call_id(proposal: ToolProposal) -> String {
+  proposal.call_id
+}
+
+fn create_successor(
+  turn: Turn(output),
+  message: Message,
+  proposals: List(ToolProposal),
+) -> State(services, output) {
+  let binding =
+    Binding(turn.binding.execution, turn.binding.position + 1, new())
+  let work =
+    ModelWork(..turn.work, messages: append(turn.work.messages, [message]))
+  Pending(Turn(binding, work, proposals, turn.read))
 }
 
 fn validate_binding(
@@ -294,11 +380,13 @@ fn validate_binding(
 ) -> Result(Nil, Error(AgentError)) {
   case
     expected.execution == actual.execution,
+    expected.position == actual.position,
     expected.branch == actual.branch
   {
-    False, _ -> Error(create_mismatch(WrongExecution))
-    True, False -> Error(create_mismatch(WrongBranch))
-    True, True -> Ok(Nil)
+    False, _, _ -> Error(create_mismatch(WrongExecution))
+    True, False, _ -> Error(create_mismatch(WrongStep))
+    True, True, False -> Error(create_mismatch(WrongBranch))
+    True, True, True -> Ok(Nil)
   }
 }
 
@@ -306,15 +394,13 @@ fn create_mismatch(cause: ReplyMismatch) -> Error(AgentError) {
   agent_error_to_dream_error(AgentError(None, None, InvalidStepReply(cause)))
 }
 
-fn create_initial_plan(
+fn create_initial_work(
   agent: Agent(services, input, output),
   value: input,
-  binding: Binding,
-) -> Result(Plan(output), Error(AgentError)) {
+) -> Result(ModelWork, Error(AgentError)) {
   use definition <- try(validate_agent(agent))
   use text <- try(format_input(agent, value))
-  let work = create_model_work(definition, [UserMessage([UserText(text)])])
-  Ok(NeedModel(StepRequest(work, binding, ModelAnswer)))
+  Ok(create_model_work(definition, [UserMessage([UserText(text)])]))
 }
 
 fn create_model_work(

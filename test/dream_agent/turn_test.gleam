@@ -1,31 +1,38 @@
 //// Inspect work and submit values without a runtime or live integration.
 
-import dream_agent/agent.{add_tool, agent, input, instructions, model}
+import dream_agent/agent.{
+  add_tool, agent, input, instructions, model, parse_output,
+}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{MissingExecution, Overloaded}
-import dream_agent/message.{UserMessage, UserText}
+import dream_agent/message.{
+  AssistantText, ProviderItem, Reasoning, ToolUse, UserMessage, UserText,
+  create_provider_data,
+}
 import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
   type ReplyMismatch, ConfigInvalid, IncompatibleAnswer, InvalidStepReply,
-  ProviderFailed, WrongBranch, WrongExecution, WrongStep,
+  InvalidToolResults, ProviderFailed, WrongBranch, WrongExecution, WrongStep,
 }
 import dream_agent/provider.{
-  Model, ModelOptions, ModelRefused, ModelResponse, StableInstructions,
-  ToolDefinition,
+  type ModelResponse, ContextFull, Model, ModelOptions, ModelRefused,
+  ModelResponse, OutputTokensReached, PausedByProvider, StableInstructions,
+  ToolDefinition, ToolUseRequested,
 }
 import dream_agent/schema.{schema_to_json, string_schema}
 import dream_agent/turn.{
-  type Reply, type State, ModelWork, NeedModel, Produced, apply_reply,
-  create_reply, create_state, get_plan, get_request_input,
+  type Reply, type State, ModelWork, NeedModel, NeedTools, Produced, ToolBatch,
+  ToolBatchResult, ToolProposal, apply_reply, create_reply, create_state,
+  get_plan, get_request_input,
 }
 import dream_agent/usage.{Usage}
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
-import gleam/json.{to_string}
+import gleam/json.{string, to_string}
 import gleam/option.{None, Some}
 import snippets/advance.{advance}
 import snippets/assistant.{assistant}
@@ -390,6 +397,312 @@ pub fn tests() -> TestSuite {
         "Expected the operation to keep a provider refusal out of the output",
       )
     }),
+    it("read the final value using the typed output schema", fn() {
+      // Arrange
+      let definition = calculator(scripted_model())
+      let state = create_state(definition, input: 21, reference: "turn")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+
+      // Act
+      let actual = advance(state, model_answer(request, text_answer("42")))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced(42)))
+      |> or_fail_with(
+        "Expected the operation to read the final value using the typed output schema",
+      )
+    }),
+    it("preserve the schema fault from the declared output reader", fn() {
+      // Arrange
+      let definition = calculator(scripted_model())
+      let state = create_state(definition, input: 21, reference: "turn")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let assert Error(expected) = parse_output(definition, "false")
+
+      // Act
+      let actual = advance(state, model_answer(request, text_answer("false")))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(expected))
+      |> or_fail_with(
+        "Expected the operation to preserve the schema fault from the declared output reader",
+      )
+    }),
+    it("combine only assistant text from a multipart answer", fn() {
+      // Arrange
+      let state = create_state(assistant(), input: "Hello", reference: "turn")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let data =
+        create_provider_data(
+          provider: "example",
+          kind: "private",
+          payload: string("opaque"),
+        )
+      let answer =
+        ModelResponse(..text_answer(""), parts: [
+          AssistantText("Bon"),
+          Reasoning("private", data),
+          ProviderItem(data),
+          AssistantText("jour"),
+        ])
+
+      // Act
+      let actual = advance(state, model_answer(request, answer))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced("Bonjour")))
+      |> or_fail_with(
+        "Expected the operation to combine only assistant text from a multipart answer",
+      )
+    }),
+    it("preserve an explicit empty string answer", fn() {
+      // Arrange
+      let state = create_state(assistant(), input: "Hello", reference: "turn")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+
+      // Act
+      let actual = advance(state, model_answer(request, text_answer("")))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced("")))
+      |> or_fail_with(
+        "Expected the operation to preserve an explicit empty string answer",
+      )
+    }),
+    it("propagate the original provider error unchanged", fn() {
+      // Arrange
+      let state = create_state(assistant(), input: "Hello", reference: "turn")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let reason =
+        agent_error_to_dream_error(AgentError(
+          None,
+          None,
+          ProviderFailed("request", Overloaded),
+        ))
+      let reply = create_reply(request, result: Error(reason))
+
+      // Act
+      let actual = apply_reply(state, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(reason))
+      |> or_fail_with(
+        "Expected the operation to propagate the original provider error unchanged",
+      )
+    }),
+    it("present the complete ordered proposals and tool definitions", fn() {
+      // Arrange
+      let state = greeting()
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let reply = model_answer(request, proposals())
+      let assert Ok(NeedTools(batch)) = advance(state, reply)
+
+      // Act
+      let actual = get_request_input(batch)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(ToolBatch(
+        [
+          ToolProposal("a", "greet", string("Sam")),
+          ToolProposal("b", "greet", string("Lee")),
+        ],
+        get_request_input(request).tools,
+      ))
+      |> or_fail_with(
+        "Expected the operation to present the complete ordered proposals and tool definitions",
+      )
+    }),
+    it("reject an earlier model response during the tool step", fn() {
+      // Arrange
+      let state = greeting()
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let reply = model_answer(request, proposals())
+      let assert Ok(next) = apply_reply(state, reply)
+
+      // Act
+      let actual = apply_reply(next, reply)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(WrongStep)))
+      |> or_fail_with(
+        "Expected the operation to reject an earlier model response during the tool step",
+      )
+    }),
+    it("reject an answer created on a sibling tool branch", fn() {
+      // Arrange
+      let state = greeting()
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let reply = model_answer(request, proposals())
+      let assert Ok(NeedTools(first)) = advance(state, reply)
+      let other = ModelResponse(..proposals(), message_id: "different")
+      let assert Ok(second) = apply_reply(state, model_answer(request, other))
+      let foreign = create_reply(first, result: Ok(ToolBatchResult([])))
+
+      // Act
+      let actual = apply_reply(second, foreign)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(WrongBranch)))
+      |> or_fail_with(
+        "Expected the operation to reject an answer created on a sibling tool branch",
+      )
+    }),
+    it("reject ambiguous proposal identifiers before dispatch", fn() {
+      // Arrange
+      let state = greeting()
+      let assert Ok(NeedModel(request)) = get_plan(state)
+
+      let answer =
+        ModelResponse(..proposals(), parts: [
+          ToolUse("a", "greet", string("Sam")),
+          ToolUse("a", "other", string("Lee")),
+        ])
+
+      // Act
+      let actual = advance(state, model_answer(request, answer))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(IncompatibleAnswer)))
+      |> or_fail_with(
+        "Expected the operation to reject ambiguous proposal identifiers before dispatch",
+      )
+    }),
+    it("reject a paused generation", fn() {
+      // Arrange
+      let state = create_state(assistant(), input: "Hello", reference: "turn")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let answer =
+        ModelResponse(..text_answer("partial"), stop: PausedByProvider)
+
+      // Act
+      let actual = advance(state, model_answer(request, answer))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(IncompatibleAnswer)))
+      |> or_fail_with("Expected the operation to reject a paused generation")
+    }),
+    it("reject a full context", fn() {
+      // Arrange
+      let state = create_state(assistant(), input: "Hello", reference: "turn")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let answer = ModelResponse(..text_answer("partial"), stop: ContextFull)
+
+      // Act
+      let actual = advance(state, model_answer(request, answer))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(IncompatibleAnswer)))
+      |> or_fail_with("Expected the operation to reject a full context")
+    }),
+    it("reject truncated output", fn() {
+      // Arrange
+      let state = create_state(assistant(), input: "Hello", reference: "turn")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let answer =
+        ModelResponse(..text_answer("partial"), stop: OutputTokensReached)
+
+      // Act
+      let actual = advance(state, model_answer(request, answer))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(IncompatibleAnswer)))
+      |> or_fail_with("Expected the operation to reject truncated output")
+    }),
+    it("reject a missing final answer", fn() {
+      // Arrange
+      let state = create_state(assistant(), input: "Hello", reference: "turn")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let answer = ModelResponse(..text_answer("partial"), parts: [])
+
+      // Act
+      let actual = advance(state, model_answer(request, answer))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(IncompatibleAnswer)))
+      |> or_fail_with("Expected the operation to reject a missing final answer")
+    }),
+    it("reject a tool request without a proposal", fn() {
+      // Arrange
+      let state = create_state(assistant(), input: "Hello", reference: "turn")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let answer =
+        ModelResponse(..text_answer("partial"), stop: ToolUseRequested)
+
+      // Act
+      let actual = advance(state, model_answer(request, answer))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(IncompatibleAnswer)))
+      |> or_fail_with(
+        "Expected the operation to reject a tool request without a proposal",
+      )
+    }),
+    it("reject a terminal answer containing a tool use", fn() {
+      // Arrange
+      let state = create_state(assistant(), input: "Hello", reference: "turn")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let answer =
+        ModelResponse(..text_answer("partial"), parts: proposals().parts)
+
+      // Act
+      let actual = advance(state, model_answer(request, answer))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(IncompatibleAnswer)))
+      |> or_fail_with(
+        "Expected the operation to reject a terminal answer containing a tool use",
+      )
+    }),
+    it("reject an empty answer to a pending batch", fn() {
+      // Arrange
+      let state = greeting()
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let assert Ok(next) =
+        apply_reply(state, model_answer(request, proposals()))
+      let assert Ok(NeedTools(batch)) = get_plan(next)
+      let empty = create_reply(batch, result: Ok(ToolBatchResult([])))
+
+      // Act
+      let actual = apply_reply(next, empty)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(InvalidToolResults)))
+      |> or_fail_with(
+        "Expected the operation to reject an empty answer to a pending batch",
+      )
+    }),
   ])
 }
 
@@ -415,4 +728,26 @@ fn mismatch(reason: ReplyMismatch) -> Error(AgentError) {
     "Step reply does not match the request",
     AgentError(None, None, InvalidStepReply(reason)),
   )
+}
+
+fn greeting() -> State(String, String) {
+  let definition =
+    agent(name: "greeting") |> model(scripted_model()) |> add_tool(echo_tool())
+  create_state(definition, input: "Greet both", reference: "turn")
+}
+
+fn text_answer(text: String) -> ModelResponse {
+  create_text_reply(
+    text,
+    message_id: "response",
+    usage: Usage(1, 2, 0, 0, 1, 0),
+  )
+}
+
+fn proposals() -> ModelResponse {
+  ModelResponse(..text_answer(""), stop: ToolUseRequested, parts: [
+    AssistantText("I will greet them."),
+    ToolUse("a", "greet", string("Sam")),
+    ToolUse("b", "greet", string("Lee")),
+  ])
 }

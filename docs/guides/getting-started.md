@@ -791,3 +791,5 @@ pub fn advance(
   get_plan(next)
 }
 ```
+
+Inspect the provider stop reason in the harness. A complete turn combines the assistant text in order and passes it to the agent’s output reader. A tool request exposes the proposals in order, with the available declarations. Keep reasoning and provider-specific data out of the final value. Refusals, paused or incomplete generations and inconsistent stop reasons cannot produce a final value. Handle them in the harness. Submitting one as a complete answer returns `IncompatibleAnswer`. A provider error supplied through `create_reply` retains its original typed cause. A local request key changes on every transition, including separate branches from one state.
