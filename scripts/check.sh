@@ -1,0 +1,12 @@
+#!/bin/sh
+# Both local builds and hosted CI use this entry point.
+set -eu
+python3 .github/scripts/check-git-lock.py
+gleam format --check src dev test
+gleam build --warnings-as-errors
+gleam export package-interface --out build/interface.json
+sh .github/scripts/check-hidden-types.sh build/interface.json
+gleam test
+gleam run -m dream_snippets
+gleam docs build
+sh scripts/standards.sh
