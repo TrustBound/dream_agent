@@ -50,6 +50,30 @@ pub type SchemaFault {
   SchemaFault(path: List(PathPart), reason: InputFault)
 }
 
+/// A request that cannot be represented faithfully by this adapter.
+pub type RequestFault {
+  /// The tools and their immediately following observations do not match.
+  InvalidToolCorrelation
+  /// A binary attachment ends partway through a byte.
+  PartialByte
+  /// A plain text attachment is not UTF-8.
+  InvalidTextDocument
+  /// No available document source represents this media type.
+  UnsupportedDocument
+  /// Signed reasoning needs a compatible provider binding.
+  UnsupportedReasoning
+  /// A private provider item has no known representation.
+  UnsupportedProviderItem
+  /// The adapter cannot apply these model-specific settings.
+  UnsupportedModelOptions
+  /// The requested structured output is unavailable.
+  UnsupportedOutput
+  /// The requested prompt caching mode is unavailable.
+  UnsupportedCache
+  /// The requested server context features are unavailable.
+  UnsupportedContext
+}
+
 /// Domain failures returned by provider adapters. Keep raw details private.
 /// A failed response is not evidence that repeating the call is safe.
 pub type ProviderFailure {
@@ -65,6 +89,8 @@ pub type ProviderFailure {
   SpendCapReached
   /// The provider could not accept the request.
   Overloaded
+  /// The local encoder refused the request before any transport work.
+  InvalidRequest(reason: RequestFault)
   /// A provider response rejected the request.
   RequestRejected(status: Int, code: String, message: String)
   /// Authentication failed.
