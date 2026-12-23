@@ -9,6 +9,7 @@ import dream_agent/outcome_test
 import dream_agent/provider_test
 import dream_agent/schema_test.{reading}
 import dream_agent/scripted_loop_test
+import dream_agent/suspension_test
 import dream_agent/tool_test
 import dream_agent/turn_test
 import dream_agent/usage_test
@@ -28,6 +29,7 @@ pub fn main() {
     schema_test.tests(),
     reading(),
     scripted_loop_test.tests(),
+    suspension_test.tests(),
     tool_test.tests(),
     turn_test.tests(),
     usage_test.tests(),

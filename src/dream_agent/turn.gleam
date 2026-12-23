@@ -20,10 +20,11 @@ import dream_agent/provider.{
   type InstructionBlock, type Model, type ModelResponse, type ToolDefinition,
   EndOfTurn, StableInstructions, ToolUseRequested,
 }
+import dream_agent/schema.{type Schema, parse_input, schema_to_json}
 import dream_errors.{type Error}
 import gleam/dict.{type Dict, from_list, get}
 import gleam/erlang/reference.{type Reference, new}
-import gleam/json.{type Json}
+import gleam/json.{type Json, to_string}
 import gleam/list.{append, filter_map, length, map, try_map, unique}
 import gleam/option.{type Option, None}
 import gleam/result.{map as map_result, try}
@@ -33,6 +34,10 @@ import gleam/string.{concat}
 pub opaque type State(services, output) {
   /// Planning reads an already prepared value and performs no effects.
   Pending(Turn(output))
+  /// Keep the step key, definition and output reader together.
+  Stage(StepRequest(StageWork, StageResult), Schema(output))
+  /// The answer reader is independent of any permission or reviewer policy.
+  CollectInput(StepRequest(InputRequest, InputAnswer), Schema(output))
   /// Retain the original configuration error for inspection.
   Unprepared(reason: Error(AgentError))
   /// A completed turn no longer retains the definition.
@@ -142,6 +147,8 @@ type Turn(output) {
 type Observation {
   ModelAnswer(ModelResponse)
   ToolAnswers(ToolBatchResult)
+  StageAnswer(StageResult)
+  SubmittedData(InputAnswer)
 }
 
 /// Prepare the initial request from a typed value and a distinct execution
@@ -174,9 +181,86 @@ pub fn create_state(
     Ok(work) ->
       // Only the local state stores the framework callback for typed output.
       Pending(
-        Turn(Binding(reference, 0, new()), work, [], fn(raw) {
+        Turn(create_request_binding(reference), work, [], fn(raw) {
           parse_output(agent, raw)
         }),
+      )
+  }
+}
+
+/// Prepare a standalone operation using the output schema registered for
+/// this exact version and step. The harness owns that registration and
+/// decides whether to invoke the operation.
+///
+/// ### Prepare a stage with its pinned answer type <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/order_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/identity.{DefinitionVersion}
+/// import dream_agent/schema.{string_schema}
+/// import dream_agent/turn.{type State, StageWork, create_stage_state}
+/// import gleam/json.{int}
+///
+/// pub fn order_stage(
+///   order: Int,
+///   reference reference: String,
+/// ) -> State(Nil, String) {
+///   let work =
+///     StageWork(
+///       DefinitionVersion("orders-v1"),
+///       "lookup",
+///       "order_status",
+///       int(order),
+///     )
+///   create_stage_state(work, output: string_schema(), reference:)
+/// }
+/// ```
+pub fn create_stage_state(
+  work: StageWork,
+  output schema: Schema(output),
+  reference reference: String,
+) -> State(services, output) {
+  case schema_to_json(schema) {
+    Error(reason) -> Unprepared(reason)
+    Ok(_) ->
+      Stage(
+        StepRequest(work, create_request_binding(reference), StageAnswer),
+        schema,
+      )
+  }
+}
+
+/// Prepare a data question. Derive the displayed schema and the answer
+/// reader from the same value. A returned value cannot approve an action.
+///
+/// ### Ask for data independently of approval <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/order_question.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/schema.{integer_schema}
+/// import dream_agent/turn.{type State, create_input_state}
+///
+/// pub fn order_question(reference reference: String) -> State(Nil, Int) {
+///   create_input_state(
+///     question: "Which order?",
+///     answer: integer_schema(),
+///     reference:,
+///   )
+/// }
+/// ```
+pub fn create_input_state(
+  question question: String,
+  answer schema: Schema(output),
+  reference reference: String,
+) -> State(services, output) {
+  case schema_to_json(schema) {
+    Error(reason) -> Unprepared(reason)
+    Ok(format) ->
+      CollectInput(
+        StepRequest(
+          InputRequest(question, format),
+          create_request_binding(reference),
+          SubmittedData,
+        ),
+        schema,
       )
   }
 }
@@ -206,6 +290,8 @@ pub fn get_plan(
   case state {
     Unprepared(reason) -> Error(reason)
     Pending(turn) -> Ok(get_pending_plan(turn))
+    Stage(request, _) -> Ok(NeedStage(request))
+    CollectInput(request, _) -> Ok(NeedInput(request))
     Complete(value) -> Ok(Produced(value))
   }
 }
@@ -279,10 +365,24 @@ pub fn apply_reply(
   state: State(services, output),
   reply: Reply,
 ) -> Result(State(services, output), Error(AgentError)) {
+  use expected <- try(require_binding(state))
+  use _ <- try(validate_position(expected, reply.binding))
+  route_reply(state, expected.branch == reply.binding.branch, reply.result)
+}
+
+fn create_request_binding(reference: String) -> Binding {
+  Binding(reference, 0, new())
+}
+
+fn require_binding(
+  state: State(services, output),
+) -> Result(Binding, Error(AgentError)) {
   case state {
     Unprepared(reason) -> Error(reason)
     Complete(_) -> Error(create_mismatch(WrongStep))
-    Pending(turn) -> apply_pending(turn, reply)
+    Pending(turn) -> Ok(turn.binding)
+    Stage(request, _) -> Ok(request.binding)
+    CollectInput(request, _) -> Ok(request.binding)
   }
 }
 
@@ -298,16 +398,42 @@ fn get_pending_plan(turn: Turn(output)) -> Plan(output) {
   }
 }
 
-fn apply_pending(
-  turn: Turn(output),
-  reply: Reply,
+// Check request identity before accepting a failure or interpreting a value.
+fn route_reply(
+  state: State(services, output),
+  current: Bool,
+  result: Result(Observation, Error(AgentError)),
 ) -> Result(State(services, output), Error(AgentError)) {
-  use _ <- try(validate_binding(turn.binding, reply.binding))
-  use observation <- try(reply.result)
-  case observation {
-    ModelAnswer(answer) -> apply_model_reply(turn, answer)
-    ToolAnswers(batch) -> apply_tool_results(turn, batch.results)
+  case current, state, result {
+    True, _, Error(reason) -> Error(reason)
+    True, Pending(turn), Ok(ModelAnswer(answer)) ->
+      apply_model_reply(turn, answer)
+    True, Pending(turn), Ok(ToolAnswers(batch)) ->
+      apply_tool_results(turn, batch.results)
+    True, Stage(request, schema), Ok(StageAnswer(answer)) ->
+      apply_stage_result(request.work, schema, answer)
+    True, CollectInput(_, schema), Ok(SubmittedData(answer)) ->
+      apply_data(answer.value, schema)
+    _, _, _ -> Error(create_mismatch(WrongBranch))
   }
+}
+
+fn apply_stage_result(
+  work: StageWork,
+  schema: Schema(output),
+  answer: StageResult,
+) -> Result(State(services, output), Error(AgentError)) {
+  case #(work.definition, work.key) == #(answer.definition, answer.key) {
+    True -> apply_data(answer.value, schema)
+    False -> Error(create_mismatch(IncompatibleAnswer))
+  }
+}
+
+fn apply_data(
+  value: Json,
+  schema: Schema(output),
+) -> Result(State(services, output), Error(AgentError)) {
+  map_result(parse_input(to_string(value), using: schema), Complete)
 }
 
 fn apply_model_reply(
@@ -416,19 +542,17 @@ fn create_successor(
   Pending(Turn(binding, work, proposals, turn.read))
 }
 
-fn validate_binding(
+fn validate_position(
   expected: Binding,
   actual: Binding,
 ) -> Result(Nil, Error(AgentError)) {
   case
     expected.execution == actual.execution,
-    expected.position == actual.position,
-    expected.branch == actual.branch
+    expected.position == actual.position
   {
-    False, _, _ -> Error(create_mismatch(WrongExecution))
-    True, False, _ -> Error(create_mismatch(WrongStep))
-    True, True, False -> Error(create_mismatch(WrongBranch))
-    True, True, True -> Ok(Nil)
+    False, _ -> Error(create_mismatch(WrongExecution))
+    True, False -> Error(create_mismatch(WrongStep))
+    True, True -> Ok(Nil)
   }
 }
 

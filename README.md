@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Validate pinned stage results and collect typed input independently of authorization.
 - Validate complete tool batches and return the next model request with results in proposal order.
 - Read typed model answers and expose unexecuted tool requests in order.
 - Bind replies to individual requests and reject unrelated or already consumed answers.
@@ -47,7 +48,7 @@ The first release is in development. Check out the release branch and run `make 
 
 ## Requirements
 
-CI uses Gleam 1.19.2 and Erlang/OTP 28 with native coverage. The library uses the Gleam standard library, Gleam JSON, Dream Errors and Dream UUID.
+CI uses Gleam 1.19.2 and Erlang/OTP 28 with native coverage. The runtime dependencies are `dream_access`, `dream_errors`, `dream_uuid`, `gleam_erlang`, `gleam_json`, `gleam_stdlib` and `gleam_time`. The standalone step API needs no database or managed runtime.
 
 ## About Dream
 

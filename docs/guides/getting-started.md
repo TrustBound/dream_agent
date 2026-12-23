@@ -795,3 +795,43 @@ pub fn advance(
 Inspect the provider stop reason in the harness. A complete turn combines the assistant text in order and passes it to the agent’s output reader. A tool request exposes the proposals in order, with the available declarations. Keep reasoning and provider-specific data out of the final value. Refusals, paused or incomplete generations and inconsistent stop reasons cannot produce a final value. Handle them in the harness. Submitting one as a complete answer returns `IncompatibleAnswer`. A provider error supplied through `create_reply` retains its original typed cause. A local request key changes on every transition, including separate branches from one state.
 
 Answer every proposal exactly once with its call ID and tool name. Include refusals, failures, cancellations and unknown outcomes as individual results. The transition checks the complete set before building a new model request. It restores proposal order and retains the assistant message that requested the batch. A missing, duplicate or foreign result returns `InvalidToolResults` and leaves the batch pending. The harness still owns authorization, dispatch and any external reconciliation.
+
+A harness can prepare a standalone stage or a suspended question. Resolve the stage operation and schema together from your versioned registry. The state retains that schema in memory. Check the result against the request's definition version, step key and schema by calling `apply_reply`. A different version or key returns `IncompatibleAnswer`. Invalid data retains the typed schema fault. Rebuilding a state creates a new local identity. For input, derive the displayed schema and reader from the same typed definition. A successful answer supplies data only. Check permission separately before invoking a tool.
+
+### Prepare a stage with its pinned answer type <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/order_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/identity.{DefinitionVersion}
+import dream_agent/schema.{string_schema}
+import dream_agent/turn.{type State, StageWork, create_stage_state}
+import gleam/json.{int}
+
+pub fn order_stage(
+  order: Int,
+  reference reference: String,
+) -> State(Nil, String) {
+  let work =
+    StageWork(
+      DefinitionVersion("orders-v1"),
+      "lookup",
+      "order_status",
+      int(order),
+    )
+  create_stage_state(work, output: string_schema(), reference:)
+}
+```
+
+### Ask for data independently of approval <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/order_question.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/schema.{integer_schema}
+import dream_agent/turn.{type State, create_input_state}
+
+pub fn order_question(reference reference: String) -> State(Nil, Int) {
+  create_input_state(
+    question: "Which order?",
+    answer: integer_schema(),
+    reference:,
+  )
+}
+```
