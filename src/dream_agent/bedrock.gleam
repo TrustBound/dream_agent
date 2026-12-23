@@ -5,24 +5,31 @@ import dream_agent/bedrock_stream.{
   type Event, type Stream, apply_chunk, create_stream, get_stream_result,
   parse_model_chunk,
 }
-import dream_agent/failure.{type ProviderFailure, CredentialsRejected}
+import dream_agent/failure.{
+  type ProviderFailure, type RequestFault, CredentialsRejected, InvalidRequest,
+  ResponseUnreadable,
+}
 import dream_agent/internal/anthropic/binding.{Bedrock, get_provider_name}
 import dream_agent/internal/anthropic/events.{parse_message}
 import dream_agent/internal/anthropic/request.{serialize_body}
 import dream_agent/internal/anthropic/response.{
   type State, create_state, route_event,
 }
+import dream_agent/internal/bedrock/converse.{apply_event}
+import dream_agent/internal/bedrock/request.{Support, validate_request} as converse_request
 import dream_agent/internal/bedrock/signing.{
   type Target, build_headers, build_target,
 }
 import dream_agent/provider.{
-  type Model, type ModelEvent, type ModelRequest, type ModelResponse,
-  type StreamStep, Model, ModelOptions,
+  type Capabilities, type Effort, type Model, type ModelEvent, type ModelRequest,
+  type ModelResponse, type Provider, type StreamStep, Capabilities, Model,
+  ModelOptions, create_settings, provider,
 }
 import gleam/bit_array.{from_string}
 import gleam/erlang/process.{type Subject}
+import gleam/json.{type Json}
 import gleam/option.{type Option, None, Some}
-import gleam/result.{map, try}
+import gleam/result.{map, map_error, try}
 import gleam/time/timestamp.{type Timestamp}
 
 /// JSON operations on the runtime endpoint.
@@ -81,6 +88,64 @@ pub type Transport(response) =
 pub opaque type ClaudeStream {
   /// Retain partial transport frames and private Messages content together.
   ClaudeStream(stream: Stream(State, ModelResponse))
+}
+
+/// Client tool settings accepted by the model.
+pub type ToolSupport {
+  /// The model rejects tool definitions.
+  WithoutTools
+  /// The model accepts ordinary definitions only.
+  OrdinaryTools
+  /// The model also supports strict schemas.
+  StrictTools
+}
+
+/// Choose the protocol for each model or inference profile.
+pub type ModelFormat {
+  /// Use the native streamed Claude Messages operation.
+  ClaudeMessages
+  /// Provide the exact model-specific additional fields for each effort.
+  /// Return an error when the model cannot express the requested effort.
+  ConverseMessages(
+    fields: fn(Effort) -> Result(List(#(String, Json)), RequestFault),
+  )
+}
+
+/// Supply actual model capabilities for this endpoint. The adapter never
+/// guesses them from the model ID or sets a context size itself.
+pub type Profile {
+  /// Declare explicit checkpoint support separately from automatic caching.
+  Profile(
+    format: ModelFormat,
+    context_tokens: Int,
+    tools: ToolSupport,
+    structured_output: Bool,
+    checkpoints: Bool,
+  )
+}
+
+/// One successful, private HTTP response. Map HTTP failures before opening it.
+pub type ResponseBody {
+  /// Read returns None at a clean EOF. The adapter closes this response once.
+  /// Supply the actual AWS request ID for Converse.
+  ResponseBody(
+    request_id: String,
+    read: fn() -> Result(Option(BitArray), ProviderFailure),
+    close: fn() -> Nil,
+  )
+}
+
+/// Application-owned endpoint, model registry and trusted HTTPS transport.
+pub type Runtime {
+  /// Resolve the clock and credentials at dispatch. No automatic retries.
+  Runtime(
+    host: String,
+    region: String,
+    at: fn() -> Timestamp,
+    credentials: CredentialSource,
+    profile: fn(String) -> Profile,
+    send: Transport(ResponseBody),
+  )
 }
 
 /// Wrap the current AWS access key and secret without consulting the environment.
@@ -393,6 +458,38 @@ pub fn get_claude_response(
   get_stream_result(stream.stream)
 }
 
+/// Create a provider for the common request and admission interfaces.
+///
+/// ### Connect a Bedrock transport to a provider <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bedrock_provider.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/bedrock.{type Runtime, create_bedrock_provider}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/provider.{
+///   type ModelEvent, type ModelReceipt, type ModelRequest, run_request,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/erlang/process.{type Subject}
+///
+/// pub fn bedrock_provider(
+///   request: ModelRequest,
+///   runtime: Runtime,
+///   events: Subject(ModelEvent),
+/// ) -> Result(ModelReceipt, Error(AgentError)) {
+///   let provider = create_bedrock_provider(runtime)
+///   run_request(request, provider, events:)
+/// }
+/// ```
+pub fn create_bedrock_provider(runtime: Runtime) -> Provider {
+  // Provider stores both callbacks for future model selection and dispatch.
+  provider(
+    name: get_provider_name(Bedrock),
+    settings: create_settings(),
+    send: fn(_, request, events) { run_model(request, runtime, events) },
+    describe: fn(id) { get_capabilities(runtime, id) },
+  )
+}
+
 fn require_credentials(
   credentials: Option(Credentials),
 ) -> Result(Credentials, ProviderFailure) {
@@ -422,4 +519,96 @@ fn apply_claude_event(
   use body <- try(parse_model_chunk(event))
   use #(_, payload) <- try(parse_message(body))
   route_event(state, payload)
+}
+
+fn get_capabilities(runtime: Runtime, id: String) -> Capabilities {
+  let profile = runtime.profile(id)
+  Capabilities(
+    context_tokens: profile.context_tokens,
+    forced_tool_use: False,
+    structured_output: profile.structured_output,
+    automatic_cache: False,
+    server_compaction: False,
+    holds_state: False,
+  )
+}
+
+fn run_model(
+  input: ModelRequest,
+  runtime: Runtime,
+  events: Subject(ModelEvent),
+) -> Result(ModelResponse, ProviderFailure) {
+  let profile = runtime.profile(input.model.id)
+  let support =
+    Support(
+      profile.tools != WithoutTools,
+      profile.tools == StrictTools,
+      profile.checkpoints,
+      profile.structured_output,
+    )
+  use Nil <- try(validate_request(input, support))
+  use request <- try(build_request(input, runtime, profile.format))
+  use response <- try(run_signed_request(
+    request,
+    at: runtime.at(),
+    credentials: runtime.credentials,
+    send: runtime.send,
+  ))
+  let result = handle_response(response, events, profile.format)
+  response.close()
+  result
+}
+
+fn build_request(
+  input: ModelRequest,
+  runtime: Runtime,
+  format: ModelFormat,
+) -> Result(Request, ProviderFailure) {
+  case format {
+    ClaudeMessages ->
+      create_claude_request(input, host: runtime.host, region: runtime.region)
+    ConverseMessages(fields) -> {
+      use values <- try(fields(input.effort) |> map_error(InvalidRequest))
+      use body <- try(converse_request.serialize_body(input, values))
+      Ok(Request(
+        runtime.host,
+        runtime.region,
+        input.model.id,
+        ConverseStream,
+        body,
+      ))
+    }
+  }
+}
+
+fn handle_response(
+  response: ResponseBody,
+  events: Subject(ModelEvent),
+  format: ModelFormat,
+) -> Result(ModelResponse, ProviderFailure) {
+  case format, response.request_id {
+    ClaudeMessages, _ ->
+      run_stream(response, create_claude_stream(events:).stream)
+    ConverseMessages(_), "" ->
+      Error(ResponseUnreadable("Missing Bedrock request ID"))
+    ConverseMessages(_), id ->
+      run_stream(
+        response,
+        create_stream(converse.create_state(id, events), handle: apply_event),
+      )
+  }
+}
+
+fn run_stream(
+  response: ResponseBody,
+  stream: Stream(state, ModelResponse),
+) -> Result(ModelResponse, ProviderFailure) {
+  use chunk <- try(response.read())
+  case chunk {
+    None -> get_stream_result(stream)
+    Some(bytes) -> {
+      use next <- try(apply_chunk(stream, bytes))
+      run_stream(response, next)
+    }
+  }
 }

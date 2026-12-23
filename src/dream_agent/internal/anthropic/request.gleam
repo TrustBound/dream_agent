@@ -14,6 +14,7 @@ import dream_agent/internal/anthropic/content.{
 import dream_agent/internal/provider/correlation.{
   type Pending, apply_results, get_calls, require_complete,
 }
+import dream_agent/internal/provider/prompt.{is_stable}
 import dream_agent/message.{
   type AssistantPart, type Message, type ToolResult, type UserPart,
   AssistantMessage, ToolResultMessage, UserMessage,
@@ -207,13 +208,6 @@ fn build_checkpoint(cache: CachePolicy) -> Fields {
     ShortCache | LongCache -> [
       #("cache_control", object([#("type", string("ephemeral"))])),
     ]
-  }
-}
-
-fn is_stable(block: InstructionBlock) -> Bool {
-  case block {
-    StableInstructions(_) -> True
-    CurrentInstructions(_) -> False
   }
 }
 
