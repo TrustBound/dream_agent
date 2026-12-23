@@ -14,6 +14,7 @@ import dream_agent/config_test
 import dream_agent/error_test
 import dream_agent/event_stream_test
 import dream_agent/execution_test
+import dream_agent/gate_test
 import dream_agent/history_test
 import dream_agent/limit_test
 import dream_agent/message_test
@@ -62,6 +63,7 @@ pub fn main() {
     protection_test.tests(),
     provider_test.tests(),
     event_stream_test.tests(),
+    gate_test.tests(),
     history_test.tests(),
     summary_test.tests(),
     bedrock_test.tests(),
