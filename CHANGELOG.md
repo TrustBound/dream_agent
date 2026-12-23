@@ -4,6 +4,7 @@
 
 ### Added
 
+- Store topic codec versions, publication and delivery identities, subject mappings and the active agent during handoff.
 - Read incremental provider events across byte boundaries and reject incomplete responses.
 - Validate typed agent registrations and recover pinned definitions without activating historical versions.
 - Verify the scope of review evidence and retain the reviewed and effective decision versions separately.
