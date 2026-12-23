@@ -2,16 +2,19 @@
 //// content after results and check every client tool binding before sending.
 
 import dream_agent/failure.{
-  type ProviderFailure, InvalidRequest, InvalidToolCorrelation, ProviderMismatch,
-  StateMismatch, UnsupportedCache, UnsupportedContext, UnsupportedModelOptions,
+  type ProviderFailure, InvalidRequest, ProviderMismatch, StateMismatch,
+  UnsupportedCache, UnsupportedContext, UnsupportedModelOptions,
 }
 import dream_agent/internal/anthropic/binding.{provider_name}
 import dream_agent/internal/anthropic/content.{
   assistant_to_block, build_text, result_to_block, user_to_block,
 }
+import dream_agent/internal/provider/correlation.{
+  type Pending, apply_results, get_calls, require_complete,
+}
 import dream_agent/message.{
   type AssistantPart, type Message, type ToolResult, type UserPart,
-  AssistantMessage, ToolResultMessage, ToolUse, UserMessage,
+  AssistantMessage, ToolResultMessage, UserMessage,
 }
 import dream_agent/provider.{
   type Effort, type InstructionBlock, type ModelRequest, type ToolDefinition,
@@ -19,14 +22,11 @@ import dream_agent/provider.{
   ModelOptions, NoCache, ServerContext, StableInstructions, StrictToolDefinition,
   ToolDefinition,
 }
-import gleam/dict.{type Dict, delete, get, insert, is_empty, new, size}
+import gleam/dict.{new}
 import gleam/json.{
   type Json, array, bool, int, object, preprocessed_array, string, to_string,
 }
-import gleam/list.{
-  append, filter_map, flatten, fold, length, partition, reverse, try_fold,
-  try_map,
-}
+import gleam/list.{append, flatten, partition, reverse, try_fold, try_map}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 
@@ -34,7 +34,7 @@ type Transcript {
   Transcript(
     messages: List(Json),
     user_blocks: List(List(Json)),
-    pending: Dict(String, String),
+    pending: Pending,
   )
 }
 
@@ -47,7 +47,7 @@ pub fn serialize_body(
     Transcript([], [], new()),
     apply_message,
   ))
-  use _ <- try(require_complete(transcript))
+  use _ <- try(require_complete(transcript.pending))
   let messages = reverse(add_user_message(transcript))
   let fields = [
     #("model", string(request.model.id)),
@@ -167,7 +167,7 @@ fn apply_message(
   message: Message,
 ) -> Result(Transcript, ProviderFailure) {
   case message {
-    ToolResultMessage(results) -> apply_results(transcript, results)
+    ToolResultMessage(results) -> add_results(transcript, results)
     UserMessage(parts) -> apply_input(transcript, parts)
     AssistantMessage(parts) -> add_assistant_message(transcript, parts)
   }
@@ -177,78 +177,33 @@ fn apply_input(
   transcript: Transcript,
   parts: List(UserPart),
 ) -> Result(Transcript, ProviderFailure) {
-  use _ <- try(require_complete(transcript))
+  use _ <- try(require_complete(transcript.pending))
   add_user_blocks(transcript, try_map(parts, user_to_block))
-}
-
-fn require_complete(transcript: Transcript) -> Result(Nil, ProviderFailure) {
-  case is_empty(transcript.pending) {
-    True -> Ok(Nil)
-    False -> Error(InvalidRequest(InvalidToolCorrelation))
-  }
 }
 
 fn add_assistant_message(
   transcript: Transcript,
   parts: List(AssistantPart),
 ) -> Result(Transcript, ProviderFailure) {
-  use _ <- try(require_complete(transcript))
+  use _ <- try(require_complete(transcript.pending))
   use blocks <- try(try_map(parts, assistant_to_block))
-  let calls = filter_map(parts, find_call)
-  let pending = fold(calls, new(), add_call)
-  case size(pending) == length(calls) {
-    False -> Error(InvalidRequest(InvalidToolCorrelation))
-    True ->
-      Ok(Transcript(
-        [create_message("assistant", blocks), ..add_user_message(transcript)],
-        [],
-        pending,
-      ))
-  }
-}
-
-fn find_call(part: AssistantPart) -> Result(#(String, String), Nil) {
-  case part {
-    ToolUse(id, name, _) -> Ok(#(id, name))
-    _ -> Error(Nil)
-  }
-}
-
-fn add_call(
-  pending: Dict(String, String),
-  call: #(String, String),
-) -> Dict(String, String) {
-  insert(pending, call.0, call.1)
-}
-
-fn apply_results(
-  transcript: Transcript,
-  results: List(ToolResult),
-) -> Result(Transcript, ProviderFailure) {
-  case results {
-    [] -> Error(InvalidRequest(InvalidToolCorrelation))
-    _ -> add_results(transcript, results)
-  }
+  use pending <- try(get_calls(parts))
+  Ok(Transcript(
+    [create_message("assistant", blocks), ..add_user_message(transcript)],
+    [],
+    pending,
+  ))
 }
 
 fn add_results(
   transcript: Transcript,
   results: List(ToolResult),
 ) -> Result(Transcript, ProviderFailure) {
-  use pending <- try(try_fold(results, transcript.pending, remove_call))
-  let resolved = Transcript(..transcript, pending:)
-  use _ <- try(require_complete(resolved))
-  add_user_blocks(resolved, try_map(results, result_to_block))
-}
-
-fn remove_call(
-  pending: Dict(String, String),
-  result: ToolResult,
-) -> Result(Dict(String, String), ProviderFailure) {
-  case get(pending, result.call_id) == Ok(result.name) {
-    True -> Ok(delete(pending, result.call_id))
-    False -> Error(InvalidRequest(InvalidToolCorrelation))
-  }
+  use pending <- try(apply_results(transcript.pending, results))
+  add_user_blocks(
+    Transcript(..transcript, pending:),
+    try_map(results, result_to_block),
+  )
 }
 
 fn add_user_blocks(

@@ -65,6 +65,8 @@ pub type SchemaFault {
 pub type RequestFault {
   /// The tools and their immediately following observations do not match.
   InvalidToolCorrelation
+  /// The image input requires an explicit fidelity setting.
+  MissingImageDetail
   /// A binary attachment ends partway through a byte.
   PartialByte
   /// A plain text attachment is not UTF-8.
