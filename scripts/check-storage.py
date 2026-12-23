@@ -132,6 +132,8 @@ def check_schema(psql, env):
         execute(support + (ROOT / "test/sql" / file.name).read_text())
         if file.name == "4_journal_transactions.sql":
             check_writer_locks(psql, env, support)
+        if file.name == "7_driver_state.sql":
+            execute(support + (ROOT / "test/sql/reload_driver.sql").read_text())
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
     for _, down in reversed(migrations):
         migrate(down)
