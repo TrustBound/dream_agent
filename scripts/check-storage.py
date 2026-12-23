@@ -1,5 +1,6 @@
 """Apply packaged migrations to an isolated PostgreSQL server over a private socket."""
 
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import shutil
@@ -38,6 +39,52 @@ def migration_parts(file):
     return up, down
 
 
+def check_copies(files, env):
+    with tempfile.TemporaryDirectory(prefix="application migrations ") as directory:
+        folder = Path(directory)
+        command = ["gleam", "run", "-m", "dream_agent/migration", "--",
+                   "copy", "--to", directory]
+        before = datetime.now(timezone.utc).replace(microsecond=0)
+        result = subprocess.run(command, cwd=ROOT, env=env, text=True,
+                                stdout=subprocess.PIPE, check=True)
+        after = datetime.now(timezone.utc)
+        copies = sorted(folder.iterdir())
+        if not copies or result.stdout.splitlines() != [str(file) for file in copies]:
+            raise SystemExit("Expected the paths of all new SQL files in order")
+        stamp = "%Y%m%d%H%M%S"
+        start = datetime.strptime(copies[0].name.split("-")[0], stamp).replace(tzinfo=timezone.utc)
+        if not before <= start <= after:
+            raise SystemExit("The migration stamp is outside the UTC copy interval")
+        for index, (source, copied) in enumerate(zip(files, copies, strict=True)):
+            instant = (start + timedelta(seconds=index)).strftime(stamp)
+            if copied.name != f"{instant}-dream_agent_{source.name}":
+                raise SystemExit(f"Unexpected migration name {copied.name}")
+            if copied.read_bytes() != source.read_bytes():
+                raise SystemExit(f"Copy changed bytes in {source.name}")
+        migrations = [migration_parts(file) for file in copies]
+
+        # Simulate a later invocation without a fixed wait or a wall-clock race.
+        for index, file in enumerate(copies):
+            earlier = datetime(2000, 1, 1) + timedelta(seconds=index)
+            file.rename(folder / (earlier.strftime(stamp) + "-" + file.name.split("-", 1)[1]))
+        snapshot = {file.name: file.read_bytes() for file in folder.iterdir()}
+        repeat = subprocess.run(command, cwd=ROOT, env=env, text=True,
+                                stdout=subprocess.PIPE, check=True)
+        if repeat.stdout or snapshot != {file.name: file.read_bytes() for file in folder.iterdir()}:
+            raise SystemExit("A second copy changed the application's folder")
+        future = folder / "20990101000000-host.sql"
+        future.write_bytes(b"-- existing host migration")
+        snapshot[future.name] = future.read_bytes()
+        refused = subprocess.run(command, cwd=ROOT, env=env, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if (refused.returncode != 1 or refused.stdout
+                or "A migration is dated in the future" not in refused.stderr
+                or snapshot != {file.name: file.read_bytes() for file in folder.iterdir()}):
+            raise SystemExit("The future timestamp check did not protect the application folder")
+        print("Verified the CLI, UTC order, exact bytes, repeat copy and future timestamp rejection")
+        return migrations
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -49,7 +96,7 @@ def check_schema(psql, env):
 
     execute("CREATE ROLE fixture_migrator NOSUPERUSER NOBYPASSRLS; "
             "GRANT USAGE, CREATE ON SCHEMA public TO fixture_migrator;")
-    migrations = [migration_parts(file) for file in files]
+    migrations = check_copies(files, env)
     support = (ROOT / "test/sql/support.sql").read_text()
     for file, (up, _) in zip(files, migrations):
         migrate(up)

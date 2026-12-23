@@ -3,7 +3,7 @@
 
 import dream_access.{type AgentRef}
 import dream_agent/failure.{
-  type ConfigFault, type ProviderFailure, type SchemaFault,
+  type ConfigFault, type MigrationFault, type ProviderFailure, type SchemaFault,
 }
 import dream_agent/identity.{type DecisionId, type RunId}
 import dream_agent/limit.{type Limit}
@@ -200,6 +200,8 @@ pub type Reason {
   AmbiguousAgent(reference: AgentRef)
   /// Unknown provider.
   UnknownProvider(name: String)
+  /// The application migration copy could not be completed.
+  CopyFailed(MigrationFault)
   /// Storage schema is out of date.
   SchemaOutOfDate(found: Int, needed: Int)
   /// Definition unavailable.

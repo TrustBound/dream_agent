@@ -1,0 +1,448 @@
+//// Verify the public migration interface without a database.
+
+import dream_agent/error.{AgentError}
+import dream_agent/failure.{
+  FolderNotRead, FutureMigration, InvalidCopyCommand, TimestampInUse,
+}
+import dream_agent/migration.{Copy, main, run_command, schema_version}
+import dream_agent/outcome.{CopyFailed, SchemaOutOfDate}
+import dream_errors.{Conflict, Failed, Invalid}
+import dream_test/file.{read, write}
+import dream_test/matchers.{be_equal, or_fail_with, should}
+import dream_test/suite.{type TestSuite}
+import dream_test/unit.{describe, it}
+import dream_test/vm.{Halted, Returned, VmOutcome, arguments, new, run}
+import dream_uuid.{to_string, v7}
+import gleam/option.{None}
+import gleam/time/timestamp.{parse_rfc3339}
+import snippets/command_copy.{command_copy}
+import snippets/copied.{copied}
+import snippets/installed.{installed}
+import snippets/planned.{planned}
+
+pub type Scenario {
+  Normal
+  MissingPackage
+  MissingSource(folder: String)
+}
+
+pub fn run_cli(scenario: Scenario) -> Nil {
+  prepare_package(scenario)
+  main()
+}
+
+pub fn tests() -> TestSuite {
+  describe("Application migrations", [
+    it("accept exactly the packaged version", fn() {
+      // Act
+      let actual = installed(schema_version)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Nil))
+      |> or_fail_with(
+        "Expected the operation to accept exactly the packaged version",
+      )
+    }),
+    it("reject an older installation", fn() {
+      // Act
+      let actual = installed(2)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Storage schema is out of date",
+          AgentError(None, None, SchemaOutOfDate(2, 3)),
+        )),
+      )
+      |> or_fail_with("Expected the operation to reject an older installation")
+    }),
+    it("reject a newer installation", fn() {
+      // Act
+      let actual = installed(4)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Storage schema is out of date",
+          AgentError(None, None, SchemaOutOfDate(4, 3)),
+        )),
+      )
+      |> or_fail_with("Expected the operation to reject a newer installation")
+    }),
+    it("keep package order across UTC midnight", fn() {
+      // Arrange
+      let assert Ok(now) = parse_rfc3339("2024-02-29T23:59:59.800Z")
+
+      // Act
+      let actual = planned([], at: now)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          Copy(
+            "1_sessions_runs_steps.sql",
+            "20240229235959-dream_agent_1_sessions_runs_steps.sql",
+          ),
+          Copy(
+            "2_decisions_timers.sql",
+            "20240301000000-dream_agent_2_decisions_timers.sql",
+          ),
+          Copy(
+            "3_usage_audit_outbox.sql",
+            "20240301000001-dream_agent_3_usage_audit_outbox.sql",
+          ),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected the operation to keep package order across UTC midnight",
+      )
+    }),
+    it(
+      "recognize prior copies independently of their timestamps and suffixes",
+      fn() {
+        // Arrange
+        let assert Ok(now) = parse_rfc3339("2024-02-29T23:59:59.800Z")
+        let names = [
+          "20240101000000-dream_agent_1_earlier.sql",
+          "20240101000001-dream_agent_2_old_name.sql",
+          "20240101000002-dream_agent_3_other.sql",
+        ]
+
+        // Act
+        let actual = planned(names, at: now)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok([]))
+        |> or_fail_with(
+          "Expected the operation to recognize prior copies independently of their timestamps and suffixes",
+        )
+      },
+    ),
+    it("append only newer migrations to the folder", fn() {
+      // Arrange
+      let assert Ok(now) = parse_rfc3339("2024-02-29T23:59:59.800Z")
+      let names = [
+        "20240101000002-widgets.sql",
+        "20240101000001-dream_agent_2_other.sql",
+        "20240101000000-dream_agent_1_old_name.sql",
+      ]
+
+      // Act
+      let actual = planned(names, at: now)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          Copy(
+            "3_usage_audit_outbox.sql",
+            "20240229235959-dream_agent_3_usage_audit_outbox.sql",
+          ),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected the operation to append only newer migrations to the folder",
+      )
+    }),
+    it("ignore unrelated names and invalid dates", fn() {
+      // Arrange
+      let assert Ok(now) = parse_rfc3339("2024-02-29T23:59:59.800Z")
+      let names = [
+        ".gitkeep",
+        "file-copy.sql",
+        "20991301000000-bad.sql",
+        "20990101000000-old.txt",
+        "20240101000000-dream_agent_tools_v1.sql",
+        "20240101000000-dream_agent_2.sql",
+      ]
+
+      // Act
+      let actual = planned(names, at: now)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          Copy(
+            "1_sessions_runs_steps.sql",
+            "20240229235959-dream_agent_1_sessions_runs_steps.sql",
+          ),
+          Copy(
+            "2_decisions_timers.sql",
+            "20240301000000-dream_agent_2_decisions_timers.sql",
+          ),
+          Copy(
+            "3_usage_audit_outbox.sql",
+            "20240301000001-dream_agent_3_usage_audit_outbox.sql",
+          ),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected the operation to ignore unrelated names and invalid dates",
+      )
+    }),
+    it("report a future timestamp before any write", fn() {
+      // Arrange
+      let assert Ok(now) = parse_rfc3339("2024-02-29T23:59:59.800Z")
+      let names = ["20240301000000-widgets.sql"]
+
+      // Act
+      let actual = planned(names, at: now)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "A migration is dated in the future",
+          AgentError(
+            None,
+            None,
+            CopyFailed(FutureMigration("20240301000000", "20240229235959")),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to report a future timestamp before any write",
+      )
+    }),
+    it("avoid reusing the timestamp of a host migration", fn() {
+      // Arrange
+      let assert Ok(now) = parse_rfc3339("2024-02-29T23:59:59.800Z")
+      let names = ["20240229235959-widgets.sql"]
+
+      // Act
+      let actual = planned(names, at: now)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "The current migration timestamp is already in use",
+          AgentError(None, None, CopyFailed(TimestampInUse("20240229235959"))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to avoid reusing the timestamp of a host migration",
+      )
+    }),
+    it("require a destination for the copy command", fn() {
+      // Act
+      let actual = run_command(["copy"])
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Usage: copy --to <migration folder>",
+          AgentError(None, None, CopyFailed(InvalidCopyCommand)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to require a destination for the copy command",
+      )
+    }),
+    it("reject an empty path before consulting the filesystem", fn() {
+      // Act
+      let actual = command_copy("")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Usage: copy --to <migration folder>",
+          AgentError(None, None, CopyFailed(InvalidCopyCommand)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject an empty path before consulting the filesystem",
+      )
+    }),
+    it("preserve a failed directory lookup", fn() {
+      // Arrange
+      let folder = "build/" <> to_string(v7())
+
+      // Act
+      let actual = copied(folder)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Cannot read the application migration folder",
+          AgentError(None, None, CopyFailed(FolderNotRead(folder, "enoent"))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to preserve a failed directory lookup",
+      )
+    }),
+    it("report no new files for an installed package", fn() {
+      // Arrange
+      let folder = "build/" <> to_string(v7())
+      let assert Ok(Nil) =
+        write(folder <> "/20240101000000-dream_agent_1_a.sql", "old")
+      let assert Ok(Nil) =
+        write(folder <> "/20240101000001-dream_agent_2_b.sql", "old")
+      let assert Ok(Nil) =
+        write(folder <> "/20240101000002-dream_agent_3_c.sql", "old")
+
+      // Act
+      let actual = command_copy(folder)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([]))
+      |> or_fail_with(
+        "Expected the operation to report no new files for an installed package",
+      )
+    }),
+    it("preserve the exact SQL of a copied file", fn() {
+      // Arrange
+      let folder = "build/" <> to_string(v7())
+      let assert Ok(Nil) =
+        write(folder <> "/20240101000000-dream_agent_1_a.sql", "old")
+      let assert Ok(Nil) =
+        write(folder <> "/20240101000001-dream_agent_2_b.sql", "old")
+      let assert Ok(expected) = read("priv/migrations/3_usage_audit_outbox.sql")
+      let assert Ok([destination]) = copied(folder)
+
+      // Act
+      let actual = read(destination)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(expected))
+      |> or_fail_with(
+        "Expected the operation to preserve the exact SQL of a copied file",
+      )
+    }),
+    it("print exactly the names copied in package order", fn() {
+      // Arrange
+      let folder = "build/migration-case-" <> to_string(v7())
+      let assert Ok(Nil) = write(folder <> "/.gitkeep", "")
+      let config = new() |> arguments(["copy", "--to", folder])
+
+      // Act
+      let actual = run(config, main: run_cli, input: Normal)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(VmOutcome(Returned, 0, copied_paths(folder), "")))
+      |> or_fail_with(
+        "Expected the operation to print exactly the names copied in package order",
+      )
+    }),
+    it("identify a missing package on the command line", fn() {
+      // Arrange
+      let folder = "build/migration-case-" <> to_string(v7())
+      let assert Ok(Nil) = write(folder <> "/.gitkeep", "")
+      let config = new() |> arguments(["copy", "--to", folder])
+
+      // Act
+      let actual = run(config, main: run_cli, input: MissingPackage)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(VmOutcome(Halted, 1, "", "Cannot locate the Dream Agent package\n")),
+      )
+      |> or_fail_with(
+        "Expected the operation to identify a missing package on the command line",
+      )
+    }),
+    it("identify an incomplete package on the command line", fn() {
+      // Arrange
+      let folder = "build/migration-case-" <> to_string(v7())
+      let assert Ok(Nil) = write(folder <> "/.gitkeep", "")
+      let config = new() |> arguments(["copy", "--to", folder])
+
+      // Act
+      let actual = run(config, main: run_cli, input: MissingSource(folder))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(VmOutcome(Halted, 1, "", "Cannot read a packaged migration\n")),
+      )
+      |> or_fail_with(
+        "Expected the operation to identify an incomplete package on the command line",
+      )
+    }),
+    it("reject a future migration without printing new paths", fn() {
+      // Arrange
+      let folder = "build/migration-case-" <> to_string(v7())
+      let assert Ok(Nil) = write(folder <> "/.gitkeep", "")
+      let config = new() |> arguments(["copy", "--to", folder])
+      let assert Ok(Nil) =
+        write(folder <> "/20990101000000-host.sql", "existing")
+
+      // Act
+      let actual = run(config, main: run_cli, input: Normal)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(VmOutcome(Halted, 1, "", "A migration is dated in the future\n")),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject a future migration without printing new paths",
+      )
+    }),
+    it("report a failed destination write", fn() {
+      // Arrange
+      let folder = "build/migration-case-" <> to_string(v7())
+      let assert Ok(Nil) = write(folder <> "/.gitkeep", "")
+      let config = new() |> arguments(["copy", "--to", folder])
+      make_read_only(folder)
+
+      // Act
+      let actual = run(config, main: run_cli, input: Normal)
+      restore_access(folder)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(VmOutcome(Halted, 1, "", "Cannot create the application migration\n")),
+      )
+      |> or_fail_with(
+        "Expected the operation to report a failed destination write",
+      )
+    }),
+  ])
+}
+
+@external(erlang, "dream_agent_migration_fixture", "prepare_package")
+fn prepare_package(scenario: Scenario) -> Nil
+
+@external(erlang, "dream_agent_migration_fixture", "make_read_only")
+fn make_read_only(folder: String) -> Nil
+
+@external(erlang, "dream_agent_migration_fixture", "restore_access")
+fn restore_access(folder: String) -> Nil
+
+@external(erlang, "dream_agent_migration_fixture", "copied_paths")
+fn copied_paths(folder: String) -> String
