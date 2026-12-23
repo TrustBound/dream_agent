@@ -172,6 +172,18 @@ def main():
                           "restore_state, validate_config, create_config}\n"
                           "import dream_agent/identity.{DefinitionVersion}")
 
+        expect_type_error(copy, "an unchecked journal used as authorized history",
+                          'get_messages(Selection([],set.new()))',
+                          ["Type mismatch", "History", "Selection"],
+                          "import dream_agent/history.{get_messages, Selection}\n"
+                          "import gleam/set")
+        expect_type_error(copy, "an unpaired call inside a journal reply",
+                          'Reply(Untraceable,[Sourced(Untraceable,'
+                          'ToolUse("call","read",object([])))])',
+                          ["Type mismatch", "ReplyPart", "AssistantPart"],
+                          "import dream_agent/history.{Reply, Sourced, Untraceable}\n"
+                          "import dream_agent/message.{ToolUse}\n"
+                          "import gleam/json.{object}")
 
         internal = copy / "src" / package / "internal"
         internal.mkdir(parents=True, exist_ok=True)

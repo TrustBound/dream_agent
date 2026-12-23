@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Rebuild model history for the current audience and keep the origin of each permitted part.
 - Link incoming topic deliveries to the exact run and subscriber while preserving session order across handoffs.
 - Read incremental provider events across byte boundaries and reject incomplete responses.
 - Validate typed agent registrations and recover pinned definitions without activating historical versions.

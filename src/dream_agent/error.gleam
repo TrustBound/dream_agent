@@ -9,13 +9,14 @@ import dream_agent/failure.{
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
-  AmbiguousAgent, AnswerInvalid, AnswerRefused, BudgetNotSet, ConfigInvalid,
-  ContentRemoved, CopyFailed, DecisionChanged, DecisionClosed, DecisionNotFound,
-  DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded, InvalidStepReply,
-  LimitReached, MessageInvalid, MigrationConflict, OwnershipLost, PriceNotSet,
-  ProviderFailed, RealModelCallRefused, RecordingMismatch, RunChanged,
-  RunFinished, RunNotFound, SchemaOutOfDate, StoredInputInvalid,
-  StoredOutputInvalid, UnknownAgent, UnknownProvider,
+  AmbiguousAgent, AmbiguousToolCalls, AnswerInvalid, AnswerRefused, BudgetNotSet,
+  ConfigInvalid, ContentRemoved, CopyFailed, DecisionChanged, DecisionClosed,
+  DecisionNotFound, DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded,
+  HistoryDenied, InvalidStepReply, LimitReached, MessageInvalid,
+  MigrationConflict, OwnershipLost, PriceNotSet, ProviderFailed,
+  RealModelCallRefused, RecordingMismatch, RunChanged, RunFinished, RunNotFound,
+  SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid, UnknownAgent,
+  UnknownProvider,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
@@ -97,6 +98,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Failed("Cannot create the application migration", error)
     SchemaOutOfDate(_, _) -> Failed("Storage schema is out of date", error)
     DefinitionUnavailable -> Failed("Definition unavailable", error)
+    HistoryDenied(_) -> Failed("History access denied", error)
+    AmbiguousToolCalls -> Invalid("Ambiguous tool calls in history", error)
     ContentRemoved -> Failed("Content removed", error)
     ExposureUnbounded -> Failed("Cost exposure has no trustworthy bound", error)
     LimitReached(_) -> Failed("Execution reached a limit", error)
