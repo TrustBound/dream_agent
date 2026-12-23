@@ -598,7 +598,7 @@ pub fn tests() -> TestSuite {
   ])
 }
 
-fn original_call() -> ToolCall {
+pub fn original_call() -> ToolCall {
   let actor =
     Actor(ForPerson(Principal("lee", "company", [])), [
       create_agent_ref(namespace_dns),
@@ -615,6 +615,14 @@ fn original_call() -> ToolCall {
   )
 }
 
+pub fn unexpected_write(
+  _input: input,
+  _call: ToolCall,
+  _services: Receipts,
+) -> Result(ToolOutput, ToolFailure) {
+  panic as "A read or a rejected input reached the write handler"
+}
+
 fn context() -> LookupContext {
   let call = original_call()
   LookupContext(call.actor, call.revision, "read")
@@ -627,14 +635,6 @@ fn blocked() -> Tool(Receipts) {
     input: integer_schema(),
     run: unexpected_write,
   )
-}
-
-fn unexpected_write(
-  _input: input,
-  _call: ToolCall,
-  _services: Receipts,
-) -> Result(ToolOutput, ToolFailure) {
-  panic as "A read or a rejected input reached the write handler"
 }
 
 fn refusal(

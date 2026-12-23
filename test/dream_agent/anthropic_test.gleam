@@ -7,8 +7,8 @@ import dream_agent/error.{AgentError, agent_error_to_dream_error}
 import dream_agent/failure.{
   InvalidRequest, InvalidTextDocument, InvalidToolCorrelation, PartialByte,
   ProviderMismatch, StateMismatch, UnsupportedCache, UnsupportedContext,
-  UnsupportedDocument, UnsupportedModelOptions, UnsupportedOutput,
-  UnsupportedProviderItem, UnsupportedReasoning,
+  UnsupportedDocument, UnsupportedModelOptions, UnsupportedProviderItem,
+  UnsupportedReasoning,
 }
 import dream_agent/history_test.{authorized_turn}
 import dream_agent/message.{
@@ -873,22 +873,6 @@ pub fn tests() -> TestSuite {
         "Expected the operation to refuse unhandled custom options before returning a body",
       )
     }),
-    it("refuse unsupported output formatting before returning a body", fn() {
-      // Arrange
-      let input =
-        ModelRequest(..request([question()]), output: Some(object([])))
-
-      // Act
-      let actual = serialize_request(input)
-
-      // Assert
-      actual
-      |> should
-      |> be_equal(Error(InvalidRequest(UnsupportedOutput)))
-      |> or_fail_with(
-        "Expected the operation to refuse unsupported output formatting before returning a body",
-      )
-    }),
     it("refuse unsupported cache marks before returning a body", fn() {
       // Arrange
       let input = ModelRequest(..request([question()]), cache: ShortCache)
@@ -926,7 +910,7 @@ pub fn tests() -> TestSuite {
   ])
 }
 
-fn request(messages: List(Message)) -> ModelRequest {
+pub fn request(messages: List(Message)) -> ModelRequest {
   ModelRequest(
     reference: "private-reference",
     model: create_anthropic_model("sample"),

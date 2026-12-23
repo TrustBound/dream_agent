@@ -9,7 +9,9 @@ import dream_agent/action.{
 import dream_agent/error.{type AgentError}
 import dream_agent/identity.{type RunId}
 import dream_agent/message.{type ResultPart, ResultText}
-import dream_agent/provider.{type ToolDefinition, ToolDefinition}
+import dream_agent/provider.{
+  type ToolDefinition, StrictToolDefinition, ToolDefinition,
+}
 import dream_agent/schema.{type Schema, parse_input, schema_to_json}
 import dream_errors.{type Error}
 import gleam/json.{type Json, to_string}
@@ -139,6 +141,34 @@ pub fn tool(
     destination: None,
     status: None,
   )
+}
+
+/// Ask a compatible provider to enforce this tool's input schema. The local
+/// reader still checks the submitted arguments before calling the handler.
+///
+/// ### Require a schema for one tool <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/strict_lookup.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/schema.{build_schema, field, integer_schema}
+/// import dream_agent/tool.{
+///   type Tool, type ToolCall, type ToolFailure, type ToolOutput, set_read_only,
+///   set_strict_input, tool,
+/// }
+///
+/// pub fn strict_lookup(
+///   read: fn(Int, ToolCall, services) -> Result(ToolOutput, ToolFailure),
+/// ) -> Tool(services) {
+///   let input = {
+///     use number <- field("number", integer_schema(), "Order number")
+///     build_schema(number)
+///   }
+///   tool(name: "lookup", description: "Look up an order", input:, run: read)
+///   |> set_read_only
+///   |> set_strict_input
+/// }
+/// ```
+pub fn set_strict_input(tool: Tool(services)) -> Tool(services) {
+  Tool(..tool, definition: map(tool.definition, create_strict_definition))
 }
 
 /// Declare that this integration only reads. The declaration grants no access.
@@ -428,6 +458,14 @@ pub fn text_output(text: String) -> ToolOutput {
 /// ```
 pub fn json_output(value: Json) -> ToolOutput {
   text_output(to_string(value))
+}
+
+fn create_strict_definition(definition: ToolDefinition) -> ToolDefinition {
+  StrictToolDefinition(
+    definition.name,
+    definition.description,
+    definition.input,
+  )
 }
 
 fn apply_handler(

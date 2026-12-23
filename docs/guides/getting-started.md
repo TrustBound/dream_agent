@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools)
 
 ## Usage
 
@@ -1229,7 +1229,7 @@ Use `create_anthropic_model` and `serialize_request` for [Messages](https://plat
 
 Pass only current, authorized messages. The encoder preserves tool order and groups stable instructions before current ones. It combines adjacent user content and places [client tool results](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls) first. Each result must follow a matching call by ID and name. Supply a complete batch. Notices become labeled JSON data in a text block. An unknown outcome carries a warning that the effect may have occurred. A result block cannot authorize a retry.
 
-The base encoder accepts text, images, PDF and plain text documents. It returns typed failures for incompatible private state, unsigned reasoning, unrelated provider items, custom model options, structured output, caching and server context features. This helper builds the body only. It sends no request and chooses no retry policy.
+The base encoder accepts text, images, PDF and plain text documents. It returns typed failures for incompatible private state, unsigned reasoning, unrelated provider items, custom model options, caching and server context features. This helper builds the body only. It sends no request and chooses no retry policy.
 
 ### Encode a private Messages request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/anthropic_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
@@ -1296,5 +1296,35 @@ pub fn streamed_message(
   let initial = create_response_stream(events:)
   use final <- try(try_fold(chunks, initial, apply_response_chunk))
   get_response(final)
+}
+```
+
+## Use structured replies and strict tools
+
+Declare the answer schema with `agent.output`. Copy `ModelWork.output` from the model plan to `ModelRequest.output`. The Anthropic encoder puts that schema in [output_config.format](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) alongside effort. Use `set_strict_input` independently on each [strict tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use). Other tools keep their existing declarations. Choose compatible models and [schemas](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules). The encoder preserves the supplied schema and leaves provider-specific compatibility checks to the service.
+
+Feed the completed response to `apply_reply`. An end-of-turn answer is read using the original output schema. Only a tool stop can present proposals. Match each proposal to its registered tool, check authority and pass the arguments to `run_tool`. It uses the tool's original reader before invoking that handler. A bad field in either path returns `AnswerInvalid` with its schema fault. Each call is checked separately. The harness controls whether to dispatch a batch.
+
+Preserve [schema enforcement failures](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/troubleshooting) as `SchemaEnforcementFailed` with usage. Treat any partial text as private diagnostics. A failure supplies neither a completed answer nor tool calls. The codec never retries.
+
+### Require a schema for one tool <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/strict_lookup.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/schema.{build_schema, field, integer_schema}
+import dream_agent/tool.{
+  type Tool, type ToolCall, type ToolFailure, type ToolOutput, set_read_only,
+  set_strict_input, tool,
+}
+
+pub fn strict_lookup(
+  read: fn(Int, ToolCall, services) -> Result(ToolOutput, ToolFailure),
+) -> Tool(services) {
+  let input = {
+    use number <- field("number", integer_schema(), "Order number")
+    build_schema(number)
+  }
+  tool(name: "lookup", description: "Look up an order", input:, run: read)
+  |> set_read_only
+  |> set_strict_input
 }
 ```

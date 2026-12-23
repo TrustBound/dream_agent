@@ -4,6 +4,7 @@
 
 ### Added
 
+- Encode Anthropic structured replies and per-tool strict inputs while retaining local schema checks. Exhaustive matches on tool definitions and stop reasons must handle `StrictToolDefinition` and `SchemaEnforcementFailed` respectively.
 - Preserve opaque Anthropic signatures and redacted blocks across authorized private journal round trips.
 - Read streamed Anthropic text and tool replies with explicit stop reasons and cumulative usage.
 - Encode streamed Anthropic Messages requests with typed tool definitions and correlated observations.
