@@ -7,6 +7,7 @@ gleam build --warnings-as-errors
 gleam export package-interface --out build/interface.json
 sh .github/scripts/check-hidden-types.sh build/interface.json
 gleam test
+python3 scripts/check-storage.py
 gleam run -m dream_snippets
 gleam docs build
 sh scripts/standards.sh

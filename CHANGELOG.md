@@ -4,6 +4,8 @@
 
 ### Added
 
+- Add the first Dream Migrate SQL file for sessions, runs, ownership and journal steps. Preserve start facts and permit a single finish.
+
 - Validate pinned stage results and collect typed input independently of authorization.
 - Validate complete tool batches and return the next model request with results in proposal order.
 - Read typed model answers and expose unexecuted tool requests in order.

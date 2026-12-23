@@ -4,6 +4,10 @@
 
 ## Usage
 
+Standalone turns require no database. For durable integration, the package includes the Dream Migrate file `priv/migrations/1_sessions_runs_steps.sql`. The host controls migration and supplies the effective session order, run driver, definition version and authority. Create the run tree and its root in the same transaction. Its actual root is checked at commit. Store the initial step payload reference separately from its eventual result reference. A finish can supply the result and finish time once. Removing a body leaves the journal fact intact.
+
+Keep the organization predicate in each user query. Bind `dream_agent.organization` transaction-locally on connections without superuser or row-security bypass privileges. Only the trusted `agent_runtime` role with transaction-local `dream_agent.scope` set to `runtime` receives the cross-organization path. The application provisions its roles and grants. The schema alone does not dispatch work or enforce a worker lease. See [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
+
 One dollar is 1,000,000 microdollars. Add charges before converting. The sample conversion counts whole credits and discards a partial credit by integer division. Supply a different function to choose different rounding. Persist the original amount alongside the converted result for audit.
 
 ## Examples
