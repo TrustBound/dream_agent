@@ -49,3 +49,39 @@ fn cost_to_credits(cost: Microdollars) -> Int {
   microdollars_to_int(cost) / 10_000
 }
 ```
+
+Supply disjoint ordinary input, output, cache write and cache read counts. Rates are illustrative and belong to your application. The calculation rounds up each category to whole microdollars. Preserve the price and version alongside each receipt. A missing price leaves the cost unknown. This helper prices tokens only. Track other charges separately.
+
+### Configure a versioned price table <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/rates.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/money.{dollars, microdollars}
+import dream_agent/usage.{type Prices, per_million, price, prices, set_price}
+
+pub fn rates() -> Prices {
+  prices(version: "catalog-v1")
+  |> set_price(
+    provider: "example",
+    model: "demo",
+    price: price(
+      input: per_million(dollars(3)),
+      output: per_million(dollars(15)),
+      cache_write: per_million(microdollars(3_750_000)),
+      cache_read: per_million(microdollars(300_000)),
+    ),
+  )
+}
+```
+
+### Distinguish unknown cost from a free request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/receipt.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/usage.{type Cost, Usage, prices, usage_to_cost}
+
+pub fn receipt() -> Cost {
+  let usage = Usage(10, 2, 0, 0, 1, 0)
+  let table = prices(version: "catalog-v1")
+  usage_to_cost(usage, table, provider: "example", model: "demo")
+  // -> PriceNotSet("example", "demo", "catalog-v1", usage)
+}
+```

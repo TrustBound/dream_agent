@@ -4,6 +4,7 @@
 
 ### Added
 
+- Price usage by provider, model and price version, with separate cache rates.
 - Store and add signed integer microdollars.
 - Display exact charges including fractions of a cent.
 - Keep a caller-defined unit and conversion version with the result.
