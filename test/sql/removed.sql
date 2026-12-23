@@ -3,7 +3,10 @@ BEGIN
   IF EXISTS (
     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relname LIKE 'agent\_%'
-  ) OR to_regprocedure('agent_guard_step()') IS NOT NULL THEN
+  ) OR EXISTS (
+    SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.proname LIKE 'agent\_%'
+  ) THEN
     RAISE EXCEPTION 'The rollback left storage objects behind';
   END IF;
 END
