@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Round-trip typed message parts, provider data and tool outcomes through private journal JSON.
 - Decode JSON against the same closed schema and locate failures by field and array index.
 - Generate JSON Schema for typed records, optional fields, lists and string enums.
 - Price usage by provider, model and price version, with separate cache rates.

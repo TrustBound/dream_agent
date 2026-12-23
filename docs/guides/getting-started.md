@@ -165,3 +165,44 @@ pub fn answers() -> Result(Int, Error(AgentError)) {
   parse_input("{\"amount_cents\":250}", using: schema)
 }
 ```
+
+Use the journal codec for private message content. Keep provenance and authorization alongside the payload. Provider matching prevents accidental routing across adapters. It conveys no read permission. JSON objects retain their values and may change key order. Preserve signed bytes inside strings. A Notice remains data from its source and an OutcomeUnknown still requires evidence.
+
+### Read a provider item <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/provider.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/message.{create_provider_data, get_provider_payload}
+import gleam/json.{type Json, string}
+import gleam/option.{type Option}
+
+pub fn provider() -> Option(#(String, Json)) {
+  let data =
+    create_provider_data(
+      provider: "example",
+      kind: "signature",
+      payload: string("abc"),
+    )
+  get_provider_payload(data, for: "example")
+}
+```
+
+### Round-trip a message <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/journal.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/message.{
+  type Message, AssistantMessage, AssistantText, ToolUse, deserialize_message,
+  serialize_message,
+}
+import dream_errors.{type Error}
+import gleam/json.{object}
+
+pub fn journal() -> Result(Message, Error(AgentError)) {
+  AssistantMessage([
+    AssistantText("Checking"),
+    ToolUse("c1", "lookup", object([])),
+  ])
+  |> serialize_message
+  |> deserialize_message
+}
+```

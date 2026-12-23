@@ -2,6 +2,7 @@
 
 import dream_agent/failure.{type ConfigFault, type SchemaFault}
 import dream_agent/identity.{type RunId}
+import gleam/json.{type DecodeError}
 import gleam/option.{type Option}
 
 /// The original cause carried inside a shared Dream error.
@@ -16,4 +17,6 @@ pub type Reason {
   ConfigInvalid(ConfigFault)
   /// An answer failed validation against its typed schema.
   AnswerInvalid(SchemaFault)
+  /// A stored message is malformed or contains an unsupported part.
+  MessageInvalid(DecodeError)
 }
