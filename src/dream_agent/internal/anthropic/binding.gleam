@@ -14,9 +14,23 @@ import gleam/json.{type Json, object, parse, to_string}
 import gleam/option.{Some}
 import gleam/result.{map_error, try}
 
-pub const provider_name = "anthropic"
+pub type Endpoint {
+  Direct
+  Bedrock
+}
 
-pub fn create_signed_part(summary: String, signature: String) -> AssistantPart {
+pub fn get_provider_name(endpoint: Endpoint) -> String {
+  case endpoint {
+    Direct -> "anthropic"
+    Bedrock -> "bedrock"
+  }
+}
+
+pub fn create_signed_part(
+  summary: String,
+  signature: String,
+  endpoint: Endpoint,
+) -> AssistantPart {
   let payload =
     object([
       #("thinking", json.string(summary)),
@@ -25,16 +39,16 @@ pub fn create_signed_part(summary: String, signature: String) -> AssistantPart {
   Reasoning(
     summary,
     create_provider_data(
-      provider: provider_name,
+      provider: get_provider_name(endpoint),
       kind: "signed_thinking",
       payload:,
     ),
   )
 }
 
-pub fn create_redacted_part(data: String) -> AssistantPart {
+pub fn create_redacted_part(data: String, endpoint: Endpoint) -> AssistantPart {
   ProviderItem(create_provider_data(
-    provider: provider_name,
+    provider: get_provider_name(endpoint),
     kind: "redacted_thinking",
     payload: json.string(data),
   ))
@@ -43,8 +57,9 @@ pub fn create_redacted_part(data: String) -> AssistantPart {
 pub fn build_signed_block(
   summary: String,
   data: ProviderData,
+  endpoint: Endpoint,
 ) -> Result(Json, ProviderFailure) {
-  case get_provider_payload(data, for: provider_name) {
+  case get_provider_payload(data, for: get_provider_name(endpoint)) {
     Some(#("signed_thinking", payload)) ->
       restore_signed_block(summary, payload)
     _ -> Error(InvalidRequest(UnsupportedReasoning))
@@ -53,8 +68,9 @@ pub fn build_signed_block(
 
 pub fn build_redacted_block(
   data: ProviderData,
+  endpoint: Endpoint,
 ) -> Result(Json, ProviderFailure) {
-  case get_provider_payload(data, for: provider_name) {
+  case get_provider_payload(data, for: get_provider_name(endpoint)) {
     Some(#("redacted_thinking", payload)) -> restore_redacted_block(payload)
     _ -> Error(InvalidRequest(UnsupportedProviderItem))
   }

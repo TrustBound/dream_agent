@@ -2,7 +2,7 @@
 //// performs no network operation and grants no authority to invoke a tool.
 
 import dream_agent/failure.{type ProviderFailure}
-import dream_agent/internal/anthropic/binding.{provider_name}
+import dream_agent/internal/anthropic/binding.{Direct, get_provider_name}
 import dream_agent/internal/anthropic/request.{serialize_body}
 import dream_agent/internal/anthropic/response.{
   type State, apply_event, create_state,
@@ -58,7 +58,7 @@ pub opaque type ResponseStream {
 /// }
 /// ```
 pub fn create_anthropic_model(id: String) -> Model {
-  Model(provider_name, id, ModelOptions([]))
+  Model(get_provider_name(Direct), id, ModelOptions([]))
 }
 
 /// Encode the streaming request body using the supplied output budget.
@@ -101,7 +101,7 @@ pub fn create_anthropic_model(id: String) -> Model {
 pub fn serialize_request(
   request: ModelRequest,
 ) -> Result(String, ProviderFailure) {
-  serialize_body(request)
+  serialize_body(request, Direct)
 }
 
 /// Begin a response. Only trusted code should receive the unchecked deltas.
@@ -130,7 +130,10 @@ pub fn serialize_request(
 pub fn create_response_stream(
   events events: Subject(ModelEvent),
 ) -> ResponseStream {
-  ResponseStream(create_event_stream(create_state(events), handle: apply_event))
+  ResponseStream(create_event_stream(
+    create_state(events, Direct),
+    handle: apply_event,
+  ))
 }
 
 /// Supply one transport fragment. Events may cross any byte boundary.

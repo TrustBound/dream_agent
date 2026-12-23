@@ -6,12 +6,13 @@ import dream_agent/failure.{
 }
 import dream_agent/provider.{type ServerEvent}
 import dream_agent/usage.{type Usage, Usage}
+import gleam/bit_array.{from_string}
 import gleam/dict.{is_empty}
 import gleam/dynamic/decode.{
   type Decoder, at, bool, dict, dynamic, failure, field, int, list, map,
   optional, optional_field, string, success, then,
 }
-import gleam/json.{parse}
+import gleam/json.{parse_bits}
 import gleam/option.{type Option, None}
 import gleam/result.{map_error, try}
 
@@ -50,13 +51,17 @@ pub type Fragment {
 }
 
 pub fn parse_event(event: ServerEvent) -> Result(Event, ProviderFailure) {
-  use #(kind, value) <- try(
-    parse(event.data, build_event_decoder()) |> map_error(InvalidProviderData),
-  )
+  use #(kind, value) <- try(parse_message(from_string(event.data)))
   case event.name == kind {
     True -> Ok(value)
     False -> Error(ResponseUnreadable("Event name does not match its payload"))
   }
+}
+
+pub fn parse_message(
+  data: BitArray,
+) -> Result(#(String, Event), ProviderFailure) {
+  parse_bits(data, build_event_decoder()) |> map_error(InvalidProviderData)
 }
 
 fn build_event_decoder() -> Decoder(#(String, Event)) {

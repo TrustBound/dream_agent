@@ -6,7 +6,7 @@ import dream_agent/failure.{
   UnsupportedDocument,
 }
 import dream_agent/internal/anthropic/binding.{
-  build_redacted_block, build_signed_block,
+  type Endpoint, build_redacted_block, build_signed_block,
 }
 import dream_agent/message.{
   type AssistantPart, type ResultPart, type ToolOutcome, type ToolResult,
@@ -20,7 +20,11 @@ import gleam/list.{append, try_map}
 import gleam/result.{try}
 
 pub fn build_text(text: String) -> Json {
-  object([#("type", string("text")), #("text", string(text))])
+  build_text_block(text, [])
+}
+
+pub fn build_text_block(text: String, settings: List(#(String, Json))) -> Json {
+  object([#("type", string("text")), #("text", string(text)), ..settings])
 }
 
 pub fn user_to_block(part: UserPart) -> Result(Json, ProviderFailure) {
@@ -34,6 +38,7 @@ pub fn user_to_block(part: UserPart) -> Result(Json, ProviderFailure) {
 
 pub fn assistant_to_block(
   part: AssistantPart,
+  endpoint: Endpoint,
 ) -> Result(Json, ProviderFailure) {
   case part {
     AssistantText(text) -> Ok(build_text(text))
@@ -46,8 +51,8 @@ pub fn assistant_to_block(
           #("input", arguments),
         ]),
       )
-    Reasoning(summary, data) -> build_signed_block(summary, data)
-    ProviderItem(data) -> build_redacted_block(data)
+    Reasoning(summary, data) -> build_signed_block(summary, data, endpoint)
+    ProviderItem(data) -> build_redacted_block(data, endpoint)
   }
 }
 

@@ -5,9 +5,11 @@ import dream_agent/failure.{
   type ProviderFailure, InvalidRequest, ProviderMismatch, StateMismatch,
   UnsupportedCache, UnsupportedContext, UnsupportedModelOptions,
 }
-import dream_agent/internal/anthropic/binding.{provider_name}
+import dream_agent/internal/anthropic/binding.{
+  type Endpoint, Bedrock, Direct, get_provider_name,
+}
 import dream_agent/internal/anthropic/content.{
-  assistant_to_block, build_text, result_to_block, user_to_block,
+  assistant_to_block, build_text_block, result_to_block, user_to_block,
 }
 import dream_agent/internal/provider/correlation.{
   type Pending, apply_results, get_calls, require_complete,
@@ -17,16 +19,16 @@ import dream_agent/message.{
   AssistantMessage, ToolResultMessage, UserMessage,
 }
 import dream_agent/provider.{
-  type Effort, type InstructionBlock, type ModelRequest, type ToolDefinition,
-  CurrentInstructions, HighEffort, LowEffort, MaximumEffort, MediumEffort,
-  ModelOptions, NoCache, ServerContext, StableInstructions, StrictToolDefinition,
-  ToolDefinition,
+  type CachePolicy, type Effort, type InstructionBlock, type ModelRequest,
+  type ToolDefinition, CurrentInstructions, HighEffort, LongCache, LowEffort,
+  MaximumEffort, MediumEffort, ModelOptions, NoCache, ServerContext, ShortCache,
+  StableInstructions, StrictToolDefinition, ToolDefinition,
 }
 import gleam/dict.{new}
 import gleam/json.{
-  type Json, array, bool, int, object, preprocessed_array, string, to_string,
+  type Json, bool, int, object, preprocessed_array, string, to_string,
 }
-import gleam/list.{append, flatten, partition, reverse, try_fold, try_map}
+import gleam/list.{append, flatten, map, partition, reverse, try_fold, try_map}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 
@@ -35,45 +37,73 @@ type Transcript {
     messages: List(Json),
     user_blocks: List(List(Json)),
     pending: Pending,
+    endpoint: Endpoint,
   )
 }
 
+type Fields =
+  List(#(String, Json))
+
 pub fn serialize_body(
   request: ModelRequest,
+  endpoint: Endpoint,
 ) -> Result(String, ProviderFailure) {
-  use _ <- try(validate_request(request))
+  use _ <- try(validate_request(request, endpoint))
   use transcript <- try(try_fold(
     request.messages,
-    Transcript([], [], new()),
+    Transcript([], [], new(), endpoint),
     apply_message,
   ))
   use _ <- try(require_complete(transcript.pending))
   let messages = reverse(add_user_message(transcript))
   let fields = [
-    #("model", string(request.model.id)),
-    #("max_tokens", int(request.max_output_tokens)),
-    #("stream", bool(True)),
     #("output_config", build_output_config(request.effort, request.output)),
-    ..build_fields(request.tools, request.instructions, messages)
+    ..build_fields(request, messages)
   ]
-  Ok(to_string(object(fields)))
+  let parameters = build_parameters(request, endpoint)
+  Ok(to_string(object(append(parameters, fields))))
 }
 
-fn validate_request(request: ModelRequest) -> Result(Nil, ProviderFailure) {
-  case request.model.provider == provider_name {
-    False -> Error(ProviderMismatch)
-    True -> validate_settings(request)
+fn build_parameters(request: ModelRequest, endpoint: Endpoint) -> Fields {
+  let tokens = #("max_tokens", int(request.max_output_tokens))
+  case endpoint {
+    Direct -> [
+      #("model", string(request.model.id)),
+      tokens,
+      #("stream", bool(True)),
+    ]
+    Bedrock -> [#("anthropic_version", string("bedrock-2023-05-31")), tokens]
   }
 }
 
-fn validate_settings(request: ModelRequest) -> Result(Nil, ProviderFailure) {
-  case request.state, request.model.options, request.cache, request.context {
-    Some(_), _, _, _ -> Error(StateMismatch)
-    _, ModelOptions([_, ..]), _, _ ->
+fn validate_request(
+  request: ModelRequest,
+  endpoint: Endpoint,
+) -> Result(Nil, ProviderFailure) {
+  case request.model.provider == get_provider_name(endpoint) {
+    False -> Error(ProviderMismatch)
+    True -> validate_settings(request, endpoint)
+  }
+}
+
+fn validate_settings(
+  request: ModelRequest,
+  endpoint: Endpoint,
+) -> Result(Nil, ProviderFailure) {
+  case
+    request.state,
+    request.model.options,
+    endpoint,
+    request.cache,
+    request.context
+  {
+    Some(_), _, _, _, _ -> Error(StateMismatch)
+    _, ModelOptions([_, ..]), _, _, _ ->
       Error(InvalidRequest(UnsupportedModelOptions))
-    _, _, NoCache, ServerContext(False, False) -> Ok(Nil)
-    _, _, NoCache, _ -> Error(InvalidRequest(UnsupportedContext))
-    _, _, _, _ -> Error(InvalidRequest(UnsupportedCache))
+    _, _, Direct, ShortCache, _ | _, _, Direct, LongCache, _ ->
+      Error(InvalidRequest(UnsupportedCache))
+    _, _, _, _, ServerContext(False, False) -> Ok(Nil)
+    _, _, _, _, _ -> Error(InvalidRequest(UnsupportedContext))
   }
 }
 
@@ -101,30 +131,30 @@ fn effort_to_string(effort: Effort) -> String {
   }
 }
 
-fn build_fields(
-  tools: List(ToolDefinition),
-  instructions: List(InstructionBlock),
-  messages: List(Json),
-) -> List(#(String, Json)) {
+fn build_fields(request: ModelRequest, messages: List(Json)) -> Fields {
   [#("messages", preprocessed_array(messages))]
-  |> add_instructions(instructions)
-  |> add_tools(tools)
+  |> add_instructions(request.instructions, request.cache)
+  |> add_tools(request.tools, request.cache)
 }
 
 fn add_tools(
-  fields: List(#(String, Json)),
+  fields: Fields,
   tools: List(ToolDefinition),
-) -> List(#(String, Json)) {
+  cache: CachePolicy,
+) -> Fields {
   case tools {
     [] -> fields
-    _ -> [#("tools", array(tools, tool_to_json)), ..fields]
+    _ -> [
+      #("tools", preprocessed_array(build_prefix(tools, cache, build_tool))),
+      ..fields
+    ]
   }
 }
 
-fn tool_to_json(tool: ToolDefinition) -> Json {
+fn build_tool(tool: ToolDefinition, checkpoint: Fields) -> Json {
   let settings = case tool {
-    ToolDefinition(..) -> []
-    StrictToolDefinition(..) -> [#("strict", bool(True))]
+    ToolDefinition(..) -> checkpoint
+    StrictToolDefinition(..) -> [#("strict", bool(True)), ..checkpoint]
   }
   object([
     #("name", string(tool.name)),
@@ -135,18 +165,49 @@ fn tool_to_json(tool: ToolDefinition) -> Json {
 }
 
 fn add_instructions(
-  fields: List(#(String, Json)),
+  fields: Fields,
   instructions: List(InstructionBlock),
-) -> List(#(String, Json)) {
+  cache: CachePolicy,
+) -> Fields {
   case instructions {
     [] -> fields
-    _ -> [#("system", build_system(instructions)), ..fields]
+    _ -> [#("system", build_system(instructions, cache)), ..fields]
   }
 }
 
-fn build_system(instructions: List(InstructionBlock)) -> Json {
+fn build_system(
+  instructions: List(InstructionBlock),
+  cache: CachePolicy,
+) -> Json {
   let #(stable, current) = partition(instructions, is_stable)
-  array(append(stable, current), instruction_to_json)
+  let prefix = build_prefix(stable, cache, build_instruction)
+  preprocessed_array(append(prefix, map(current, build_instruction(_, []))))
+}
+
+// Only the last item in a reusable prefix gets a checkpoint. Never put one
+// on the changing suffix, a user message or an empty section.
+fn build_prefix(
+  items: List(item),
+  cache: CachePolicy,
+  encode: fn(item, Fields) -> Json,
+) -> List(Json) {
+  case reverse(items) {
+    [] -> []
+    [last, ..rest] ->
+      reverse([
+        encode(last, build_checkpoint(cache)),
+        ..map(rest, encode(_, []))
+      ])
+  }
+}
+
+fn build_checkpoint(cache: CachePolicy) -> Fields {
+  case cache {
+    NoCache -> []
+    ShortCache | LongCache -> [
+      #("cache_control", object([#("type", string("ephemeral"))])),
+    ]
+  }
 }
 
 fn is_stable(block: InstructionBlock) -> Bool {
@@ -156,9 +217,10 @@ fn is_stable(block: InstructionBlock) -> Bool {
   }
 }
 
-fn instruction_to_json(block: InstructionBlock) -> Json {
+fn build_instruction(block: InstructionBlock, checkpoint: Fields) -> Json {
   case block {
-    StableInstructions(text) | CurrentInstructions(text) -> build_text(text)
+    StableInstructions(text) | CurrentInstructions(text) ->
+      build_text_block(text, checkpoint)
   }
 }
 
@@ -186,12 +248,13 @@ fn add_assistant_message(
   parts: List(AssistantPart),
 ) -> Result(Transcript, ProviderFailure) {
   use _ <- try(require_complete(transcript.pending))
-  use blocks <- try(try_map(parts, assistant_to_block))
+  use blocks <- try(try_map(parts, assistant_to_block(_, transcript.endpoint)))
   use pending <- try(get_calls(parts))
   Ok(Transcript(
     [create_message("assistant", blocks), ..add_user_message(transcript)],
     [],
     pending,
+    transcript.endpoint,
   ))
 }
 
