@@ -2,23 +2,45 @@
 //// Keep the field sequence independent of field values. Field callbacks
 //// describe structure and construct records. They must be pure.
 
-import dream_agent/error.{type AgentError, AgentError, ConfigInvalid}
+import dream_agent/error.{
+  type AgentError, AgentError, AnswerInvalid, ConfigInvalid,
+}
 import dream_agent/failure.{
-  type ConfigFault, DuplicateChoice, DuplicateField, InvalidFieldContinuation,
+  type ConfigFault, type PathPart, ChangedDefinition, DuplicateChoice,
+  DuplicateField, Field, Index, InvalidFieldContinuation, MalformedJson,
+  MissingField, SchemaFault, UnexpectedField, UnknownChoice, WrongType,
 }
 import dream_errors.{type Error, Invalid}
-import gleam/json.{type Json, array, bool, object, string}
-import gleam/list.{filter_map, map, try_map}
-import gleam/option.{type Option, None}
+import gleam/dict.{type Dict, from_list, get, keys}
+import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode.{
+  type Decoder, dict, dynamic, int, list, run, string as text,
+}
+import gleam/json.{type Json, array, bool, object, parse, string}
+import gleam/list.{filter_map, map, reverse, sort, try_map}
+import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error, try}
 import gleam/set.{type Set, contains, insert, new}
+import gleam/string.{compare}
 
 /// A definition whose type parameter is the value described by its fields.
 /// The internal witness lets a field continuation produce the next field.
 /// It is never a default for absent input or a value sent to a provider.
 pub opaque type Schema(value) {
   /// Keep a construction witness separate from the emitted definition.
-  Schema(witness: value, shape: Shape)
+  Schema(witness: value, shape: Shape, reader: Reader(value))
+}
+
+/// Detailed location and cause of an invalid input.
+pub type SchemaFault =
+  failure.SchemaFault
+
+type Properties =
+  Dict(String, Dynamic)
+
+type Reader(value) {
+  Value(fn(Dynamic) -> Result(value, SchemaFault))
+  Record(fn(Properties) -> Result(value, SchemaFault), Set(String))
 }
 
 type Shape {
@@ -66,7 +88,7 @@ type Property {
 /// }
 /// ```
 pub fn string_schema() -> Schema(String) {
-  Schema("", TextValue)
+  Schema("", TextValue, Value(parse_value(_, text)))
 }
 
 /// Describe a whole number.
@@ -96,7 +118,7 @@ pub fn string_schema() -> Schema(String) {
 /// }
 /// ```
 pub fn integer_schema() -> Schema(Int) {
-  Schema(0, IntegerValue)
+  Schema(0, IntegerValue, Value(parse_value(_, int)))
 }
 
 /// Pair each wire label with the typed value it represents.
@@ -124,7 +146,13 @@ pub fn enum_schema(
   first: #(String, value),
   more: List(#(String, value)),
 ) -> Schema(value) {
-  Schema(first.1, Choices([first.0, ..map(more, get_label)]))
+  let choices = [first, ..more]
+  let values = from_list(choices)
+  Schema(
+    first.1,
+    Choices(map(choices, get_label)),
+    Value(parse_choice(_, values)),
+  )
 }
 
 /// Describe an array using the supplied element definition.
@@ -149,7 +177,7 @@ pub fn enum_schema(
 /// }
 /// ```
 pub fn list_schema(element: Schema(value)) -> Schema(List(value)) {
-  Schema([], Items(element.shape))
+  Schema([], Items(element.shape), Value(parse_array(_, element)))
 }
 
 /// Add a required field. Use its value only to construct the final record.
@@ -185,7 +213,8 @@ pub fn field(
   next: fn(value) -> Schema(record),
 ) -> Schema(record) {
   let property = Property(name, description, schema.shape, Required)
-  add_field(next(schema.witness), property)
+  let tail = next(schema.witness)
+  add_field(tail, property, parse_required(_, name, schema, next, tail.shape))
 }
 
 /// Declare an optional property. Missing and null are distinct in JSON.
@@ -221,7 +250,8 @@ pub fn add_optional_field(
   next: fn(Option(value)) -> Schema(record),
 ) -> Schema(record) {
   let property = Property(name, description, schema.shape, Optional)
-  add_field(next(None), property)
+  let tail = next(None)
+  add_field(tail, property, parse_optional(_, name, schema, next, tail.shape))
 }
 
 /// Finish an object, closing it to properties outside the declaration.
@@ -251,7 +281,7 @@ pub fn add_optional_field(
 /// }
 /// ```
 pub fn build_schema(record: record) -> Schema(record) {
-  Schema(record, Fields([]))
+  Schema(record, Fields([]), Record(fn(_) { Ok(record) }, new()))
 }
 
 /// Encode a schema for an adapter. Ambiguous names and invalid field
@@ -276,6 +306,178 @@ pub fn schema_to_json(
   |> map_error(config_fault_to_error)
 }
 
+/// Parse JSON using the same closed definition sent to the provider.
+/// Missing optional keys become None. Present values must match their types.
+/// Inspect AnswerInvalid for a path and cause. Keep diagnostics private.
+///
+/// ### Read a typed answer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/answers.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/schema.{build_schema, field, integer_schema, parse_input}
+/// import dream_errors.{type Error}
+///
+/// pub fn answers() -> Result(Int, Error(AgentError)) {
+///   let schema = {
+///     use amount <- field("amount_cents", integer_schema(), "Amount in cents")
+///     build_schema(amount)
+///   }
+///   parse_input("{\"amount_cents\":250}", using: schema)
+/// }
+/// ```
+pub fn parse_input(
+  input: String,
+  using schema: Schema(value),
+) -> Result(value, Error(AgentError)) {
+  use _definition <- try(schema_to_json(schema))
+  use data <- try(
+    parse(input, dynamic)
+    |> map_error(MalformedJson)
+    |> map_error(SchemaFault([], _))
+    |> map_error(schema_fault_to_error),
+  )
+  parse_data(data, schema) |> map_error(schema_fault_to_error)
+}
+
+fn schema_fault_to_error(fault: SchemaFault) -> Error(AgentError) {
+  Invalid("Invalid schema input", AgentError(None, None, AnswerInvalid(fault)))
+}
+
+fn parse_value(
+  data: Dynamic,
+  decoder: Decoder(value),
+) -> Result(value, SchemaFault) {
+  run(data, decoder) |> map_error(WrongType) |> map_error(SchemaFault([], _))
+}
+
+fn parse_data(
+  data: Dynamic,
+  schema: Schema(value),
+) -> Result(value, SchemaFault) {
+  case schema.reader {
+    Value(read) -> read(data)
+    Record(read, names) -> parse_object(data, names, read)
+  }
+}
+
+fn parse_choice(
+  data: Dynamic,
+  choices: Dict(String, value),
+) -> Result(value, SchemaFault) {
+  use label <- try(parse_value(data, text))
+  case get(choices, label) {
+    Ok(value) -> Ok(value)
+    Error(Nil) -> Error(SchemaFault([], UnknownChoice))
+  }
+}
+
+fn parse_array(
+  data: Dynamic,
+  element: Schema(value),
+) -> Result(List(value), SchemaFault) {
+  use items <- try(parse_value(data, list(dynamic)))
+  parse_items(items, element, 0, [])
+}
+
+fn parse_items(
+  items: List(Dynamic),
+  element: Schema(value),
+  index: Int,
+  values: List(value),
+) -> Result(List(value), SchemaFault) {
+  case items {
+    [] -> Ok(reverse(values))
+    [item, ..rest] -> {
+      use value <- try(
+        parse_data(item, element) |> map_error(add_location(_, Index(index))),
+      )
+      parse_items(rest, element, index + 1, [value, ..values])
+    }
+  }
+}
+
+fn add_location(fault: SchemaFault, part: PathPart) -> SchemaFault {
+  SchemaFault(..fault, path: [part, ..fault.path])
+}
+
+fn parse_object(
+  data: Dynamic,
+  allowed: Set(String),
+  read: fn(Properties) -> Result(value, SchemaFault),
+) -> Result(value, SchemaFault) {
+  use fields <- try(parse_value(data, dict(text, dynamic)))
+  use Nil <- try(validate_fields(sort(keys(fields), compare), allowed))
+  read(fields)
+}
+
+fn validate_fields(
+  names: List(String),
+  allowed: Set(String),
+) -> Result(Nil, SchemaFault) {
+  case names {
+    [] -> Ok(Nil)
+    [name, ..rest] -> validate_field(name, rest, allowed)
+  }
+}
+
+fn validate_field(
+  name: String,
+  rest: List(String),
+  allowed: Set(String),
+) -> Result(Nil, SchemaFault) {
+  case contains(allowed, name) {
+    True -> validate_fields(rest, allowed)
+    False -> Error(SchemaFault([Field(name)], UnexpectedField))
+  }
+}
+
+fn parse_required(
+  fields: Properties,
+  name: String,
+  schema: Schema(value),
+  next: fn(value) -> Schema(record),
+  expected: Shape,
+) -> Result(record, SchemaFault) {
+  case get(fields, name) {
+    Error(Nil) -> Error(SchemaFault([Field(name)], MissingField))
+    Ok(input) -> {
+      use value <- try(
+        parse_data(input, schema) |> map_error(add_location(_, Field(name))),
+      )
+      parse_record(fields, next(value), expected)
+    }
+  }
+}
+
+fn parse_optional(
+  fields: Properties,
+  name: String,
+  schema: Schema(value),
+  next: fn(Option(value)) -> Schema(record),
+  expected: Shape,
+) -> Result(record, SchemaFault) {
+  case get(fields, name) {
+    Error(Nil) -> parse_record(fields, next(None), expected)
+    Ok(input) -> {
+      use value <- try(
+        parse_data(input, schema) |> map_error(add_location(_, Field(name))),
+      )
+      parse_record(fields, next(Some(value)), expected)
+    }
+  }
+}
+
+fn parse_record(
+  fields: Properties,
+  tail: Schema(record),
+  expected: Shape,
+) -> Result(record, SchemaFault) {
+  case tail.reader {
+    Record(read, _) if tail.shape == expected -> read(fields)
+    _ -> Error(SchemaFault([], ChangedDefinition))
+  }
+}
+
 fn config_fault_to_error(reason: ConfigFault) -> Error(AgentError) {
   Invalid(
     "Invalid schema definition",
@@ -287,10 +489,21 @@ fn get_label(choice: #(String, value)) -> String {
   choice.0
 }
 
-fn add_field(schema: Schema(record), property: Property) -> Schema(record) {
+fn add_field(
+  schema: Schema(record),
+  property: Property,
+  read: fn(Properties) -> Result(record, SchemaFault),
+) -> Schema(record) {
   case schema.shape {
     Fields(properties) ->
-      Schema(..schema, shape: Fields([property, ..properties]))
+      Schema(
+        ..schema,
+        shape: Fields([property, ..properties]),
+        reader: Record(
+          read,
+          set.from_list(map([property, ..properties], get_name)),
+        ),
+      )
     InvalidFields(_) -> schema
     _ -> Schema(..schema, shape: InvalidFields(property.name))
   }
