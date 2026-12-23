@@ -770,3 +770,28 @@ pub fn model_answer(
   create_reply(request, result: Ok(answer))
 }
 ```
+
+Use the exact request returned by `get_plan`. A newly created state has a fresh local identity, even with the same reference and an identical public schema. Keep the state and the request together. After recovery, rebuild the request against the pinned definition and check the recorded evidence before constructing a new reply. Keep the original state if `apply_reply` returns an error. Save the successor on success. An immutable copy of an earlier state can still be advanced independently. Your driver owns serialization and duplicate protection.
+
+### Inspect the successor after a reply <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/advance.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/turn.{
+  type Plan, type Reply, type State, apply_reply, get_plan,
+}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn advance(
+  current: State(services, output),
+  reply: Reply,
+) -> Result(Plan(output), Error(AgentError)) {
+  use next <- try(apply_reply(current, reply))
+  get_plan(next)
+}
+```
+
+Inspect the provider stop reason in the harness. A complete turn combines the assistant text in order and passes it to the agent’s output reader. A tool request exposes the proposals in order, with the available declarations. Keep reasoning and provider-specific data out of the final value. Refusals, paused or incomplete generations and inconsistent stop reasons cannot produce a final value. Handle them in the harness. Submitting one as a complete answer returns `IncompatibleAnswer`. A provider error supplied through `create_reply` retains its original typed cause. A local request key changes on every transition, including separate branches from one state.
+
+Answer every proposal exactly once with its call ID and tool name. Include refusals, failures, cancellations and unknown outcomes as individual results. The transition checks the complete set before building a new model request. It restores proposal order and retains the assistant message that requested the batch. A missing, duplicate or foreign result returns `InvalidToolResults` and leaves the batch pending. The harness still owns authorization, dispatch and any external reconciliation.

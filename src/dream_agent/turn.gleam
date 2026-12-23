@@ -2,31 +2,47 @@
 //// responses are private. None of these values represents permission.
 
 import dream_agent/agent.{
-  type Agent, type ModelDefinition, format_input, validate_agent,
+  type Agent, type ModelDefinition, format_input, parse_output, validate_agent,
 }
-import dream_agent/error.{type AgentError}
+import dream_agent/error.{
+  type AgentError, AgentError, agent_error_to_dream_error,
+}
 import dream_agent/identity.{type DefinitionVersion}
-import dream_agent/message.{type Message, type ToolResult, UserMessage, UserText}
+import dream_agent/message.{
+  type AssistantPart, type Message, type ToolResult, AssistantMessage,
+  AssistantText, ToolResultMessage, ToolUse, UserMessage, UserText,
+}
+import dream_agent/outcome.{
+  type ReplyMismatch, IncompatibleAnswer, InvalidStepReply, InvalidToolResults,
+  WrongBranch, WrongExecution, WrongStep,
+}
 import dream_agent/provider.{
   type InstructionBlock, type Model, type ModelResponse, type ToolDefinition,
-  StableInstructions,
+  EndOfTurn, StableInstructions, ToolUseRequested,
 }
 import dream_errors.{type Error}
+import gleam/dict.{type Dict, from_list, get}
+import gleam/erlang/reference.{type Reference, new}
 import gleam/json.{type Json}
-import gleam/list.{map}
-import gleam/option.{type Option}
+import gleam/list.{append, filter_map, length, map, try_map, unique}
+import gleam/option.{type Option, None}
 import gleam/result.{map as map_result, try}
+import gleam/string.{concat}
 
 /// An immutable local snapshot. The caller owns execution and persistence.
 pub opaque type State(services, output) {
   /// Planning reads an already prepared value and performs no effects.
-  State(pending: Result(Plan(output), Error(AgentError)))
+  Pending(Turn(output))
+  /// Retain the original configuration error for inspection.
+  Unprepared(reason: Error(AgentError))
+  /// A completed turn no longer retains the definition.
+  Complete(value: output)
 }
 
 /// A request couples its work with the only type of answer it accepts.
 pub opaque type StepRequest(work, answer) {
   /// Keep the answer encoder in memory, outside the portable reply.
-  StepRequest(work: work, reference: String, encode: fn(answer) -> Observation)
+  StepRequest(work: work, binding: Binding, encode: fn(answer) -> Observation)
 }
 
 /// The next unit of work, or the typed final value.
@@ -105,11 +121,27 @@ pub type InputAnswer {
 /// A correlated answer or typed error. A reply contains no executable handler.
 pub opaque type Reply {
   /// Only an existing request can produce this envelope.
-  Reply(reference: String, result: Result(Observation, Error(AgentError)))
+  Reply(binding: Binding, result: Result(Observation, Error(AgentError)))
+}
+
+// A local request identity pins the exact prepared definition without copying
+// executable callbacks or private prompt history into the reply.
+type Binding {
+  Binding(execution: String, position: Int, branch: Reference)
+}
+
+type Turn(output) {
+  Turn(
+    binding: Binding,
+    work: ModelWork,
+    proposals: List(ToolProposal),
+    read: fn(String) -> Result(output, Error(AgentError)),
+  )
 }
 
 type Observation {
   ModelAnswer(ModelResponse)
+  ToolAnswers(ToolBatchResult)
 }
 
 /// Prepare the initial request from a typed value and a distinct execution
@@ -137,7 +169,16 @@ pub fn create_state(
   input value: input,
   reference reference: String,
 ) -> State(services, output) {
-  State(create_initial_plan(agent, value, reference))
+  case create_initial_work(agent, value) {
+    Error(reason) -> Unprepared(reason)
+    Ok(work) ->
+      // Only the local state stores the framework callback for typed output.
+      Pending(
+        Turn(Binding(reference, 0, new()), work, [], fn(raw) {
+          parse_output(agent, raw)
+        }),
+      )
+  }
 }
 
 /// Read the same pending work on every inspection of this state.
@@ -162,7 +203,11 @@ pub fn create_state(
 pub fn get_plan(
   state: State(services, output),
 ) -> Result(Plan(output), Error(AgentError)) {
-  state.pending
+  case state {
+    Unprepared(reason) -> Error(reason)
+    Pending(turn) -> Ok(get_pending_plan(turn))
+    Complete(value) -> Ok(Produced(value))
+  }
 }
 
 /// Inspect what the caller needs to resolve, without executing that work.
@@ -205,18 +250,199 @@ pub fn create_reply(
   request: StepRequest(work, answer),
   result result: Result(answer, Error(AgentError)),
 ) -> Reply {
-  Reply(request.reference, map_result(result, request.encode))
+  Reply(request.binding, map_result(result, request.encode))
 }
 
-fn create_initial_plan(
+/// Apply one answer to its own pending state. A mismatched reply cannot
+/// replace a typed failure or advance another turn. Keep the successor as
+/// your current state and serialize concurrent submissions in the driver.
+///
+/// ### Inspect the successor after a reply <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/advance.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/turn.{
+///   type Plan, type Reply, type State, apply_reply, get_plan,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn advance(
+///   current: State(services, output),
+///   reply: Reply,
+/// ) -> Result(Plan(output), Error(AgentError)) {
+///   use next <- try(apply_reply(current, reply))
+///   get_plan(next)
+/// }
+/// ```
+pub fn apply_reply(
+  state: State(services, output),
+  reply: Reply,
+) -> Result(State(services, output), Error(AgentError)) {
+  case state {
+    Unprepared(reason) -> Error(reason)
+    Complete(_) -> Error(create_mismatch(WrongStep))
+    Pending(turn) -> apply_pending(turn, reply)
+  }
+}
+
+fn get_pending_plan(turn: Turn(output)) -> Plan(output) {
+  case turn.proposals {
+    [] -> NeedModel(StepRequest(turn.work, turn.binding, ModelAnswer))
+    proposals ->
+      NeedTools(StepRequest(
+        ToolBatch(proposals, turn.work.tools),
+        turn.binding,
+        ToolAnswers,
+      ))
+  }
+}
+
+fn apply_pending(
+  turn: Turn(output),
+  reply: Reply,
+) -> Result(State(services, output), Error(AgentError)) {
+  use _ <- try(validate_binding(turn.binding, reply.binding))
+  use observation <- try(reply.result)
+  case observation {
+    ModelAnswer(answer) -> apply_model_reply(turn, answer)
+    ToolAnswers(batch) -> apply_tool_results(turn, batch.results)
+  }
+}
+
+fn apply_model_reply(
+  turn: Turn(output),
+  answer: ModelResponse,
+) -> Result(State(services, output), Error(AgentError)) {
+  case answer.stop, filter_map(answer.parts, find_proposal) {
+    EndOfTurn, [] -> apply_final_text(turn, answer.parts)
+    ToolUseRequested, [_, ..] as proposals ->
+      create_tool_turn(turn, answer.parts, proposals)
+    _, _ -> Error(create_mismatch(IncompatibleAnswer))
+  }
+}
+
+fn find_proposal(part: AssistantPart) -> Result(ToolProposal, Nil) {
+  case part {
+    ToolUse(call_id, name, arguments) ->
+      Ok(ToolProposal(call_id, name, arguments))
+    _ -> Error(Nil)
+  }
+}
+
+fn apply_final_text(
+  turn: Turn(output),
+  parts: List(AssistantPart),
+) -> Result(State(services, output), Error(AgentError)) {
+  case filter_map(parts, find_text) {
+    [] -> Error(create_mismatch(IncompatibleAnswer))
+    texts -> map_result(turn.read(concat(texts)), Complete)
+  }
+}
+
+fn find_text(part: AssistantPart) -> Result(String, Nil) {
+  case part {
+    AssistantText(text) -> Ok(text)
+    _ -> Error(Nil)
+  }
+}
+
+fn create_tool_turn(
+  turn: Turn(output),
+  parts: List(AssistantPart),
+  proposals: List(ToolProposal),
+) -> Result(State(services, output), Error(AgentError)) {
+  let calls = map(proposals, get_call_id)
+  case unique(calls) == calls {
+    False -> Error(create_mismatch(IncompatibleAnswer))
+    True -> Ok(create_successor(turn, AssistantMessage(parts), proposals))
+  }
+}
+
+fn get_call_id(proposal: ToolProposal) -> String {
+  proposal.call_id
+}
+
+// Proposals have distinct call IDs. Equal lengths plus a successful lookup
+// for every (ID, name) pair exclude missing, duplicate and foreign entries.
+fn apply_tool_results(
+  turn: Turn(output),
+  results: List(ToolResult),
+) -> Result(State(services, output), Error(AgentError)) {
+  use ordered <- try(validate_results(turn.proposals, results))
+  Ok(create_successor(turn, ToolResultMessage(ordered), []))
+}
+
+fn validate_results(
+  proposals: List(ToolProposal),
+  results: List(ToolResult),
+) -> Result(List(ToolResult), Error(AgentError)) {
+  case length(proposals) == length(results) {
+    False -> Error(create_mismatch(InvalidToolResults))
+    True -> sort_results(proposals, from_list(map(results, result_to_pair)))
+  }
+}
+
+fn result_to_pair(result: ToolResult) -> #(#(String, String), ToolResult) {
+  #(#(result.call_id, result.name), result)
+}
+
+fn sort_results(
+  proposals: List(ToolProposal),
+  indexed: Dict(#(String, String), ToolResult),
+) -> Result(List(ToolResult), Error(AgentError)) {
+  try_map(proposals, find_result(_, indexed))
+}
+
+fn find_result(
+  proposal: ToolProposal,
+  indexed: Dict(#(String, String), ToolResult),
+) -> Result(ToolResult, Error(AgentError)) {
+  case get(indexed, #(proposal.call_id, proposal.name)) {
+    Ok(result) -> Ok(result)
+    Error(Nil) -> Error(create_mismatch(InvalidToolResults))
+  }
+}
+
+fn create_successor(
+  turn: Turn(output),
+  message: Message,
+  proposals: List(ToolProposal),
+) -> State(services, output) {
+  let binding =
+    Binding(turn.binding.execution, turn.binding.position + 1, new())
+  let work =
+    ModelWork(..turn.work, messages: append(turn.work.messages, [message]))
+  Pending(Turn(binding, work, proposals, turn.read))
+}
+
+fn validate_binding(
+  expected: Binding,
+  actual: Binding,
+) -> Result(Nil, Error(AgentError)) {
+  case
+    expected.execution == actual.execution,
+    expected.position == actual.position,
+    expected.branch == actual.branch
+  {
+    False, _, _ -> Error(create_mismatch(WrongExecution))
+    True, False, _ -> Error(create_mismatch(WrongStep))
+    True, True, False -> Error(create_mismatch(WrongBranch))
+    True, True, True -> Ok(Nil)
+  }
+}
+
+fn create_mismatch(cause: ReplyMismatch) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(None, None, InvalidStepReply(cause)))
+}
+
+fn create_initial_work(
   agent: Agent(services, input, output),
   value: input,
-  reference: String,
-) -> Result(Plan(output), Error(AgentError)) {
+) -> Result(ModelWork, Error(AgentError)) {
   use definition <- try(validate_agent(agent))
   use text <- try(format_input(agent, value))
-  let work = create_model_work(definition, [UserMessage([UserText(text)])])
-  Ok(NeedModel(StepRequest(work, reference, ModelAnswer)))
+  Ok(create_model_work(definition, [UserMessage([UserText(text)])]))
 }
 
 fn create_model_work(
