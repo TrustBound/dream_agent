@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Bind review evidence to the exact action and policy visible on a decision.
 - Reload manual and automatic driver choices independently of worker ownership.
 - Plan replay from pinned definitions, current permissions and action evidence without executing effects.
 - Read authorized journal positions in order and fork by immutable source references.
