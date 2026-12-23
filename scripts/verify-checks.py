@@ -57,6 +57,18 @@ def main():
         expect_failure(copy, "a stale example", "README.md:")
         readme.write_text(original)
 
+        expect_type_error(copy, "an amount-only cost cap",
+                          'CostCap(amount: dollars(5))',
+                          ["Incorrect arity", " - mode"],
+                          "import dream_agent/limit.{CostCap}\n"
+                          "import dream_agent/money.{dollars}")
+        expect_type_error(copy, "a converted amount without its spending mode",
+                          'ConvertedCostCap(amount: 500, conversion: conversion('
+                          'unit: "credit", version: "fixture", convert: microdollars_to_int))',
+                          ["Incorrect arity", " - mode"],
+                          "import dream_agent/limit.{ConvertedCostCap}\n"
+                          "import dream_agent/money.{conversion, microdollars_to_int}")
+
         expect_type_error(copy, "a missing managed principal",
                           'StartCommand(agent: helper, input: "read")',
                           ["Incorrect arity", " - by"])

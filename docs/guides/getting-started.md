@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls)
 
 ## Usage
 
@@ -2103,5 +2103,82 @@ pub fn protected_span(
   registry: Registry(services),
 ) -> SpanDescription {
   remove_span_secrets(span, get_secrets(registry))
+}
+```
+
+## Resolve run controls
+
+Supply only the fields an application or run changes. For each field the run takes precedence over the application. The shipped values are depth 3, 20 concurrent agents across the run tree and 50 turns per agent. A per-agent turn override leaves inherited depth and concurrency intact.
+
+A run can supply its own tree budget in place of the application budget. No amount ships with the library. Without either tree budget, require_controls returns BudgetNotSet before a model call, even when an organization has its own cap. Supply all applicable inherited budgets from trusted scope data. A child retains its parent's budget constraints. Keep the same identities across workers, including when two budgets have equal amounts.
+
+Each monetary cap requires ReportedSpend or Reservation. Reported spending can overrun while calls are in flight. A reservation requires a trustworthy upper bound for covered charges. Preserve the versioned conversion when accounting in another unit. Resolution neither reserves money nor chooses a mode. The admission driver must check all scopes together and settle actual usage separately.
+
+### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/limit.{
+  type Shape, apply_limits, create_limits, set_max_concurrent_agents,
+  set_max_depth, set_max_turns,
+}
+
+pub fn run_shape(
+  depth depth: Int,
+  agents agents: Int,
+  turns turns: Int,
+) -> Shape {
+  let defaults =
+    create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
+  create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+}
+```
+
+### Choose a mode for every cost cap <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/limit.{
+  type Cap, type SpendMode, ConvertedCostCap, CostCap, add_cap, create_budget,
+  get_caps,
+}
+import dream_agent/money.{type Conversion, type Microdollars}
+
+pub fn run_budget(
+  amount: Microdollars,
+  mode mode: SpendMode,
+  converted converted: Int,
+  conversion conversion: Conversion,
+  converted_mode selected: SpendMode,
+) -> List(Cap) {
+  create_budget(CostCap(mode:, amount:))
+  |> add_cap(ConvertedCostCap(mode: selected, amount: converted, conversion:))
+  |> get_caps
+}
+```
+
+### Resolve a managed run before admission <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_controls.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{
+  create_config, create_controls, require_controls, set_budget, set_defaults,
+  set_limits, validate_config,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/limit.{
+  type Budget, type InheritedBudget, type Limits, type ResolvedControls,
+}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn managed_controls(
+  tree: Budget,
+  defaults defaults: Limits,
+  overrides run: Limits,
+  inherited inherited: List(InheritedBudget(identity)),
+) -> Result(ResolvedControls(identity), Error(AgentError)) {
+  let settings = create_controls() |> set_limits(defaults) |> set_budget(tree)
+  use registry <- try(
+    create_config() |> set_defaults(settings) |> validate_config,
+  )
+  create_controls() |> set_limits(run) |> require_controls(registry, inherited:)
 }
 ```
