@@ -174,6 +174,8 @@ pub type RateCounter {
 pub type StopReason {
   /// The assistant finished its turn.
   EndOfTurn
+  /// The provider matched a stop sequence.
+  StopSequenceReached
   /// The assistant requested tools.
   ToolUseRequested
   /// Generation stopped at the requested output boundary.

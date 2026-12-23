@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response)
 
 ## Usage
 
@@ -1262,5 +1262,35 @@ pub fn anthropic_request(
     cache_key: "example",
   )
   |> serialize_request
+}
+```
+
+## Read a streamed Anthropic response
+
+Begin a fresh reader for each [Messages response](https://platform.claude.com/docs/en/build-with-claude/streaming). The example uses recorded chunks. With a live transport, feed each incoming byte fragment to `apply_response_chunk`. If the transport fails, propagate that failure. Read the response only after a clean close. Neither an unchecked delta nor a complete content block is a receipt.
+
+Text and tool fragments go to a private diagnostic subject. They can include user data and unvalidated arguments. Never forward them directly to a public feed. A tool proposal requires a final tool stop, a complete message and a valid JSON object. The harness must still check the tool schema, policy and action identity before execution.
+
+The reader checks event types, content positions and the [reported stop reason](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons). It preserves message identity and cumulative usage, preserves completed text on partial stops and never offers a tool from an interrupted turn. Unknown or unsupported block formats produce a typed failure. A failed stream gives no permission to repeat the request.
+
+### Read one streamed Messages response <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/streamed_message.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/anthropic.{
+  apply_response_chunk, create_response_stream, get_response,
+}
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/provider.{type ModelEvent, type ModelResponse}
+import gleam/erlang/process.{type Subject}
+import gleam/list.{try_fold}
+import gleam/result.{try}
+
+pub fn streamed_message(
+  chunks: List(BitArray),
+  events: Subject(ModelEvent),
+) -> Result(ModelResponse, ProviderFailure) {
+  let initial = create_response_stream(events:)
+  use final <- try(try_fold(chunks, initial, apply_response_chunk))
+  get_response(final)
 }
 ```

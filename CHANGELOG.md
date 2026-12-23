@@ -4,6 +4,7 @@
 
 ### Added
 
+- Read streamed Anthropic text and tool replies with explicit stop reasons and cumulative usage.
 - Encode streamed Anthropic Messages requests with typed tool definitions and correlated observations.
 - Build versioned OpenTelemetry span descriptions for agent runs, model calls and tools.
 - Rebuild model history for the current audience and keep the origin of each permitted part.
