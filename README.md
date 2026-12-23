@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Plan replay from pinned definitions, current permissions and action evidence without executing effects.
 - Read authorized journal positions in order and fork by immutable source references.
 - Keep each child attached to its own run tree, including across sessions.
 - Record durable step starts and finish them once under the current run tree lease.

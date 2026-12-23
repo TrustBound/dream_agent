@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch)
 
 ## Usage
 
@@ -911,5 +911,31 @@ import dream_errors.{type Error}
 
 pub fn command_copy(folder: String) -> Result(List(String), Error(AgentError)) {
   run_command(["copy", "--to", folder])
+}
+```
+
+## Plan recovery without dispatch
+
+Read each journal fact under current permissions. Use the original registration and definition version, including the invocation key for workflow steps. Resolve that binding independently against the trusted registry. Pass the resulting access check to `build_replay`. Never accept these facts or grants from an untrusted request.
+
+A finished step with a removed body stays finished. For an interrupted operation, check existing receipts first. `CheckStatus` identifies a read-only lookup. A lookup can be unsupported or inconclusive. Even a provider observation can describe a pending or failed result. Only supply `Confirmed` after the integration verifies the receipt against the organization, action and revision. A matching receipt with a missing body still establishes the effect. The harness decides whether more evidence is needed to assess its goal.
+
+The planner never issues an external request. It does not restart terminal runs, approve a new attempt or consume a decision answer. Before acting, recheck current authorization, content and lease ownership in the durable driver.
+
+### Plan recovery for an unfinished effect <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recover_effect.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/replay.{
+  type Access, type Binding, type Effect, type Evidence, type Replay,
+  PendingEffect, build_replay,
+}
+
+pub fn recover_effect(
+  effect: Effect,
+  evidence: Evidence(output),
+  pinned binding: Binding,
+  under access: Access,
+) -> Replay(output) {
+  build_replay(PendingEffect(effect, evidence), pinned: binding, under: access)
 }
 ```

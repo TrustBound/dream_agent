@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Plan replay from pinned definitions, current permissions and action evidence without executing effects.
 - Keep forked sessions independent while preserving the origin and completion state of each inherited step.
 - Ensure every parent chain reaches the root that owns the shared lease.
 - Reject stale journal writers and preserve an unfinished step if recording its result fails.
