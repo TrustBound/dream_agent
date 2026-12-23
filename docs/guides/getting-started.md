@@ -85,3 +85,65 @@ pub fn receipt() -> Cost {
   // -> PriceNotSet("example", "demo", "catalog-v1", usage)
 }
 ```
+
+Use the field builders to describe a static record. Declare each field once and finish with `build_schema`. Field continuations run while the definition is constructed. Use them only to assemble a value. Branching on a field or doing I/O inside a continuation changes what is being described. The internal construction values never become defaults for missing properties.
+
+The generated JSON closes every object. An optional field may be absent. Its declared type still applies when present. The provider adapter can translate this definition into its own strict wire format. Handle `Invalid` before submitting the definition. Its `ConfigInvalid` reason names a duplicate field, a duplicate choice label or a field chain that did not finish with an object.
+
+### Describe a refund request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/refund.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/schema.{
+  type Schema, add_optional_field, build_schema, field, integer_schema,
+  string_schema,
+}
+import gleam/option.{type Option}
+
+pub type RefundInput {
+  RefundInput(order_id: String, amount_cents: Int, note: Option(String))
+}
+
+pub fn refund_input() -> Schema(RefundInput) {
+  use order_id <- field("order_id", string_schema(), "The order to refund")
+  use amount_cents <- field("amount_cents", integer_schema(), "Amount in cents")
+  use note <- add_optional_field(
+    "note",
+    string_schema(),
+    "Shown to the approver",
+  )
+  build_schema(RefundInput(order_id:, amount_cents:, note:))
+}
+```
+
+### Describe a list of verdicts <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/choices.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/schema.{type Schema, enum_schema, list_schema}
+
+pub type Verdict {
+  Approve
+  Block
+  Escalate
+}
+
+pub fn verdicts() -> Schema(List(Verdict)) {
+  enum_schema(#("approve", Approve), [
+    #("block", Block),
+    #("escalate", Escalate),
+  ])
+  |> list_schema()
+}
+```
+
+### Export a schema to JSON <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/document.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/schema.{integer_schema, schema_to_json}
+import dream_errors.{type Error}
+import gleam/json.{type Json}
+
+pub fn document() -> Result(Json, Error(AgentError)) {
+  schema_to_json(integer_schema())
+}
+```
