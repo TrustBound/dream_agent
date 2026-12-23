@@ -236,6 +236,34 @@ pub type ModelReceipt {
   )
 }
 
+/// How the adapter reports remaining capacity.
+pub type RateSource {
+  /// Anthropic Messages with absolute reset timestamps.
+  AnthropicRates
+  /// OpenAI Responses with reset durations.
+  OpenAIRates
+  /// Use application settings for a provider without rate counters.
+  StatedOnly
+}
+
+/// Application settings, independent of any observed provider counters.
+pub type StatedRates {
+  /// An absent setting supplies no ceiling. Zero is an explicit value.
+  StatedRates(requests_per_minute: Option(Int), tokens_per_minute: Option(Int))
+}
+
+/// Provider advice for the owner of this key's allowance.
+pub type RateReport {
+  /// Reported ceilings use provider periods and do not replace stated settings.
+  RateReport(
+    source: RateSource,
+    stated: StatedRates,
+    reported_limits: List(#(String, Int)),
+    observation: Option(RateObservation),
+    retry_after_milliseconds: Option(Int),
+  )
+}
+
 /// What the provider reported about a particular allowance. A snapshot
 /// provides evidence and cannot reserve capacity for another caller.
 pub type RateObservation {

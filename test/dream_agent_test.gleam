@@ -30,6 +30,7 @@ import dream_agent/permission_test
 import dream_agent/protection_test
 import dream_agent/provider_test
 import dream_agent/question_test
+import dream_agent/rate_test
 import dream_agent/recorder_test
 import dream_agent/replay_test
 import dream_agent/schema_test.{reading}
@@ -78,6 +79,7 @@ pub fn main() {
     money_test.tests(),
     question_test.tests(),
     offline_test.tests(),
+    rate_test.tests(),
     recorder_test.tests(),
     replay_test.tests(),
     schema_test.tests(),
