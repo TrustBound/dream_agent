@@ -1229,7 +1229,7 @@ Use `create_anthropic_model` and `serialize_request` for [Messages](https://plat
 
 Pass only current, authorized messages. The encoder preserves tool order and groups stable instructions before current ones. It combines adjacent user content and places [client tool results](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls) first. Each result must follow a matching call by ID and name. Supply a complete batch. Notices become labeled JSON data in a text block. An unknown outcome carries a warning that the effect may have occurred. A result block cannot authorize a retry.
 
-The base encoder accepts text, images, PDF and plain text documents. It returns typed failures for incompatible private state, reasoning, opaque provider items, custom model options, structured output, caching and server context features. This helper builds the body only. It sends no request and chooses no retry policy.
+The base encoder accepts text, images, PDF and plain text documents. It returns typed failures for incompatible private state, unsigned reasoning, unrelated provider items, custom model options, structured output, caching and server context features. This helper builds the body only. It sends no request and chooses no retry policy.
 
 ### Encode a private Messages request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/anthropic_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
@@ -1270,6 +1270,10 @@ pub fn anthropic_request(
 Begin a fresh reader for each [Messages response](https://platform.claude.com/docs/en/build-with-claude/streaming). The example uses recorded chunks. With a live transport, feed each incoming byte fragment to `apply_response_chunk`. If the transport fails, propagate that failure. Read the response only after a clean close. Neither an unchecked delta nor a complete content block is a receipt.
 
 Text and tool fragments go to a private diagnostic subject. They can include user data and unvalidated arguments. Never forward them directly to a public feed. A tool proposal requires a final tool stop, a complete message and a valid JSON object. The harness must still check the tool schema, policy and action identity before execution.
+
+Keep [signed and redacted blocks](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks) in private storage with their original source references. The decoder collects each summary together with its opaque signature. It emits neither the summary nor the proof as a delta. A redacted block keeps its opaque data separately. When restoring history, use the complete authorized turn with the original block order. Recheck provider and account compatibility before reuse. If access changes, rebuild from permitted material outside that tool loop. Never send a partial set of required blocks.
+
+The encoder compares the visible summary with the original, rejects an edit and reconstructs only the expected fields. Anthropic verifies the signature. This local consistency check cannot prove authenticity. Never expose these blocks in public updates, traces or logs.
 
 The reader checks event types, content positions and the [reported stop reason](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons). It preserves message identity and cumulative usage, preserves completed text on partial stops and never offers a tool from an interrupted turn. Unknown or unsupported block formats produce a typed failure. A failed stream gives no permission to repeat the request.
 

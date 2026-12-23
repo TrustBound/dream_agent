@@ -470,6 +470,30 @@ pub fn allowed_messages() -> List(Message) {
   ]
 }
 
+pub fn authorized_turn(turn: Message) -> List(Message) {
+  let assert AssistantMessage([
+    Reasoning(first, first_data),
+    ProviderItem(redacted),
+    Reasoning(second, second_data),
+    AssistantText(text),
+    ToolUse(id, name, arguments),
+  ]) = turn
+  let entry =
+    Reply(origin("reply"), [
+      Sourced(origin("summary"), Reflection(first, first_data)),
+      Sourced(origin("notice"), PrivateItem(redacted)),
+      Sourced(origin("another"), Reflection(second, second_data)),
+      Sourced(origin("text"), Text(text)),
+      Sourced(
+        origin("call"),
+        Exchange(id, name, arguments, Sourced(origin("outcome"), Succeeded), [
+          observation(),
+        ]),
+      ),
+    ])
+  messages([entry])
+}
+
 fn author() -> Actor {
   Actor(ForPerson(Principal("a", "studio", ["author"])), [])
 }

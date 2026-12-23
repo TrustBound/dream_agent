@@ -36,11 +36,15 @@ pub type Counts {
 }
 
 pub type Block {
+  Thinking
+  Redacted(data: String)
   Text(text: String)
   Call(id: String, name: String)
 }
 
 pub type Fragment {
+  Summary(text: String)
+  Signature(value: String)
   Words(text: String)
   Arguments(text: String)
 }
@@ -114,8 +118,19 @@ fn build_block() -> Decoder(Block) {
 fn route_block(kind: String) -> Decoder(Block) {
   case kind {
     "text" -> map(at(["text"], string), Text)
+    "thinking" -> build_thinking()
+    "redacted_thinking" -> map(at(["data"], string), Redacted)
     "tool_use" -> build_call()
     _ -> failure(Text(""), "supported content block")
+  }
+}
+
+fn build_thinking() -> Decoder(Block) {
+  use text <- field("thinking", string)
+  use signature <- optional_field("signature", "", string)
+  case text, signature {
+    "", "" -> success(Thinking)
+    _, _ -> failure(Thinking, "empty initial thinking block")
   }
 }
 
@@ -142,6 +157,8 @@ fn build_piece() -> Decoder(Fragment) {
 
 fn route_piece(kind: String) -> Decoder(Fragment) {
   case kind {
+    "thinking_delta" -> map(at(["thinking"], string), Summary)
+    "signature_delta" -> map(at(["signature"], string), Signature)
     "text_delta" -> map(at(["text"], string), Words)
     "input_json_delta" -> map(at(["partial_json"], string), Arguments)
     _ -> failure(Words(""), "supported content delta")

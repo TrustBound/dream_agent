@@ -5,10 +5,13 @@ import dream_agent/failure.{
   type ProviderFailure, CredentialsRejected, InvalidProviderData, Overloaded,
   RateLimited, ResponseUnreadable, StreamRejected,
 }
+import dream_agent/internal/anthropic/binding.{
+  create_redacted_part, create_signed_part,
+}
 import dream_agent/internal/anthropic/events.{
   type Block, type Counts, type Event, type Fragment, Arguments, Begin, Call,
-  Close, Finish, Fragment, Ping, Problem, Start, Text, Update, Words,
-  parse_event,
+  Close, Finish, Fragment, Ping, Problem, Redacted, Signature, Start, Summary,
+  Text, Thinking, Update, Words, parse_event,
 }
 import dream_agent/internal/provider/value.{build_object_decoder}
 import dream_agent/message.{type AssistantPart, AssistantText, ToolUse}
@@ -36,13 +39,15 @@ type Message {
 
 type Stage {
   Between
+  Collecting(chunks: List(String))
+  Bound(part: AssistantPart)
   Writing(chunks: List(String))
   Calling(id: String, name: String, chunks: List(String))
   Ending(reason: Option(String))
 }
 
 type Part {
-  Written(text: String)
+  Complete(part: AssistantPart)
   Proposed(id: String, name: String, chunks: List(String))
   Interrupted
 }
@@ -112,6 +117,8 @@ fn apply_start(
 
 fn block_to_stage(block: Block) -> Stage {
   case block {
+    Thinking -> Collecting([])
+    Redacted(data) -> Bound(create_redacted_part(data))
     Text(text) -> Writing([text])
     Call(id, name) -> Calling(id, name, [])
   }
@@ -131,6 +138,19 @@ fn apply_fragment(
 
 fn add_fragment(state: State, message: Message, piece: Fragment) -> Progress {
   case message.stage, piece {
+    Collecting(chunks), Summary(text) ->
+      build_progress(
+        state,
+        Message(..message, stage: Collecting([text, ..chunks])),
+      )
+    Collecting(chunks), Signature(signature) ->
+      build_progress(
+        state,
+        Message(
+          ..message,
+          stage: Bound(create_signed_part(concat(reverse(chunks)), signature)),
+        ),
+      )
     Writing(chunks), Words(text) ->
       add_delta(state, message, Writing([text, ..chunks]), TextDelta(text))
     Calling(id, name, chunks), Arguments(input) ->
@@ -182,8 +202,16 @@ fn stage_to_part(
   incomplete: Bool,
 ) -> Result(Part, ProviderFailure) {
   case stage, incomplete {
-    Writing(_), True | Calling(_, _, _), True -> Ok(Interrupted)
-    Writing(chunks), False -> Ok(Written(concat(reverse(chunks))))
+    Writing(_), True
+    | Calling(_, _, _), True
+    | Collecting(_), True
+    | Bound(_), True
+    -> Ok(Interrupted)
+    Collecting(_), False ->
+      Error(ResponseUnreadable("Missing thinking signature"))
+    Bound(part), False -> Ok(Complete(part))
+    Writing(chunks), False ->
+      Ok(Complete(AssistantText(concat(reverse(chunks)))))
     Calling(id, name, chunks), False -> Ok(Proposed(id, name, chunks))
     _, _ -> Error(ResponseUnreadable("Missing content start"))
   }
@@ -256,24 +284,24 @@ fn build_parts(
 ) -> Result(#(List(AssistantPart), Int), ProviderFailure) {
   case stop {
     ToolUseRequested -> build_proposals(parts)
-    EndOfTurn | StopSequenceReached -> build_text_parts(parts)
-    _ -> Ok(#(filter_map(parts, find_text), 0))
+    EndOfTurn | StopSequenceReached -> build_complete_parts(parts)
+    _ -> Ok(#(filter_map(parts, find_complete_part), 0))
   }
 }
 
-fn build_text_parts(
+fn build_complete_parts(
   parts: List(Part),
 ) -> Result(#(List(AssistantPart), Int), ProviderFailure) {
-  let text = filter_map(parts, find_text)
-  case length(text) == length(parts) {
-    True -> Ok(#(text, 0))
+  let complete = filter_map(parts, find_complete_part)
+  case length(complete) == length(parts) {
+    True -> Ok(#(complete, 0))
     False -> Error(ResponseUnreadable("Incomplete turn or missing tool stop"))
   }
 }
 
-fn find_text(part: Part) -> Result(AssistantPart, Nil) {
+fn find_complete_part(part: Part) -> Result(AssistantPart, Nil) {
   case part {
-    Written(text) -> Ok(AssistantText(text))
+    Complete(part) -> Ok(part)
     _ -> Error(Nil)
   }
 }
@@ -303,7 +331,7 @@ fn find_id(part: Part) -> Result(String, Nil) {
 
 fn part_to_assistant(part: Part) -> Result(AssistantPart, ProviderFailure) {
   case part {
-    Written(text) -> Ok(AssistantText(text))
+    Complete(part) -> Ok(part)
     Proposed(id, name, chunks) -> build_proposal(id, name, chunks)
     Interrupted -> Error(ResponseUnreadable("Incomplete tool turn"))
   }

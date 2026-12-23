@@ -2,7 +2,8 @@
 //// performs no network operation and grants no authority to invoke a tool.
 
 import dream_agent/failure.{type ProviderFailure}
-import dream_agent/internal/anthropic/request.{provider_name, serialize_body}
+import dream_agent/internal/anthropic/binding.{provider_name}
+import dream_agent/internal/anthropic/request.{serialize_body}
 import dream_agent/internal/anthropic/response.{
   type State, apply_event, create_state,
 }
