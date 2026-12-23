@@ -170,7 +170,7 @@ pub fn get_provider_payload(
 /// }
 /// ```
 pub fn serialize_message(message: Message) -> String {
-  message_to_json(message) |> to_string
+  build_json(message) |> to_string
 }
 
 /// Read a private journal message. A malformed part fails the whole read.
@@ -199,14 +199,25 @@ pub fn serialize_message(message: Message) -> String {
 pub fn deserialize_message(
   input: String,
 ) -> Result(Message, Error(AgentError)) {
-  parse(input, build_message_decoder()) |> map_error(message_fault_to_error)
+  parse(input, build_decoder()) |> map_error(message_fault_to_error)
 }
 
-fn message_fault_to_error(reason: DecodeError) -> Error(AgentError) {
-  agent_error_to_dream_error(AgentError(None, None, MessageInvalid(reason)))
-}
-
-fn message_to_json(message: Message) -> Json {
+/// Embed a neutral message inside a larger JSON document without an extra string layer.
+///
+/// ### Embed a neutral message inside a fixture <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/embedded_message.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/message.{type Message, build_decoder, build_json}
+/// import gleam/dynamic/decode.{at}
+/// import gleam/json.{type DecodeError, object, parse, to_string}
+///
+/// pub fn embedded_message(message: Message) -> Result(Message, DecodeError) {
+///   object([#("message", build_json(message))])
+///   |> to_string
+///   |> parse(at(["message"], build_decoder()))
+/// }
+/// ```
+pub fn build_json(message: Message) -> Json {
   case message {
     UserMessage(parts) ->
       create_item("user", [#("parts", array(parts, user_to_json))])
@@ -215,6 +226,29 @@ fn message_to_json(message: Message) -> Json {
     ToolResultMessage(results) ->
       create_item("results", [#("results", array(results, result_to_json))])
   }
+}
+
+/// Decode a nested neutral message with the same checks as a journal entry.
+///
+/// ### Embed a neutral message inside a fixture <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/embedded_message.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/message.{type Message, build_decoder, build_json}
+/// import gleam/dynamic/decode.{at}
+/// import gleam/json.{type DecodeError, object, parse, to_string}
+///
+/// pub fn embedded_message(message: Message) -> Result(Message, DecodeError) {
+///   object([#("message", build_json(message))])
+///   |> to_string
+///   |> parse(at(["message"], build_decoder()))
+/// }
+/// ```
+pub fn build_decoder() -> Decoder(Message) {
+  field("type", decode.string, route_message)
+}
+
+fn message_fault_to_error(reason: DecodeError) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(None, None, MessageInvalid(reason)))
 }
 
 fn create_item(kind: String, fields: List(#(String, Json))) -> Json {
@@ -320,10 +354,6 @@ fn outcome_to_json(outcome: ToolOutcome) -> Json {
       ])
     OutcomeUnknown -> create_item("unknown", [])
   }
-}
-
-fn build_message_decoder() -> Decoder(Message) {
-  field("type", decode.string, route_message)
 }
 
 fn route_message(kind: String) -> Decoder(Message) {

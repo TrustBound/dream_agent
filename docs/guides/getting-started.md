@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls)
 
 ## Usage
 
@@ -2184,5 +2184,66 @@ pub fn managed_controls(
     create_config() |> set_defaults(settings) |> validate_config,
   )
   create_controls() |> set_limits(run) |> require_controls(registry, inherited:)
+}
+```
+
+## Record and play model calls
+
+Give each test its own file and an explicit mode. Record runs the live callback in the caller and collects completed exchanges. Stop writes a new JSON document at the selected path, replacing its previous contents. Check the stop result. Wait for your calls to finish first. If the owner exits without stopping, the in-memory recording is lost. Playback validates the whole file on open, then returns outcomes in recorded order without calling the live function. Passthrough makes a live call and leaves the file alone.
+
+The exchanges array carries neutral messages, tool definitions and a typed outcome per call. A successful outcome has an assistant message, the provider message ID, stop reason, usage, optional provider state and rate observations. Provider failures use tagged data. Transport settings and raw deltas have no place in this file. A recorded answer never grants permission to use a provider handle or perform a tool call.
+
+Use get_secrets on the registry or build a standalone filter with add_header_secrets and add_text. Keep data synthetic. Record only fixtures authorized for the intended audience. Strings and object keys are filtered before writing and the result must still parse. The file includes opaque provider data and encoded attachments. Do not rely on text matching to scrub binary content. Keep recordings private and apply the application's content policy.
+
+### Embed a neutral message inside a fixture <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/embedded_message.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/message.{type Message, build_decoder, build_json}
+import gleam/dynamic/decode.{at}
+import gleam/json.{type DecodeError, object, parse, to_string}
+
+pub fn embedded_message(message: Message) -> Result(Message, DecodeError) {
+  object([#("message", build_json(message))])
+  |> to_string
+  |> parse(at(["message"], build_decoder()))
+}
+```
+
+### Select a recording mode explicitly <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recorded_call.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/protection.{type Secrets}
+import dream_agent/provider.{type ModelRequest}
+import dream_agent/recorder.{
+  type Answer, type Mode, type RecordingFault, run_recorded, start_recorder,
+  stop_recorder,
+}
+import gleam/result.{try}
+
+pub fn recorded_call(
+  request: ModelRequest,
+  live: fn(ModelRequest) -> Answer,
+  file path: String,
+  mode selected: Mode,
+  secrets secrets: Secrets,
+) -> Result(Answer, RecordingFault) {
+  use active <- try(start_recorder(file: path, mode: selected, secrets:))
+  let outcome = run_recorded(request, active, live:)
+  use Nil <- try(stop_recorder(active))
+  outcome
+}
+```
+
+### Monitor cleanup from another process <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/watch_recording.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/recorder.{type Recorder, create_monitor}
+import gleam/erlang/process.{
+  type Down, type Selector, new_selector, select_specific_monitor,
+}
+import gleam/function.{identity}
+
+pub fn watch_recording(active: Recorder) -> Selector(Down) {
+  new_selector() |> select_specific_monitor(create_monitor(active), identity)
 }
 ```
