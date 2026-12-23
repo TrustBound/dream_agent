@@ -1,6 +1,7 @@
 //// A pure agent definition can be created without a caller or runtime.
 
 import dream_access.{type AgentRef}
+import dream_agent/compaction.{type Compaction, validate_compactions}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
@@ -24,6 +25,7 @@ pub opaque type Agent(services, input, output) {
     model: Option(Model),
     instructions: List(String),
     tools: List(Tool(services)),
+    compactions: List(Compaction),
     describe: Option(fn(input) -> String),
     reader: Option(Reader(output)),
   )
@@ -68,7 +70,84 @@ pub opaque type AgentBinding(services, input, output) {
 /// }
 /// ```
 pub fn agent(name name: String) -> Agent(services, input, input) {
-  Agent(name, None, [], [], None, None)
+  Agent(name, None, [], [], [], None, None)
+}
+
+/// Add a model-input transformation. The driver applies these rules in order.
+///
+/// ### Project a shorter context <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/smaller_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, compact, get_compactions}
+/// import dream_agent/compaction.{
+///   type TokenCounter, add_protected_tool, apply_compactions,
+///   create_result_compaction, validate_compactions,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/history.{type History}
+/// import dream_agent/message.{type Message}
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn smaller_input(
+///   history: History,
+///   agent: Agent(services, input, output),
+///   threshold: Int,
+///   recent: Int,
+///   protected_tool: String,
+///   measure: TokenCounter,
+/// ) -> Result(List(Message), Error(AgentError)) {
+///   let rule =
+///     create_result_compaction(when_over_tokens: threshold, keep_recent: recent)
+///     |> add_protected_tool(protected_tool)
+///   let rules = agent |> compact(rule) |> get_compactions
+///   use Nil <- try(validate_compactions(rules))
+///   apply_compactions(history, rules, count_tokens: measure)
+/// }
+/// ```
+pub fn compact(
+  agent: Agent(services, input, output),
+  rule: Compaction,
+) -> Agent(services, input, output) {
+  Agent(..agent, compactions: [rule, ..agent.compactions])
+}
+
+/// Read the transformations in declaration order for the current driver.
+///
+/// ### Project a shorter context <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/smaller_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, compact, get_compactions}
+/// import dream_agent/compaction.{
+///   type TokenCounter, add_protected_tool, apply_compactions,
+///   create_result_compaction, validate_compactions,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/history.{type History}
+/// import dream_agent/message.{type Message}
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn smaller_input(
+///   history: History,
+///   agent: Agent(services, input, output),
+///   threshold: Int,
+///   recent: Int,
+///   protected_tool: String,
+///   measure: TokenCounter,
+/// ) -> Result(List(Message), Error(AgentError)) {
+///   let rule =
+///     create_result_compaction(when_over_tokens: threshold, keep_recent: recent)
+///     |> add_protected_tool(protected_tool)
+///   let rules = agent |> compact(rule) |> get_compactions
+///   use Nil <- try(validate_compactions(rules))
+///   apply_compactions(history, rules, count_tokens: measure)
+/// }
+/// ```
+pub fn get_compactions(
+  agent: Agent(services, input, output),
+) -> List(Compaction) {
+  reverse(agent.compactions)
 }
 
 /// Read the agent name without starting execution.
@@ -393,6 +472,7 @@ pub fn get_tools(
 pub fn validate_agent(
   agent: Agent(services, input, output),
 ) -> Result(ModelDefinition, Error(AgentError)) {
+  use Nil <- try(validate_compactions(get_compactions(agent)))
   use model <- try(require_model(agent))
   use tools <- try(try_map(get_tools(agent), get_definition))
   use reader <- try(require_reader(agent))

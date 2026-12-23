@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output)
 
 ## Usage
 
@@ -1722,5 +1722,42 @@ pub fn held_response(
   use initial <- try(create_held_stream(request, sources:, events:))
   use final <- try(try_fold(chunks, initial, apply_response_chunk))
   get_response(final)
+}
+```
+
+## Clear old tool output
+
+Apply the agent's compactions to a freshly authorized history before constructing a model request. Pass the model's token counter, including the surrounding request context. Each rule checks the caller's trigger and works from the oldest observation forward. Protected tools, empty results and observations already carrying the marker stay in place. They count toward the protected suffix. The counter checks each replacement. If the marker would use more tokens than the original, retain the original and consider the next result. Measurement errors stop the operation.
+
+Only the result body changes. The call ID, tool name, original outcome and surrounding messages remain in order. A marker does not imply the action failed or should be repeated. Retain the original journal for recovery and reauthorize it for the next request. Rebuild from the projected messages without a provider handle that still contains the old output. The projection can remain above the trigger when protected content alone exceeds it.
+
+### Project a shorter context <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/smaller_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent, compact, get_compactions}
+import dream_agent/compaction.{
+  type TokenCounter, add_protected_tool, apply_compactions,
+  create_result_compaction, validate_compactions,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{type History}
+import dream_agent/message.{type Message}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn smaller_input(
+  history: History,
+  agent: Agent(services, input, output),
+  threshold: Int,
+  recent: Int,
+  protected_tool: String,
+  measure: TokenCounter,
+) -> Result(List(Message), Error(AgentError)) {
+  let rule =
+    create_result_compaction(when_over_tokens: threshold, keep_recent: recent)
+    |> add_protected_tool(protected_tool)
+  let rules = agent |> compact(rule) |> get_compactions
+  use Nil <- try(validate_compactions(rules))
+  apply_compactions(history, rules, count_tokens: measure)
 }
 ```
