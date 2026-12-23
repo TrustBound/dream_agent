@@ -11,9 +11,13 @@ import dream_agent/error.{
 }
 import dream_agent/failure.{DuplicateAgentName, DuplicateProvider}
 import dream_agent/identity.{type DefinitionVersion}
+import dream_agent/limit.{
+  type Budget, type InheritedBudget, type Limits, type ResolvedControls,
+  ResolvedControls, apply_limits, create_limits,
+}
 import dream_agent/outcome.{
-  AmbiguousAgent, ConfigInvalid, DefinitionUnavailable, StoredInputInvalid,
-  StoredOutputInvalid, UnknownAgent, UnknownProvider,
+  AmbiguousAgent, BudgetNotSet, ConfigInvalid, DefinitionUnavailable,
+  StoredInputInvalid, StoredOutputInvalid, UnknownAgent, UnknownProvider,
 }
 import dream_agent/protection.{type Secrets, add_text, create_secrets}
 import dream_agent/provider.{
@@ -26,7 +30,7 @@ import gleam/dict.{type Dict, get, has_key, insert, new}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json.{type DecodeError, type Json, parse, to_string}
 import gleam/list.{reverse, try_fold}
-import gleam/option.{None}
+import gleam/option.{type Option, None, Some, or}
 import gleam/result.{map_error, try}
 import gleam/set.{type Set, contains}
 
@@ -64,6 +68,12 @@ pub type StoredOutput {
   StoredOutput(pin: Pin, body: String)
 }
 
+/// Shape and tree budget overrides for the application or a run.
+pub opaque type Controls {
+  /// Absence preserves inheritance independently for each setting.
+  Controls(limits: Limits, budget: Option(Budget))
+}
+
 /// A builder can compose agents with different input and output types.
 pub opaque type Config(services) {
   /// Service types must agree across all registered tools.
@@ -71,6 +81,7 @@ pub opaque type Config(services) {
     providers: List(Provider),
     candidates: List(Candidate(services)),
     secrets: Secrets,
+    defaults: Controls,
   )
 }
 
@@ -82,6 +93,7 @@ pub opaque type Registry(services) {
     active: Dict(AgentRef, Pin),
     definitions: Dict(Pin, Entry(services)),
     secrets: Secrets,
+    defaults: Controls,
   )
 }
 
@@ -150,7 +162,7 @@ type Index(services) {
 /// }
 /// ```
 pub fn create_config() -> Config(services) {
-  Config([], [], create_secrets())
+  Config([], [], create_secrets(), create_controls())
 }
 
 /// Supply an adapter under its own name. The builder never sends requests.
@@ -338,7 +350,10 @@ pub fn validate_config(
 ) -> Result(Registry(services), Error(AgentError)) {
   use providers <- try(try_fold(reverse(config.providers), new(), add_adapter))
   let index =
-    Index(set.new(), Registry(providers, new(), new(), config.secrets))
+    Index(
+      set.new(),
+      Registry(providers, new(), new(), config.secrets, config.defaults),
+    )
   use complete <- try(try_fold(reverse(config.candidates), index, add_entry))
   Ok(complete.registry)
 }
@@ -585,6 +600,189 @@ pub fn add_secret_text(
 /// ```
 pub fn get_secrets(registry: Registry(services)) -> Secrets {
   registry.secrets
+}
+
+/// Begin an application or run selection without overriding any field.
+///
+/// ### Resolve a managed run before admission <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_controls.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   create_config, create_controls, require_controls, set_budget, set_defaults,
+///   set_limits, validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/limit.{
+///   type Budget, type InheritedBudget, type Limits, type ResolvedControls,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn managed_controls(
+///   tree: Budget,
+///   defaults defaults: Limits,
+///   overrides run: Limits,
+///   inherited inherited: List(InheritedBudget(identity)),
+/// ) -> Result(ResolvedControls(identity), Error(AgentError)) {
+///   let settings = create_controls() |> set_limits(defaults) |> set_budget(tree)
+///   use registry <- try(
+///     create_config() |> set_defaults(settings) |> validate_config,
+///   )
+///   create_controls() |> set_limits(run) |> require_controls(registry, inherited:)
+/// }
+/// ```
+pub fn create_controls() -> Controls {
+  Controls(create_limits(), None)
+}
+
+/// Supply the partial shape for this selection.
+///
+/// ### Resolve a managed run before admission <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_controls.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   create_config, create_controls, require_controls, set_budget, set_defaults,
+///   set_limits, validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/limit.{
+///   type Budget, type InheritedBudget, type Limits, type ResolvedControls,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn managed_controls(
+///   tree: Budget,
+///   defaults defaults: Limits,
+///   overrides run: Limits,
+///   inherited inherited: List(InheritedBudget(identity)),
+/// ) -> Result(ResolvedControls(identity), Error(AgentError)) {
+///   let settings = create_controls() |> set_limits(defaults) |> set_budget(tree)
+///   use registry <- try(
+///     create_config() |> set_defaults(settings) |> validate_config,
+///   )
+///   create_controls() |> set_limits(run) |> require_controls(registry, inherited:)
+/// }
+/// ```
+pub fn set_limits(controls: Controls, limits: Limits) -> Controls {
+  Controls(..controls, limits: limits)
+}
+
+/// Supply a complete tree budget. Organization and helper scopes are separate.
+///
+/// ### Resolve a managed run before admission <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_controls.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   create_config, create_controls, require_controls, set_budget, set_defaults,
+///   set_limits, validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/limit.{
+///   type Budget, type InheritedBudget, type Limits, type ResolvedControls,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn managed_controls(
+///   tree: Budget,
+///   defaults defaults: Limits,
+///   overrides run: Limits,
+///   inherited inherited: List(InheritedBudget(identity)),
+/// ) -> Result(ResolvedControls(identity), Error(AgentError)) {
+///   let settings = create_controls() |> set_limits(defaults) |> set_budget(tree)
+///   use registry <- try(
+///     create_config() |> set_defaults(settings) |> validate_config,
+///   )
+///   create_controls() |> set_limits(run) |> require_controls(registry, inherited:)
+/// }
+/// ```
+pub fn set_budget(controls: Controls, budget: Budget) -> Controls {
+  Controls(..controls, budget: Some(budget))
+}
+
+/// Select application defaults for this registry only.
+///
+/// ### Resolve a managed run before admission <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_controls.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   create_config, create_controls, require_controls, set_budget, set_defaults,
+///   set_limits, validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/limit.{
+///   type Budget, type InheritedBudget, type Limits, type ResolvedControls,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn managed_controls(
+///   tree: Budget,
+///   defaults defaults: Limits,
+///   overrides run: Limits,
+///   inherited inherited: List(InheritedBudget(identity)),
+/// ) -> Result(ResolvedControls(identity), Error(AgentError)) {
+///   let settings = create_controls() |> set_limits(defaults) |> set_budget(tree)
+///   use registry <- try(
+///     create_config() |> set_defaults(settings) |> validate_config,
+///   )
+///   create_controls() |> set_limits(run) |> require_controls(registry, inherited:)
+/// }
+/// ```
+pub fn set_defaults(
+  config: Config(services),
+  defaults: Controls,
+) -> Config(services) {
+  Config(..config, defaults: defaults)
+}
+
+/// Resolve settings before making a model call. A run budget takes the
+/// place of the application tree budget. Include every applicable external
+/// and helper budget for this operation, preserving its identity and mode.
+///
+/// ### Resolve a managed run before admission <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_controls.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   create_config, create_controls, require_controls, set_budget, set_defaults,
+///   set_limits, validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/limit.{
+///   type Budget, type InheritedBudget, type Limits, type ResolvedControls,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn managed_controls(
+///   tree: Budget,
+///   defaults defaults: Limits,
+///   overrides run: Limits,
+///   inherited inherited: List(InheritedBudget(identity)),
+/// ) -> Result(ResolvedControls(identity), Error(AgentError)) {
+///   let settings = create_controls() |> set_limits(defaults) |> set_budget(tree)
+///   use registry <- try(
+///     create_config() |> set_defaults(settings) |> validate_config,
+///   )
+///   create_controls() |> set_limits(run) |> require_controls(registry, inherited:)
+/// }
+/// ```
+pub fn require_controls(
+  run: Controls,
+  registry: Registry(services),
+  inherited inherited: List(InheritedBudget(identity)),
+) -> Result(ResolvedControls(identity), Error(AgentError)) {
+  let defaults = registry.defaults
+  case or(run.budget, defaults.budget) {
+    None -> Error(create_error(BudgetNotSet))
+    Some(tree) ->
+      Ok(ResolvedControls(
+        apply_limits(run.limits, defaults.limits),
+        tree,
+        inherited,
+      ))
+  }
 }
 
 fn add_candidate(

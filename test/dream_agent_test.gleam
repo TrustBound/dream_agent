@@ -15,6 +15,7 @@ import dream_agent/error_test
 import dream_agent/event_stream_test
 import dream_agent/execution_test
 import dream_agent/history_test
+import dream_agent/limit_test
 import dream_agent/message_test
 import dream_agent/migration_test
 import dream_agent/mock_model_test
@@ -66,6 +67,7 @@ pub fn main() {
     bedrock_provider_test.tests(),
     bedrock_claude_test.tests(),
     compaction_test.tests(),
+    limit_test.tests(),
     message_test.tests(),
     migration_test.tests(),
     mock_model_test.tests(),

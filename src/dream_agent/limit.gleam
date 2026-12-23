@@ -1,7 +1,10 @@
-//// Report which caller-supplied constraint stopped execution. These values
-//// describe observed outcomes. They set no budget or execution policy.
+//// Resolve the shape of a run and describe its applicable budgets.
+//// Limit reports a boundary already reached. Cap describes a proposed
+//// budget constraint. Resolution alone does not authorize a charge.
 
-import dream_agent/money.{type Microdollars}
+import dream_agent/money.{type Conversion, type Microdollars}
+import gleam/list.{reverse}
+import gleam/option.{type Option, None, Some, or, unwrap}
 
 /// The accounting method explicitly chosen with the cost cap.
 pub type SpendMode {
@@ -51,4 +54,263 @@ pub type Limit {
   RoundLimit(rounds: Int)
   /// Run memory in megabytes.
   MemoryLimit(megabytes: Int)
+}
+
+/// Partial overrides for the three independent run settings.
+pub opaque type Limits {
+  /// An omitted field inherits the next applicable setting.
+  Limits(depth: Option(Int), concurrent_agents: Option(Int), turns: Option(Int))
+}
+
+/// Concrete shape after resolving each override separately.
+pub type Shape {
+  /// Depth and agent concurrency cover a tree. Turns belong to each agent.
+  Shape(depth: Int, concurrent_agents: Int, turns: Int)
+}
+
+/// One budget constraint. Each monetary amount names its own accounting mode.
+pub type Cap {
+  /// An exact amount in microdollars.
+  CostCap(mode: SpendMode, amount: Microdollars)
+  /// Preserve the unit, rate version and conversion function together.
+  ConvertedCostCap(mode: SpendMode, amount: Int, conversion: Conversion)
+  /// A count in the specified category.
+  TokenCap(kind: TokenKind, tokens: Int)
+  /// Count provider requests.
+  RequestCap(requests: Int)
+  /// Count tool uses.
+  ToolUseCap(uses: Int)
+}
+
+/// A budget has an actual constraint. An absent budget is a different state.
+pub opaque type Budget {
+  /// Keep every supplied cap, including overlapping categories.
+  Budget(reversed: List(Cap))
+}
+
+/// Additional scopes are independent of the selected tree budget.
+pub type InheritedBudget(identity) {
+  /// Keep the current organization's budget identity for shared accounting.
+  OrganizationBudget(id: identity, budget: Budget)
+  /// A helper and its descendants also count against the containing tree.
+  HelperBudget(id: identity, budget: Budget)
+}
+
+/// The shape and all budget definitions required by an admission driver.
+pub type ResolvedControls(identity) {
+  /// A driver binds the tree definition to the root's durable budget.
+  ResolvedControls(
+    shape: Shape,
+    tree: Budget,
+    inherited: List(InheritedBudget(identity)),
+  )
+}
+
+/// Leave every shape setting open to inheritance.
+///
+/// ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/limit.{
+///   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
+///   set_max_depth, set_max_turns,
+/// }
+///
+/// pub fn run_shape(
+///   depth depth: Int,
+///   agents agents: Int,
+///   turns turns: Int,
+/// ) -> Shape {
+///   let defaults =
+///     create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
+///   create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+/// }
+/// ```
+pub fn create_limits() -> Limits {
+  Limits(None, None, None)
+}
+
+/// Specify the delegation depth of the tree.
+///
+/// ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/limit.{
+///   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
+///   set_max_depth, set_max_turns,
+/// }
+///
+/// pub fn run_shape(
+///   depth depth: Int,
+///   agents agents: Int,
+///   turns turns: Int,
+/// ) -> Shape {
+///   let defaults =
+///     create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
+///   create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+/// }
+/// ```
+pub fn set_max_depth(limits: Limits, depth: Int) -> Limits {
+  Limits(..limits, depth: Some(depth))
+}
+
+/// Specify the number of agents that may be active in the tree together.
+///
+/// ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/limit.{
+///   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
+///   set_max_depth, set_max_turns,
+/// }
+///
+/// pub fn run_shape(
+///   depth depth: Int,
+///   agents agents: Int,
+///   turns turns: Int,
+/// ) -> Shape {
+///   let defaults =
+///     create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
+///   create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+/// }
+/// ```
+pub fn set_max_concurrent_agents(limits: Limits, agents: Int) -> Limits {
+  Limits(..limits, concurrent_agents: Some(agents))
+}
+
+/// Specify the turn ceiling of each agent.
+///
+/// ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/limit.{
+///   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
+///   set_max_depth, set_max_turns,
+/// }
+///
+/// pub fn run_shape(
+///   depth depth: Int,
+///   agents agents: Int,
+///   turns turns: Int,
+/// ) -> Shape {
+///   let defaults =
+///     create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
+///   create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+/// }
+/// ```
+pub fn set_max_turns(limits: Limits, turns: Int) -> Limits {
+  Limits(..limits, turns: Some(turns))
+}
+
+/// Apply each run field over the application's field. The shipped settings
+/// are depth 3, 20 concurrent agents per tree and 50 turns per agent.
+///
+/// ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/limit.{
+///   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
+///   set_max_depth, set_max_turns,
+/// }
+///
+/// pub fn run_shape(
+///   depth depth: Int,
+///   agents agents: Int,
+///   turns turns: Int,
+/// ) -> Shape {
+///   let defaults =
+///     create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
+///   create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+/// }
+/// ```
+pub fn apply_limits(run: Limits, defaults: Limits) -> Shape {
+  Shape(
+    depth: unwrap(or(run.depth, defaults.depth), 3),
+    concurrent_agents: unwrap(
+      or(run.concurrent_agents, defaults.concurrent_agents),
+      20,
+    ),
+    turns: unwrap(or(run.turns, defaults.turns), 50),
+  )
+}
+
+/// Begin a budget with a caller-supplied cap. There is no shipped amount.
+///
+/// ### Choose a mode for every cost cap <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/limit.{
+///   type Cap, type SpendMode, ConvertedCostCap, CostCap, add_cap, create_budget,
+///   get_caps,
+/// }
+/// import dream_agent/money.{type Conversion, type Microdollars}
+///
+/// pub fn run_budget(
+///   amount: Microdollars,
+///   mode mode: SpendMode,
+///   converted converted: Int,
+///   conversion conversion: Conversion,
+///   converted_mode selected: SpendMode,
+/// ) -> List(Cap) {
+///   create_budget(CostCap(mode:, amount:))
+///   |> add_cap(ConvertedCostCap(mode: selected, amount: converted, conversion:))
+///   |> get_caps
+/// }
+/// ```
+pub fn create_budget(first: Cap) -> Budget {
+  Budget([first])
+}
+
+/// Retain an additional independent constraint in this budget.
+///
+/// ### Choose a mode for every cost cap <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/limit.{
+///   type Cap, type SpendMode, ConvertedCostCap, CostCap, add_cap, create_budget,
+///   get_caps,
+/// }
+/// import dream_agent/money.{type Conversion, type Microdollars}
+///
+/// pub fn run_budget(
+///   amount: Microdollars,
+///   mode mode: SpendMode,
+///   converted converted: Int,
+///   conversion conversion: Conversion,
+///   converted_mode selected: SpendMode,
+/// ) -> List(Cap) {
+///   create_budget(CostCap(mode:, amount:))
+///   |> add_cap(ConvertedCostCap(mode: selected, amount: converted, conversion:))
+///   |> get_caps
+/// }
+/// ```
+pub fn add_cap(budget: Budget, cap: Cap) -> Budget {
+  Budget([cap, ..budget.reversed])
+}
+
+/// Read the caps in declaration order without evaluating any conversion.
+///
+/// ### Choose a mode for every cost cap <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/limit.{
+///   type Cap, type SpendMode, ConvertedCostCap, CostCap, add_cap, create_budget,
+///   get_caps,
+/// }
+/// import dream_agent/money.{type Conversion, type Microdollars}
+///
+/// pub fn run_budget(
+///   amount: Microdollars,
+///   mode mode: SpendMode,
+///   converted converted: Int,
+///   conversion conversion: Conversion,
+///   converted_mode selected: SpendMode,
+/// ) -> List(Cap) {
+///   create_budget(CostCap(mode:, amount:))
+///   |> add_cap(ConvertedCostCap(mode: selected, amount: converted, conversion:))
+///   |> get_caps
+/// }
+/// ```
+pub fn get_caps(budget: Budget) -> List(Cap) {
+  reverse(budget.reversed)
 }

@@ -4,6 +4,7 @@
 
 ### Added
 
+- Resolve run and application overrides field by field and retain all inherited budget identities. Monetary caps require an explicit spending mode.
 - Protect complete output fields and span labels with scoped secret filtering. Provider secret headers join the filter on registration.
 - Preserve the cause, trigger, target and acceptance time of a wake-up as its disposition changes. Migration 14 adds a scoped enqueue function and protects the initial tree binding.
 - Discover pending wake-ups on startup, reconnect and readiness changes. Migration 13 adds transaction-bound, payload-free PostgreSQL notifications and a scoped discovery function.
