@@ -718,3 +718,55 @@ pub fn tool_exchange(
   Exchange(expected, Ok(response))
 }
 ```
+
+## Inspect a pending step
+
+The caller supplies a distinct reference for each local execution. Creating a state validates the model definition and prepares the first prompt with the author's pure formatter. Repeated inspection of this snapshot performs no work. A model plan carries ordered messages and schemas. The harness owns credentials, dispatch, spending and authorization.
+
+A request fixes the answer type. A matching answer or a typed failure can be wrapped in a reply without advancing the original state. Treat all proposed work as private. The durable driver must verify identity and authority independently.
+
+### Inspect the first plan without a runtime <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/first_plan.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent}
+import dream_agent/error.{type AgentError}
+import dream_agent/turn.{type Plan, create_state, get_plan}
+import dream_errors.{type Error}
+
+pub fn first_plan(
+  agent: Agent(services, input, output),
+  value: input,
+  reference reference: String,
+) -> Result(Plan(output), Error(AgentError)) {
+  create_state(agent, input: value, reference:) |> get_plan
+}
+```
+
+### Read the proposed model work <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/inspect_work.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/provider.{type ModelResponse}
+import dream_agent/turn.{type ModelWork, type StepRequest, get_request_input}
+
+pub fn inspect_work(
+  request: StepRequest(ModelWork, ModelResponse),
+) -> ModelWork {
+  get_request_input(request)
+}
+```
+
+### Bind an observed response to the request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/model_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/provider.{type ModelResponse}
+import dream_agent/turn.{
+  type ModelWork, type Reply, type StepRequest, create_reply,
+}
+
+pub fn model_answer(
+  request: StepRequest(ModelWork, ModelResponse),
+  answer: ModelResponse,
+) -> Reply {
+  create_reply(request, result: Ok(answer))
+}
+```

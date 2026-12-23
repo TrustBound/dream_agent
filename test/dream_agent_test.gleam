@@ -10,6 +10,7 @@ import dream_agent/provider_test
 import dream_agent/schema_test.{reading}
 import dream_agent/scripted_loop_test
 import dream_agent/tool_test
+import dream_agent/turn_test
 import dream_agent/usage_test
 import dream_test/coverage.{json_path, minimum_percent, show_missing}
 import dream_test/reporters/bdd
@@ -28,6 +29,7 @@ pub fn main() {
     reading(),
     scripted_loop_test.tests(),
     tool_test.tests(),
+    turn_test.tests(),
     usage_test.tests(),
   ])
   |> results_reporters([bdd.new()])
