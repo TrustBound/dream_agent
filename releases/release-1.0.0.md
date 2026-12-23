@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Reject mismatched review evidence while preserving role history and existing timers.
 - Keep manual control through waits and distinguish a fresh run state from a new worker claim.
 - Plan replay from pinned definitions, current permissions and action evidence without executing effects.
 - Keep forked sessions independent while preserving the origin and completion state of each inherited step.
