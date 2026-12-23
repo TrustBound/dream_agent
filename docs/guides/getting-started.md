@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock)
 
 ## Usage
 
@@ -1902,5 +1902,73 @@ fn handle_event(
     <<"done":utf8>> -> Ok(ResponseReady(reverse(parts)))
     _ -> Ok(Reading([payload, ..parts]))
   }
+}
+```
+
+## Use Claude on Bedrock
+
+Choose the Claude adapter for a [Messages model on the Bedrock runtime endpoint](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html). Sign the returned request with the configured credentials and send the exact body to the trusted host. The model ID belongs in the signed path. The operation selects streaming. The body carries the Bedrock API version, caller-supplied token count, effort and any [structured output or strict tool settings](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html).
+
+Choose a compatible model and region for these features. The adapter does not infer capabilities from an identifier. With either cache request, it adds [explicit checkpoints](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html) to the last tool and last stable instruction when present. It requests no specific lifetime. Current instructions and conversation history stay outside those checkpoints. NoCache leaves both unmarked. Provider-held state, server context management and extra model options are rejected before signing.
+
+Pass a successful response through the Claude reader until EOF. Keep progress and tool arguments private. The final result carries the actual stop reason and usage. Only replay signed and redacted blocks through their original provider after checking the audience. A Bedrock block cannot be submitted as a direct Anthropic block or vice versa.
+
+### Prepare a Claude request for Bedrock <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bedrock_claude.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/bedrock.{
+  type Request, create_bedrock_model, create_claude_request,
+}
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/message.{UserMessage, UserText}
+import dream_agent/provider.{
+  type Effort, ModelRequest, NoCache, ServerContext, StableInstructions,
+}
+import gleam/option.{None}
+
+pub fn bedrock_claude(
+  model_id: String,
+  host: String,
+  region: String,
+  effort: Effort,
+  tokens: Int,
+) -> Result(Request, ProviderFailure) {
+  ModelRequest(
+    reference: "first",
+    model: create_bedrock_model(model_id),
+    instructions: [StableInstructions("Translate into Italian.")],
+    tools: [],
+    messages: [UserMessage([UserText("Good morning")])],
+    output: None,
+    effort:,
+    max_output_tokens: tokens,
+    cache: NoCache,
+    context: ServerContext(False, False),
+    state: None,
+    cache_key: "example",
+  )
+  |> create_claude_request(host:, region:)
+}
+```
+
+### Read Claude message events from Bedrock <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/streamed_bedrock_claude.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/bedrock.{
+  apply_claude_chunk, create_claude_stream, get_claude_response,
+}
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/provider.{type ModelEvent, type ModelResponse}
+import gleam/erlang/process.{type Subject}
+import gleam/list.{try_fold}
+import gleam/result.{try}
+
+pub fn streamed_bedrock_claude(
+  chunks: List(BitArray),
+  events: Subject(ModelEvent),
+) -> Result(ModelResponse, ProviderFailure) {
+  let stream = create_claude_stream(events:)
+  use final <- try(try_fold(chunks, stream, apply_claude_chunk))
+  get_claude_response(final)
 }
 ```

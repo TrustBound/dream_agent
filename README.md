@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Send Claude Messages over signed Bedrock requests and decode streaming replies with provider-bound thinking, explicit prefix checkpoints and separate cache usage.
 - Decode split Bedrock event streams with checksum validation, typed headers, model chunks and provider exception handling.
 - Sign Bedrock JSON requests with AWS Signature Version 4 using application credentials and OTP crypto. Keep transient headers separate from request records.
 - Run a checked summary through model admission and preserve the ordered source identities of every input, including tool outcomes and hook-retained facts.

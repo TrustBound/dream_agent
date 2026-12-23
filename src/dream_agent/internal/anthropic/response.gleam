@@ -6,7 +6,7 @@ import dream_agent/failure.{
   RateLimited, ResponseUnreadable, StreamRejected,
 }
 import dream_agent/internal/anthropic/binding.{
-  create_redacted_part, create_signed_part,
+  type Endpoint, create_redacted_part, create_signed_part,
 }
 import dream_agent/internal/anthropic/events.{
   type Block, type Counts, type Event, type Fragment, Arguments, Begin, Call,
@@ -31,7 +31,11 @@ import gleam/result.{map_error, try}
 import gleam/string.{concat}
 
 pub opaque type State {
-  State(events: Subject(ModelEvent), message: Option(Message))
+  State(
+    events: Subject(ModelEvent),
+    endpoint: Endpoint,
+    message: Option(Message),
+  )
 }
 
 type Message {
@@ -56,8 +60,8 @@ type Part {
 type Progress =
   Result(StreamStep(State, ModelResponse), ProviderFailure)
 
-pub fn create_state(events: Subject(ModelEvent)) -> State {
-  State(events, None)
+pub fn create_state(events: Subject(ModelEvent), endpoint: Endpoint) -> State {
+  State(events, endpoint, None)
 }
 
 pub fn apply_event(state: State, event: ServerEvent) -> Progress {
@@ -65,7 +69,7 @@ pub fn apply_event(state: State, event: ServerEvent) -> Progress {
   route_event(state, decoded)
 }
 
-fn route_event(state: State, decoded: Event) -> Progress {
+pub fn route_event(state: State, decoded: Event) -> Progress {
   case decoded {
     Ping -> Ok(Reading(state))
     Problem(code, message) -> Error(create_failure(code, message))
@@ -111,15 +115,18 @@ fn apply_start(
 ) -> Progress {
   case message.stage, message.index == index {
     Between, True ->
-      build_progress(state, Message(..message, stage: block_to_stage(block)))
+      build_progress(
+        state,
+        Message(..message, stage: block_to_stage(block, state.endpoint)),
+      )
     _, _ -> Error(ResponseUnreadable("Unexpected content start"))
   }
 }
 
-fn block_to_stage(block: Block) -> Stage {
+fn block_to_stage(block: Block, endpoint: Endpoint) -> Stage {
   case block {
     Thinking -> Collecting([])
-    Redacted(data) -> Bound(create_redacted_part(data))
+    Redacted(data) -> Bound(create_redacted_part(data, endpoint))
     Text(text) -> Writing([text])
     Call(id, name) -> Calling(id, name, [])
   }
@@ -149,7 +156,11 @@ fn add_fragment(state: State, message: Message, piece: Fragment) -> Progress {
         state,
         Message(
           ..message,
-          stage: Bound(create_signed_part(concat(reverse(chunks)), signature)),
+          stage: Bound(create_signed_part(
+            concat(reverse(chunks)),
+            signature,
+            state.endpoint,
+          )),
         ),
       )
     Writing(chunks), Words(text) ->

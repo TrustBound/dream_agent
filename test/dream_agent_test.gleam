@@ -5,6 +5,7 @@ import dream_agent/agent_test
 import dream_agent/anthropic_schema_test
 import dream_agent/anthropic_stream_test
 import dream_agent/anthropic_test
+import dream_agent/bedrock_claude_test
 import dream_agent/bedrock_stream_test
 import dream_agent/bedrock_test
 import dream_agent/compaction_test
@@ -58,6 +59,7 @@ pub fn main() {
     summary_test.tests(),
     bedrock_test.tests(),
     bedrock_stream_test.tests(),
+    bedrock_claude_test.tests(),
     compaction_test.tests(),
     message_test.tests(),
     migration_test.tests(),
