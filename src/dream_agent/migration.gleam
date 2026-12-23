@@ -33,7 +33,7 @@ type Existing {
 }
 
 /// The exact version required by this build.
-pub const schema_version = 12
+pub const schema_version = 13
 
 const files = [
   #(1, "sessions_runs_steps.sql"),
@@ -48,6 +48,7 @@ const files = [
   #(10, "journal_batches.sql"),
   #(11, "provider_state.sql"),
   #(12, "fork_edits.sql"),
+  #(13, "wakeup_listener.sql"),
 ]
 
 /// Validate the single value read from agent_schema_version before starting
