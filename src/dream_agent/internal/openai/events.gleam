@@ -25,21 +25,29 @@ pub type Event {
 }
 
 pub type Header {
+  SummaryItem(id: String)
   Message(id: String)
   Function(id: String, call_id: String, name: String)
 }
 
 pub type Channel {
+  SummaryText(index: Int)
   Text(index: Int)
   Refusal(index: Int)
   Arguments
 }
 
 pub type Item {
-  Item(header: Header, status: Option(String), parts: List(Part))
+  Item(
+    header: Header,
+    status: Option(String),
+    parts: List(Part),
+    sealed: Option(String),
+  )
 }
 
 pub type Part {
+  Summary(text: String)
   Words(text: String)
   Refused(text: String)
   Input(arguments: String)
@@ -90,6 +98,10 @@ fn build_payload(kind: String) -> Decoder(Event) {
       map(at(["response", "id"], string), Advanced)
     "response.output_item.added" -> build_added()
     "response.output_item.done" -> build_closed()
+    "response.reasoning_summary_text.delta" -> build_summary_delta()
+    "response.reasoning_summary_part.added"
+    | "response.reasoning_summary_part.done"
+    | "response.reasoning_summary_text.done" -> success(Progress)
     "response.output_text.delta" -> build_text_delta(Text)
     "response.refusal.delta" -> build_text_delta(Refusal)
     "response.function_call_arguments.delta" -> build_delta(Arguments)
@@ -123,6 +135,11 @@ fn build_text_delta(channel: fn(Int) -> Channel) -> Decoder(Event) {
   build_delta(channel(index))
 }
 
+fn build_summary_delta() -> Decoder(Event) {
+  use index <- field("summary_index", int)
+  build_delta(SummaryText(index))
+}
+
 fn build_delta(channel: Channel) -> Decoder(Event) {
   use index <- field("output_index", int)
   use id <- field("item_id", string)
@@ -138,6 +155,7 @@ fn build_header() -> Decoder(Header) {
 
 fn route_header(kind: String, id: String) -> Decoder(Header) {
   case kind {
+    "reasoning" -> success(SummaryItem(id))
     "message" -> build_message(id)
     "function_call" -> build_function(id)
     _ -> failure(Message(""), "supported output item")
@@ -162,13 +180,23 @@ fn build_item() -> Decoder(Item) {
   use header <- then(build_header())
   use status <- optional_field("status", None, optional(string))
   use parts <- then(build_parts(header))
-  success(Item(header, status, parts))
+  use sealed <- optional_field("encrypted_content", None, optional(string))
+  success(Item(header, status, parts, sealed))
 }
 
 fn build_parts(header: Header) -> Decoder(List(Part)) {
   case header {
+    SummaryItem(_) -> at(["summary"], list(build_summary()))
     Message(_) -> at(["content"], list(build_part()))
     Function(..) -> build_input()
+  }
+}
+
+fn build_summary() -> Decoder(Part) {
+  use kind <- field("type", string)
+  case kind {
+    "summary_text" -> map(at(["text"], string), Summary)
+    _ -> failure(Summary(""), "reasoning summary text")
   }
 }
 

@@ -4,6 +4,7 @@ import dream_agent/failure.{
   type ProviderFailure, InvalidRequest, ProviderMismatch, StateMismatch,
   UnsupportedCache, UnsupportedContext, UnsupportedModelOptions,
 }
+import dream_agent/internal/openai/binding.{provider_name}
 import dream_agent/internal/openai/content.{
   assistant_to_item, build_input, build_message, result_to_item,
 }
@@ -24,11 +25,9 @@ import gleam/dict.{new}
 import gleam/json.{
   type Json, array, bool, int, object, preprocessed_array, string, to_string,
 }
-import gleam/list.{append, flatten, map, reverse, try_fold, try_map}
+import gleam/list.{append, contains, flatten, map, reverse, try_fold, try_map}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
-
-pub const provider_name = "openai"
 
 pub type Context {
   Private
@@ -82,6 +81,37 @@ pub fn serialize_body(
   |> Ok
 }
 
+pub fn get_sources(
+  request: ModelRequest,
+  context: Context,
+  added: List(String),
+) -> Result(List(String), ProviderFailure) {
+  use Nil <- try(validate_settings(request))
+  use _start <- try(build_start(request, context))
+  use current <- try(validate_sources(added))
+  build_sources(context, current)
+}
+
+fn build_sources(
+  context: Context,
+  current: List(String),
+) -> Result(List(String), ProviderFailure) {
+  case context {
+    Private -> Error(StateMismatch)
+    First -> Ok(current)
+    Follow(previous, _) -> Ok(append(previous, current))
+  }
+}
+
+fn validate_sources(
+  sources: List(String),
+) -> Result(List(String), ProviderFailure) {
+  case sources, contains(sources, "") {
+    [], _ | _, True -> Error(StateMismatch)
+    _, False -> Ok(sources)
+  }
+}
+
 fn validate_settings(request: ModelRequest) -> Result(Nil, ProviderFailure) {
   case
     request.model.provider == provider_name,
@@ -103,7 +133,14 @@ fn build_start(
   context: Context,
 ) -> Result(Start, ProviderFailure) {
   case context, request.state {
-    Private, None -> Ok(Start([#("store", bool(False))], new()))
+    Private, None ->
+      Ok(Start(
+        [
+          #("store", bool(False)),
+          #("include", array(["reasoning.encrypted_content"], string)),
+        ],
+        new(),
+      ))
     First, None -> Ok(Start([#("store", bool(True))], new()))
     Follow(sources, calls), Some(previous) ->
       build_continuation(previous, request.cache_key, sources, calls)
@@ -117,9 +154,10 @@ fn build_continuation(
   sources: List(String),
   calls: List(#(String, String)),
 ) -> Result(Start, ProviderFailure) {
-  case previous.response_id, sources {
-    "", _ | _, [] -> Error(StateMismatch)
-    _, _ -> match_reference(previous, scope, sources, calls)
+  use checked <- try(validate_sources(sources))
+  case previous.response_id {
+    "" -> Error(StateMismatch)
+    _ -> match_reference(previous, scope, checked, calls)
   }
 }
 

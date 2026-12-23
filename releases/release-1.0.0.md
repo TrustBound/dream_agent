@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Resume explicitly stored OpenAI responses with scoped source checks and round-trip encrypted reasoning in private stateless history. Durable installations need migration 11.
 - Read streamed OpenAI text and function calls with correlated terminal output, usage and typed incomplete or failed dispositions. Exhaustive matches on `StopReason` and `ProviderFailure` need `ResponseIncomplete` and `ResponseFailed` respectively.
 - Encode streamed OpenAI Responses requests with ordered input items and checked tool correlations. Exhaustive matches on `RequestFault` must handle `MissingImageDetail`.
 - Route each model attempt through provider and budget admission, preserving typed failures and unresolved accounting outcomes.

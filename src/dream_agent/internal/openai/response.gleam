@@ -4,19 +4,20 @@ import dream_agent/failure.{
   type ProviderFailure, InvalidProviderData, RateLimited, ResponseFailed,
   ResponseUnreadable, StreamRejected,
 }
+import dream_agent/internal/openai/binding.{create_part, provider_name}
 import dream_agent/internal/openai/events.{
   type Channel, type Counts, type Event, type Header, type Item, type Part,
   type Response, Added, Advanced, Arguments, Closed, Complete, Created, Delta,
   Failed, Finished, Function, Input, Interrupted, Message, Problem, Progress,
-  Refusal, Refused, Text, Words, parse_event,
+  Refusal, Refused, Summary, SummaryItem, SummaryText, Text, Words, parse_event,
 }
 import dream_agent/internal/provider/value.{build_object_decoder}
 import dream_agent/message.{type AssistantPart, AssistantText, ToolUse}
 import dream_agent/provider.{
   type ModelEvent, type ModelResponse, type ServerEvent, type StopReason,
   type StreamStep, EndOfTurn, ModelRefused, ModelResponse, OutputTokensReached,
-  Reading, ResponseIncomplete, ResponseReady, TextDelta, ToolInputDelta,
-  ToolUseRequested,
+  ProviderState, Reading, ReasoningDelta, ResponseIncomplete, ResponseReady,
+  TextDelta, ToolInputDelta, ToolUseRequested,
 }
 import dream_agent/usage.{type Usage, Usage}
 import gleam/dict.{
@@ -33,7 +34,16 @@ import gleam/result.{map_error, try}
 import gleam/string.{concat}
 
 pub opaque type State {
-  State(events: Subject(ModelEvent), id: Option(String), slots: Dict(Int, Slot))
+  State(
+    events: Subject(ModelEvent),
+    id: Option(String),
+    slots: Dict(Int, Slot),
+    binding: Option(Binding),
+  )
+}
+
+type Binding {
+  Binding(scope: String, sources: List(String))
 }
 
 type Slot {
@@ -45,7 +55,15 @@ type Step =
   Result(StreamStep(State, ModelResponse), ProviderFailure)
 
 pub fn create_state(events: Subject(ModelEvent)) -> State {
-  State(events, None, new())
+  State(events, None, new(), None)
+}
+
+pub fn create_bound_state(
+  events: Subject(ModelEvent),
+  scope: String,
+  sources: List(String),
+) -> State {
+  State(events, None, new(), Some(Binding(scope, sources)))
 }
 
 pub fn apply_event(state: State, event: ServerEvent) -> Step {
@@ -132,6 +150,7 @@ fn build_signal(
   value: String,
 ) -> Result(ModelEvent, ProviderFailure) {
   case header, channel {
+    SummaryItem(_), SummaryText(_) -> Ok(ReasoningDelta(value))
     Function(_, call, _), Arguments -> Ok(ToolInputDelta(call, value))
     Message(_), Text(_) | Message(_), Refusal(_) -> Ok(TextDelta(value))
     _, _ -> Error(ResponseUnreadable("Delta for a different output kind"))
@@ -158,10 +177,21 @@ fn validate_chunks(
 }
 
 fn part_to_channel(part: Part, index: Int) -> #(Channel, String) {
+  #(get_channel(part, index), get_value(part))
+}
+
+fn get_channel(part: Part, index: Int) -> Channel {
   case part {
-    Input(arguments) -> #(Arguments, arguments)
-    Words(text) -> #(Text(index), text)
-    Refused(text) -> #(Refusal(index), text)
+    Summary(_) -> SummaryText(index)
+    Input(_) -> Arguments
+    Words(_) -> Text(index)
+    Refused(_) -> Refusal(index)
+  }
+}
+
+fn get_value(part: Part) -> String {
+  case part {
+    Summary(value) | Input(value) | Words(value) | Refused(value) -> value
   }
 }
 
@@ -179,7 +209,17 @@ fn build_response(state: State, response: Response) -> Step {
   use Nil <- try(validate_output(state, response.output))
   use #(stop, parts, calls) <- try(build_parts(response))
   use usage <- try(build_usage(response.counts, calls))
-  Ok(ResponseReady(ModelResponse(response.id, parts, stop, usage, None, None)))
+  let held = case state.binding, response.finish {
+    Some(binding), Complete ->
+      Some(ProviderState(
+        provider_name,
+        binding.scope,
+        response.id,
+        binding.sources,
+      ))
+    _, _ -> None
+  }
+  Ok(ResponseReady(ModelResponse(response.id, parts, stop, usage, held, None)))
 }
 
 fn validate_output(
@@ -282,7 +322,7 @@ fn get_stop(reason: Option(String)) -> StopReason {
 fn find_text(part: Part) -> Result(AssistantPart, Nil) {
   case part {
     Words(text) | Refused(text) -> Ok(AssistantText(text))
-    Input(_) -> Error(Nil)
+    Input(_) | Summary(_) -> Error(Nil)
   }
 }
 
@@ -298,7 +338,7 @@ fn build_completed(
 
 fn is_complete(item: Item) -> Bool {
   case item.status, item.header {
-    Some("completed"), _ | None, Function(..) -> True
+    Some("completed"), _ | None, Function(..) | None, SummaryItem(_) -> True
     _, _ -> False
   }
 }
@@ -306,7 +346,7 @@ fn is_complete(item: Item) -> Bool {
 fn find_call(item: Item) -> Result(String, Nil) {
   case item.header {
     Function(_, id, _) -> Ok(id)
-    Message(_) -> Error(Nil)
+    Message(_) | SummaryItem(_) -> Error(Nil)
   }
 }
 
@@ -323,6 +363,8 @@ fn parse_items(
 
 fn item_to_parts(item: Item) -> Result(List(AssistantPart), ProviderFailure) {
   case item.header, item.parts {
+    SummaryItem(id), parts ->
+      Ok([create_part(id, map(parts, get_value), item.sealed)])
     Function(_, id, name), [Input(raw)] -> build_call(id, name, raw)
     _, parts -> Ok(filter_map(parts, find_text))
   }
