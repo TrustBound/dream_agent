@@ -1,0 +1,19 @@
+# Contributing to Dream Agent
+
+Read [AGENTS.md](AGENTS.md) and [STANDARDS.md](STANDARDS.md) before changing code. Use a feature or fix branch from the current release branch. Include the issue ID in the commit scope, explain why the change matters and group related commits in a labeled pull request.
+
+## Checks
+
+Install the versions in [CI](.github/workflows/ci.yml), Python with tomllib, Make and jq. Run `gleam deps download` and `make check`. The build treats warnings as errors, checks all source lines with Dream Test, verifies public examples and builds the documentation.
+
+A feature branch with a release-only Git pin must supply its actual review target. Save the JSON from `gh pr view --json title,body,labels` in `build/pull_request.json` and run `BASE=origin/release/1.0.0 PULL_REQUEST=build/pull_request.json make check`. Before opening a PR, use your proposed title, body and labels in that file. Use the same flags with `gleam run -m our_standards -- --base=origin/release/1.0.0 --pull-request=build/pull_request.json` to regenerate the standards files. Check the resulting changes into Git.
+
+Run `python3 scripts/verify-checks.py` after a successful check to exercise the failure paths in a disposable copy. It changes an expectation, makes a README example stale, and exposes an internal type. Each must stop the build at the expected check.
+
+## Tested snippets
+
+Keep examples in test/snippets and exercise them through Dream Test. Copy the formatted example into the guide and doc comments. Run `gleam run -m dream_snippets` to check for drift.
+
+## Review
+
+Dream Quality generates instructions from Dream Standards. Never edit the generated sections by hand. Complete the generated checklist and review the actual CI run before merging. The Git dependency on Dream Quality is pinned only for development of this release. Replace it with a Hex dependency before publishing.
