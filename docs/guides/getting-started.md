@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups)
 
 ## Usage
 
@@ -1999,5 +1999,37 @@ pub fn bedrock_provider(
 ) -> Result(ModelReceipt, Error(AgentError)) {
   let provider = create_bedrock_provider(runtime)
   run_request(request, provider, events:)
+}
+```
+
+## Discover durable wake-ups
+
+Install migration 13. The journal already writes trigger and target identities in the transaction that commits the corresponding work. Insert a ready row or return a row to ready in that same transaction. The trigger emits an empty notification on dream_agent_wakeups. [PostgreSQL NOTIFY](https://www.postgresql.org/docs/current/sql-notify.html) can combine identical hints at commit. A listener can also miss a hint entirely. Never use a hint as a work count or put tenant, action or run data into its payload.
+
+Give start_listener two callbacks. The first subscribes to the supplied channel on a dedicated connection, starts buffering hints and confirms that [LISTEN](https://www.postgresql.org/docs/current/sql-listen.html) has committed. The second executes the supplied discovery SQL in a fresh transaction using the authorized tenant or runtime scope. Use the trusted application schema on the search path and grant the reader SELECT on agent_wakeups and execution of agent_ready_wakeups. The discovery function runs with caller permissions. Do not leave a listener transaction open while handling work.
+
+Process the initial discovery, then pass hints to handle_signal. Rescan after registering for capacity or lease changes to close the race with discovery. A result identifies candidates only. Recheck eligibility and the current tree lease atomically at claim. The harness controls connection cleanup, reconnect and dispatch. On disconnect discard the old listener and start again, including the initial scan. No signal starts an agent, changes its driver or consumes a trigger.
+
+### Discover work after a committed subscription <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/wakeup_listener.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/wakeup.{
+  type Listener, type ListenerFailure, type Signal, handle_signal,
+  start_listener,
+}
+import gleam/option.{type Option}
+
+pub fn connect(
+  listen: fn(String) -> Result(Nil, problem),
+  discover: fn(String) -> Result(work, problem),
+) -> Result(#(Listener(work, problem), work), ListenerFailure(problem)) {
+  start_listener(listen:, discover:)
+}
+
+pub fn revisit(
+  listener: Listener(work, problem),
+  signal: Signal,
+) -> Result(Option(work), ListenerFailure(problem)) {
+  handle_signal(listener, signal)
 }
 ```

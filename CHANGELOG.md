@@ -4,6 +4,7 @@
 
 ### Added
 
+- Discover pending wake-ups on startup, reconnect and readiness changes. Migration 13 adds transaction-bound, payload-free PostgreSQL notifications and a scoped discovery function.
 - Connect Claude and Converse streaming models through create_bedrock_provider with injected credentials, clock, model features and transport. Exhaustive RequestFault matches need UnsupportedTools, UnsupportedEffort and UnsupportedImage.
 - Send Claude Messages over signed Bedrock requests and decode streaming replies with provider-bound thinking, explicit prefix checkpoints and separate cache usage.
 - Decode split Bedrock event streams with checksum validation, typed headers, model chunks and provider exception handling.

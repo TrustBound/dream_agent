@@ -170,6 +170,99 @@ def check_journal_batches(psql, env, helpers):
     print("Verified disconnection, deferred batch failure and committed visibility")
 
 
+def check_wakeup_listener(psql, env, support):
+    """Synchronize independent connections at SQL boundaries, without sleeps."""
+    from contextlib import contextmanager
+
+    timer = (ROOT / "test/sql/wakeup_timer.sql").read_text()
+    inspect = (ROOT / "test/sql/inspect_wakeups.sql").read_text()
+    # Exercise the channel and SQL emitted by the public Gleam listener.
+    channel, query = subprocess.check_output(
+        ["gleam", "run", "-m", "wakeup_fixture"], cwd=ROOT, env=env, text=True
+    ).splitlines()
+    inspect = inspect.replace(":discovery", query)
+    env = dict(env, LC_ALL="C")
+
+    @contextmanager
+    def session():
+        with subprocess.Popen(psql, env=env, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as client:
+            try:
+                yield client
+            finally:
+                client.stdin.close()
+            if client.wait():
+                raise SystemExit("PostgreSQL listener fixture failed")
+
+    def execute(client, sql):
+        client.stdin.write(sql + "\n\\echo synchronized\n")
+        client.stdin.flush()
+        result = []
+        for line in client.stdout:
+            if line.strip() == "synchronized":
+                return result
+            if line.strip():
+                result.append(line.strip())
+        raise SystemExit(f"Lost the test connection during a wake-up check {result!r}")
+
+    def listen(client):
+        # Commit LISTEN before taking a fresh snapshot. Quiet mode must be off
+        # to observe the actual PostgreSQL asynchronous notification on stdout.
+        execute(client, f"\\set QUIET off\nLISTEN {channel};")
+        if execute(client, "SELECT pg_listening_channels();") != [channel]:
+            raise SystemExit("Listener did not register on its own session")
+
+    def verify(client, state, signaled=False):
+        lines = execute(client, inspect)
+        hints = [line for line in lines if "Asynchronous notification" in line]
+        results = [line for line in lines if "|" in line]
+        if results != [state] or len(hints) != int(signaled):
+            raise SystemExit(f"Unexpected wake-up state or signal {lines!r}")
+        for hint in hints:
+            if not hint.startswith(f'Asynchronous notification "{channel}" received from server process with PID '):
+                raise SystemExit(f"Expected a channel-only wake-up {hint!r}")
+
+    def prepare(writer, key):
+        execute(writer, f"\\set trigger {key}\n" + timer)
+
+    with session() as writer:
+        execute(writer, support)
+        prepare(writer, 6200)
+        execute(writer, "COMMIT;")
+        with session() as listener:
+            listen(listener)
+            # No signal was available before startup. The rows are still ready.
+            verify(listener, "1|2|2|2")
+            prepare(writer, 6201)
+            verify(listener, "1|2|2|2")
+            execute(writer, "ROLLBACK;")
+            verify(listener, "1|2|2|2")
+            prepare(writer, 6201)
+            execute(writer, "COMMIT;")
+            # Two targets committed with one trigger share one empty hint.
+            verify(listener, "2|4|4|4", True)
+            execute(writer, f"NOTIFY {channel};")
+            verify(listener, "2|4|4|4", True)
+            for disposition, state, signal in [
+                    ("claimed", "2|4|3|3", False),
+                    ("ready", "2|4|4|4", True),
+                    ("ready", "2|4|4|4", False)]:
+                execute(writer, f"""
+                    BEGIN;
+                    SET LOCAL ROLE fixture_writer;
+                    SET LOCAL dream_agent.organization = 'listener-fixture';
+                    UPDATE agent_wakeups SET disposition = '{disposition}'
+                    WHERE trigger_id = pg_temp.id(6200) AND target_id = pg_temp.id(6101);
+                    COMMIT;""")
+                verify(listener, state, signal)
+        prepare(writer, 6202)
+        execute(writer, "COMMIT;")
+        with session() as recovered:
+            listen(recovered)
+            verify(recovered, "3|6|6|6")
+    print("Verified LISTEN before discovery, transaction rollback, empty coalesced hints, release, missed signals and reconnect")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -195,6 +288,7 @@ def check_schema(psql, env):
             check_writer_locks(psql, env, support)
         if file.name == "7_driver_state.sql":
             execute(support + (ROOT / "test/sql/reload_driver.sql").read_text())
+    check_wakeup_listener(psql, env, support)
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
     for _, down in reversed(migrations):
         migrate(down)
