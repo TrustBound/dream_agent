@@ -6,6 +6,7 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## Features
 
+- Rebuild model history for the current audience and keep the origin of each permitted part.
 - Keep topic delivery, subject sessions and originating runs linked within one organization.
 - Read incremental provider events across byte boundaries and reject incomplete responses.
 - Validate typed agent registrations and recover pinned definitions without activating historical versions.

@@ -210,6 +210,10 @@ pub type Reason {
   SchemaOutOfDate(found: Int, needed: Int)
   /// Definition unavailable.
   DefinitionUnavailable
+  /// The current audience cannot read the journal. Keep the reason private.
+  HistoryDenied(reason: String)
+  /// A reply contains more than one call with the same provider ID.
+  AmbiguousToolCalls
   /// Content removed.
   ContentRemoved
   /// Cost exposure has no trustworthy bound.

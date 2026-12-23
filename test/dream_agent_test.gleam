@@ -4,6 +4,7 @@ import dream_agent/agent_test
 import dream_agent/config_test
 import dream_agent/error_test
 import dream_agent/event_stream_test
+import dream_agent/history_test
 import dream_agent/message_test
 import dream_agent/migration_test
 import dream_agent/mock_model_test
@@ -29,6 +30,7 @@ pub fn main() {
     outcome_test.tests(),
     provider_test.tests(),
     event_stream_test.tests(),
+    history_test.tests(),
     message_test.tests(),
     migration_test.tests(),
     mock_model_test.tests(),

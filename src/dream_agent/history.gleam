@@ -1,0 +1,388 @@
+//// Rebuild model input from one audience-scoped journal read. The trusted
+//// store supplies the current source permissions and full provenance. Only
+//// use the result for the request that performed this read.
+
+import dream_access.{
+  type AudienceAccess, type ReaderAccess, AllRows, AsItself, ForPerson,
+  NoAudience, OwnedRows, SharedAccess, StandingInFor,
+}
+import dream_agent/error.{
+  type AgentError, AgentError, agent_error_to_dream_error,
+}
+import dream_agent/identity.{type RunId, type SessionId}
+import dream_agent/message.{
+  type AssistantPart, type Message, type ProviderData, type ResultPart,
+  type ToolOutcome, type ToolResult, type UserPart, AssistantMessage,
+  AssistantText, ProviderItem, Reasoning, ToolResult, ToolResultMessage, ToolUse,
+  UserMessage,
+}
+import dream_agent/outcome.{AmbiguousToolCalls, HistoryDenied}
+import dream_errors.{type Error}
+import dream_uuid.{type Uuid}
+import gleam/json.{type Json}
+import gleam/list.{all, filter, filter_map, flat_map, map, try_each, unique}
+import gleam/option.{None}
+import gleam/result.{try}
+import gleam/set.{type Set, contains}
+
+/// A durable item in its original journal, even after a fork. Give each
+/// message, part and result its own stable item ID within the step.
+pub type Source {
+  /// Use the original sequence, never the position of a filtered item.
+  Source(
+    organization: String,
+    session: SessionId,
+    run: RunId,
+    sequence: Int,
+    item: Uuid,
+  )
+}
+
+/// Provenance of one item. A reference alone conveys no permission.
+pub type Origin {
+  /// A source with no dependencies.
+  Original(source: Source)
+  /// Use the new ID as source. Include every transitive dependency in inputs.
+  Derived(source: Source, inputs: List(Source))
+  /// Missing, incomplete or unverifiable provenance is ineligible for reuse.
+  Untraceable
+}
+
+/// A journal value together with its own access boundary.
+pub type Sourced(item) {
+  /// Keep this association through every transformation.
+  Sourced(origin: Origin, value: item)
+}
+
+/// Journal entries in conversation order. Authorize both the envelope and
+/// each part. Represent a completed exchange in its original call position.
+pub type Entry {
+  /// Includes user input and notices from other sources.
+  Input(origin: Origin, parts: List(Sourced(UserPart)))
+  /// A recorded assistant response and its associated observations.
+  Reply(origin: Origin, parts: List(Sourced(ReplyPart)))
+}
+
+/// A reply cannot contain an unpaired call or a standalone observation.
+pub type ReplyPart {
+  /// Ordinary assistant text.
+  Text(text: String)
+  /// A private reasoning item bound to the original provider.
+  Reflection(summary: String, data: ProviderData)
+  /// A provider-specific item. The driver must also check adapter compatibility.
+  PrivateItem(data: ProviderData)
+  /// The call and its corresponding result share the same ID and tool name.
+  /// The outcome's origin covers the result envelope, including private reasons.
+  Exchange(
+    call_id: String,
+    name: String,
+    arguments: Json,
+    outcome: Sourced(ToolOutcome),
+    parts: List(Sourced(ResultPart)),
+  )
+}
+
+/// One store snapshot. Its query must admit the actor and every reader
+/// together and check body availability, including for derived inputs.
+pub type Selection {
+  /// Readable includes only currently permitted, available source IDs.
+  Selection(entries: List(Entry), readable: Set(Source))
+}
+
+/// A transient view for a single model request. Never cache as a grant.
+pub opaque type History {
+  /// Only permitted parts and their provenance survive.
+  History(entries: List(Entry))
+}
+
+type Scope {
+  Scope(organization: String, readable: Set(Source))
+}
+
+/// Ask the trusted journal adapter once for the whole current audience.
+/// The adapter must enforce every reader in one query before returning any
+/// content. Pass freshly evaluated Dream Access predicates on every call.
+///
+/// ### Read a fresh view for one model request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/authorized_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AudienceAccess}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/history.{
+///   type Entry, type Selection, get_entries, get_messages, load_history,
+/// }
+/// import dream_agent/message.{type Message}
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn authorized_input(
+///   journal: journal,
+///   read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+///   audience: AudienceAccess,
+/// ) -> Result(#(List(Entry), List(Message)), Error(AgentError)) {
+///   use view <- try(load_history(journal, read, for: audience))
+///   Ok(#(get_entries(view), get_messages(view)))
+/// }
+/// ```
+pub fn load_history(
+  journal: journal,
+  read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+  for audience: AudienceAccess,
+) -> Result(History, Error(AgentError)) {
+  use organization <- try(require_organization(audience))
+  use selection <- try(read(journal, audience))
+  let scope = Scope(organization, selection.readable)
+  let entries = filter_map(selection.entries, find_entry(_, scope))
+  use _ <- try(try_each(entries, validate_entry))
+  Ok(History(entries))
+}
+
+/// Return the surviving sourced entries for subsequent context operations.
+///
+/// ### Read a fresh view for one model request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/authorized_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AudienceAccess}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/history.{
+///   type Entry, type Selection, get_entries, get_messages, load_history,
+/// }
+/// import dream_agent/message.{type Message}
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn authorized_input(
+///   journal: journal,
+///   read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+///   audience: AudienceAccess,
+/// ) -> Result(#(List(Entry), List(Message)), Error(AgentError)) {
+///   use view <- try(load_history(journal, read, for: audience))
+///   Ok(#(get_entries(view), get_messages(view)))
+/// }
+/// ```
+pub fn get_entries(history: History) -> List(Entry) {
+  history.entries
+}
+
+/// Convert the current view to adapter messages. Omit empty envelopes and
+/// preserve each call's position and its corresponding result order.
+///
+/// ### Read a fresh view for one model request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/authorized_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AudienceAccess}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/history.{
+///   type Entry, type Selection, get_entries, get_messages, load_history,
+/// }
+/// import dream_agent/message.{type Message}
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn authorized_input(
+///   journal: journal,
+///   read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+///   audience: AudienceAccess,
+/// ) -> Result(#(List(Entry), List(Message)), Error(AgentError)) {
+///   use view <- try(load_history(journal, read, for: audience))
+///   Ok(#(get_entries(view), get_messages(view)))
+/// }
+/// ```
+pub fn get_messages(history: History) -> List(Message) {
+  flat_map(history.entries, entry_to_messages)
+}
+
+fn require_organization(
+  audience: AudienceAccess,
+) -> Result(String, Error(AgentError)) {
+  case audience {
+    NoAudience(reason) -> Error(create_denial(reason))
+    SharedAccess(accountable, readers) ->
+      validate_readers(readers, get_organization(accountable))
+  }
+}
+
+fn create_denial(reason: String) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(None, None, HistoryDenied(reason)))
+}
+
+fn validate_readers(
+  readers: List(ReaderAccess),
+  organization: String,
+) -> Result(String, Error(AgentError)) {
+  case all(readers, is_member(_, organization)) {
+    True -> Ok(organization)
+    False -> Error(create_denial("Readers belong to different organizations"))
+  }
+}
+
+fn is_member(reader: ReaderAccess, organization: String) -> Bool {
+  get_organization(reader) == organization
+}
+
+fn get_organization(reader: ReaderAccess) -> String {
+  let actor = case reader {
+    AllRows(actor) | OwnedRows(actor) -> actor
+  }
+  case actor.authority {
+    ForPerson(person) | StandingInFor(person, _) -> person.organization
+    AsItself(_, organization, _) -> organization
+  }
+}
+
+fn is_readable(source: Source, scope: Scope) -> Bool {
+  source.organization == scope.organization && contains(scope.readable, source)
+}
+
+fn has_access(origin: Origin, scope: Scope) -> Bool {
+  case origin {
+    Untraceable | Derived(_, []) -> False
+    Original(source) -> is_readable(source, scope)
+    Derived(source, inputs) ->
+      is_readable(source, scope) && all(inputs, is_dependency(_, source, scope))
+  }
+}
+
+fn is_dependency(input: Source, source: Source, scope: Scope) -> Bool {
+  input != source && is_readable(input, scope)
+}
+
+fn is_visible(part: Sourced(item), scope: Scope) -> Bool {
+  has_access(part.origin, scope)
+}
+
+fn find_entry(entry: Entry, scope: Scope) -> Result(Entry, Nil) {
+  case has_access(entry.origin, scope) {
+    False -> Error(Nil)
+    True -> find_visible_entry(entry, scope)
+  }
+}
+
+fn find_visible_entry(entry: Entry, scope: Scope) -> Result(Entry, Nil) {
+  case entry {
+    Input(origin, parts) ->
+      build_entry(origin, filter(parts, is_visible(_, scope)), Input)
+    Reply(origin, parts) ->
+      build_entry(origin, filter_map(parts, find_reply_part(_, scope)), Reply)
+  }
+}
+
+fn build_entry(
+  origin: Origin,
+  parts: List(Sourced(item)),
+  build: fn(Origin, List(Sourced(item))) -> Entry,
+) -> Result(Entry, Nil) {
+  case parts {
+    [] -> Error(Nil)
+    _ -> Ok(build(origin, parts))
+  }
+}
+
+fn find_reply_part(
+  part: Sourced(ReplyPart),
+  scope: Scope,
+) -> Result(Sourced(ReplyPart), Nil) {
+  case is_visible(part, scope) {
+    False -> Error(Nil)
+    True -> find_observation(part, scope)
+  }
+}
+
+fn find_observation(
+  part: Sourced(ReplyPart),
+  scope: Scope,
+) -> Result(Sourced(ReplyPart), Nil) {
+  case part.value {
+    Exchange(id, name, arguments, outcome, parts) -> {
+      use visible <- try(find_result_parts(outcome, parts, scope))
+      Ok(Sourced(part.origin, Exchange(id, name, arguments, outcome, visible)))
+    }
+    _ -> Ok(part)
+  }
+}
+
+// A truly empty result is meaningful. An entirely withheld body must
+// never be presented as an observed empty result.
+fn find_result_parts(
+  outcome: Sourced(ToolOutcome),
+  parts: List(Sourced(ResultPart)),
+  scope: Scope,
+) -> Result(List(Sourced(ResultPart)), Nil) {
+  case is_visible(outcome, scope) {
+    False -> Error(Nil)
+    True -> find_visible_parts(parts, filter(parts, is_visible(_, scope)))
+  }
+}
+
+fn find_visible_parts(
+  original: List(Sourced(ResultPart)),
+  visible: List(Sourced(ResultPart)),
+) -> Result(List(Sourced(ResultPart)), Nil) {
+  case original, visible {
+    [_, ..], [] -> Error(Nil)
+    _, _ -> Ok(visible)
+  }
+}
+
+fn validate_entry(entry: Entry) -> Result(Nil, Error(AgentError)) {
+  case entry {
+    Input(_, _) -> Ok(Nil)
+    Reply(_, parts) -> validate_calls(filter_map(parts, find_call_id))
+  }
+}
+
+fn find_call_id(part: Sourced(ReplyPart)) -> Result(String, Nil) {
+  case part.value {
+    Exchange(id, _, _, _, _) -> Ok(id)
+    _ -> Error(Nil)
+  }
+}
+
+fn validate_calls(calls: List(String)) -> Result(Nil, Error(AgentError)) {
+  case unique(calls) == calls {
+    True -> Ok(Nil)
+    False ->
+      Error(
+        agent_error_to_dream_error(AgentError(None, None, AmbiguousToolCalls)),
+      )
+  }
+}
+
+fn entry_to_messages(entry: Entry) -> List(Message) {
+  case entry {
+    Input(_, parts) -> [UserMessage(map(parts, get_value))]
+    Reply(_, parts) ->
+      build_messages(
+        AssistantMessage(map(parts, part_to_assistant_part)),
+        filter_map(parts, find_tool_result),
+      )
+  }
+}
+
+fn get_value(item: Sourced(item)) -> item {
+  item.value
+}
+
+fn build_messages(reply: Message, results: List(ToolResult)) -> List(Message) {
+  case results {
+    [] -> [reply]
+    _ -> [reply, ToolResultMessage(results)]
+  }
+}
+
+fn part_to_assistant_part(part: Sourced(ReplyPart)) -> AssistantPart {
+  case part.value {
+    Text(text) -> AssistantText(text)
+    Reflection(summary, data) -> Reasoning(summary, data)
+    PrivateItem(data) -> ProviderItem(data)
+    Exchange(id, name, arguments, _, _) -> ToolUse(id, name, arguments)
+  }
+}
+
+fn find_tool_result(part: Sourced(ReplyPart)) -> Result(ToolResult, Nil) {
+  case part.value {
+    Exchange(id, name, _, outcome, parts) ->
+      Ok(ToolResult(id, name, map(parts, get_value), outcome.value))
+    _ -> Error(Nil)
+  }
+}

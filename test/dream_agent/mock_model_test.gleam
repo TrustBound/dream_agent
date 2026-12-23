@@ -5,6 +5,8 @@ import dream_agent/failure.{
   Overloaded, ProviderMismatch, ScriptExhausted, ScriptStopped,
   UnexpectedRequest,
 }
+import dream_agent/history.{get_messages}
+import dream_agent/history_test.{allowed_messages, shared_history}
 import dream_agent/message.{AssistantText, ToolUse, UserMessage, UserText}
 import dream_agent/mock_model.{
   Closed, Exchange, Received, create_mock_model, create_mock_provider,
@@ -32,6 +34,33 @@ import snippets/tool_exchange.{tool_exchange}
 
 pub fn tests() -> TestSuite {
   describe("Scripted provider", [
+    it("send only permitted history to the adapter after adding a reader", fn() {
+      // Arrange
+      let assert Ok(view) = shared_history()
+      let input = request("audience")
+      let expected = ModelRequest(..input, messages: allowed_messages())
+      let observed = new_subject()
+      let #(script, provider) =
+        scenario([final_exchange(expected, counts())], observed, capabilities)
+      let assert Ok(_) =
+        run_request(
+          ModelRequest(..input, messages: get_messages(view)),
+          provider,
+          events: new_subject(),
+        )
+      finish_fixture(script)
+
+      // Act
+      let actual = receive_forever(observed)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Received(expected))
+      |> or_fail_with(
+        "Expected the operation to send only permitted history to the adapter after adding a reader",
+      )
+    }),
     it("report unconsumed exchanges when the owner exits normally", fn() {
       // Arrange
       let observed = new_subject()

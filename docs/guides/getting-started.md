@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history)
 
 ## Usage
 
@@ -1158,5 +1158,37 @@ fn handle_event(
     "fault", _ -> Error(ResponseUnreadable("Invalid example response"))
     _, _ -> Ok(Reading([event, ..previous]))
   }
+}
+```
+
+## Rebuild authorized history
+
+For each request, call `dream_access.authorize_audience` with the accountable actor and the current membership of every intended reader. The harness supplies these identities. A missing reader or a denied audience stops the read. Keep the resulting history private to this request. Repeat the read after a fork, recovery, handoff or audience change.
+
+Supply a trusted store function as `read`. In one query, require each reader to qualify independently for each source, including ownership conditions. Apply the check before retrieving bodies. For the packaged schema, `agent_load_history` supplies the ordered positions and original step keys. Run access alone cannot authorize individual parts. Resolve each item's stable ID against current permissions and availability in that same snapshot. Return a `Selection` of sourced entries in journal order and the set of readable sources. The framework depends on the store for accurate grants, complete lineage and authentic payloads.
+
+Identify the envelope and its parts separately. Use `Original` for independent material. A `Derived` item needs its own permission and a nonempty list of all sources it incorporates, including indirect inputs. Use `Untraceable` for uncertain provenance. The view excludes mixed summaries and retains permitted originals. For a withheld tool outcome or a fully withheld body, omit the exchange. Keep permitted siblings in order. Distinguish a genuinely empty result from a removed body in the store. Mark a missing result as unavailable, even if the original call remains visible.
+
+Keep `get_entries` for transformations that need origins. Pass only `get_messages` to the model as conversation history. Check provider compatibility separately. Never attach a cached continuation on the strength of this read alone.
+
+### Read a fresh view for one model request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/authorized_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{
+  type Entry, type Selection, get_entries, get_messages, load_history,
+}
+import dream_agent/message.{type Message}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn authorized_input(
+  journal: journal,
+  read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+  audience: AudienceAccess,
+) -> Result(#(List(Entry), List(Message)), Error(AgentError)) {
+  use view <- try(load_history(journal, read, for: audience))
+  Ok(#(get_entries(view), get_messages(view)))
 }
 ```
