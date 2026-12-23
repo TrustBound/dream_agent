@@ -24,10 +24,12 @@ import dream_test/unit.{describe, it}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/json.{object}
 import gleam/option.{None, Some}
+import gleam/result.{try}
 import gleam/time/timestamp.{from_unix_seconds}
 import snippets/adapter.{adapter, capabilities}
 import snippets/dispatch.{dispatch}
 import snippets/headers.{headers}
+import snippets/receive_events.{receive_events}
 import snippets/settings.{settings}
 
 pub fn tests() -> TestSuite {
@@ -410,6 +412,52 @@ pub fn tests() -> TestSuite {
         "Expected the operation to keep provider delay evidence without choosing a retry",
       )
     }),
+    it("produce a receipt after a complete terminal event", fn() {
+      // Arrange
+      let input = request("first", "complete")
+
+      // Act
+      let actual = run_request(input, integration(), events: new_subject())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(ModelReceipt(
+          "first",
+          "example",
+          "complete",
+          response("first", "lab"),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to produce a receipt after a complete terminal event",
+      )
+    }),
+    it("refuse a receipt for a truncated terminal event", fn() {
+      // Arrange
+      let input = request("second", "interrupted")
+
+      // Act
+      let actual = run_request(input, integration(), events: new_subject())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Provider request failed",
+          AgentError(
+            None,
+            None,
+            ProviderFailed("second", StreamBroken("Unfinished server event")),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the operation to refuse a receipt for a truncated terminal event",
+      )
+    }),
     it("avoid inferring lost work from a broken stream", fn() {
       // Arrange
       let input = request("r", "broken")
@@ -490,6 +538,8 @@ fn get_response(
     "offline" -> Error(ConnectionFailed("private"))
     "limited" -> Error(RateLimited(Some(500)))
     "broken" -> Error(StreamBroken("private"))
+    "complete" -> parse_response(request, <<"\n">>)
+    "interrupted" -> parse_response(request, <<>>)
     "foreign" -> Ok(response(request.reference, "other"))
     _ -> Ok(response(request.reference, request.cache_key))
   }
@@ -509,4 +559,18 @@ fn response(reference: String, scope: String) -> ModelResponse {
       ]),
     ),
   )
+}
+
+fn parse_response(
+  request: ModelRequest,
+  last: BitArray,
+) -> Result(ModelResponse, ProviderFailure) {
+  use _ <- try(
+    receive_events([
+      <<"data: private\n\nevent: finish\ndata: do">>,
+      <<"ne\n">>,
+      last,
+    ]),
+  )
+  Ok(response(request.reference, request.cache_key))
 }

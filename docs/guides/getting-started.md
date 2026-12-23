@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream)
 
 ## Usage
 
@@ -1113,5 +1113,44 @@ pub fn mapped_turn(
   reference reference: String,
 ) -> State(services, String) {
   create_mapped_state(agent, input: value, reference:, transform: to_string)
+}
+```
+
+## Read a provider event stream
+
+Make one reader per request. Pass each transport chunk to `apply_chunk` as it arrives. The example folds a list to simulate a connection. A live adapter can pass the returned stream directly to the next read. Keep received text and tool arguments private.
+
+The reader implements [server-sent event framing](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream). It joins data lines, carries event IDs and recognizes line feeds, carriage returns and their pairs. It rejects malformed UTF-8 in completed lines to protect the original payload. A transport hint cannot cause a retry. A failed transport remains a failure even after complete events.
+
+Each adapter defines its own terminal signal. The example uses an illustrative finish event. A real adapter should validate the complete provider result before returning `ResponseReady`. Check `get_stream_result` only on clean transport completion. An incomplete event, an absent terminal signal or data after a declared terminal signal fails the response. A failure does not establish whether the provider processed the request.
+
+### Decode private provider events incrementally <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/receive_events.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/failure.{type ProviderFailure, ResponseUnreadable}
+import dream_agent/provider.{
+  type ServerEvent, type StreamStep, Reading, ResponseReady, apply_chunk,
+  create_event_stream, get_stream_result,
+}
+import gleam/list.{reverse, try_fold}
+import gleam/result.{try}
+
+pub fn receive_events(
+  chunks: List(BitArray),
+) -> Result(List(ServerEvent), ProviderFailure) {
+  let reader = create_event_stream([], handle: handle_event)
+  use final <- try(try_fold(chunks, reader, apply_chunk))
+  get_stream_result(final)
+}
+
+fn handle_event(
+  previous: List(ServerEvent),
+  event: ServerEvent,
+) -> Result(StreamStep(List(ServerEvent), List(ServerEvent)), ProviderFailure) {
+  case event.name, event.data {
+    "finish", "done" -> Ok(ResponseReady(reverse(previous)))
+    "fault", _ -> Error(ResponseUnreadable("Invalid example response"))
+    _, _ -> Ok(Reading([event, ..previous]))
+  }
 }
 ```

@@ -6,7 +6,11 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{
-  type ProviderFailure, ProviderMismatch, StateMismatch,
+  type ProviderFailure, ProviderMismatch, ResponseUnreadable, StateMismatch,
+  StreamBroken,
+}
+import dream_agent/internal/provider/sse.{
+  type Frame, type Reader, create_reader, parse_chunk, validate_end,
 }
 import dream_agent/message.{type AssistantPart, type Message}
 import dream_agent/outcome.{ProviderFailed}
@@ -14,8 +18,9 @@ import dream_agent/usage.{type Usage}
 import dream_errors.{type Error}
 import gleam/erlang/process.{type Subject}
 import gleam/json.{type Json}
-import gleam/list.{reverse}
+import gleam/list.{reverse, try_fold}
 import gleam/option.{type Option, None, Some}
+import gleam/result.{try}
 import gleam/time/timestamp.{type Timestamp}
 
 /// A named integration with separate configuration and adapter callbacks.
@@ -202,6 +207,155 @@ pub type Capabilities {
     server_compaction: Bool,
     holds_state: Bool,
   )
+}
+
+/// One private server-sent event. Never forward raw event data to a user feed.
+pub type ServerEvent {
+  /// The event name, last event ID and data joined with line feeds.
+  ServerEvent(name: String, id: String, data: String)
+}
+
+/// The adapter identifies its own terminal event.
+pub type StreamStep(state, output) {
+  /// More complete events are needed to produce a response.
+  Reading(state)
+  /// No further data events should follow this provider result.
+  ResponseReady(output)
+}
+
+/// Incremental state owned by one request. Never reuse it across responses.
+pub opaque type EventStream(state, output) {
+  /// Keep the private adapter state separate from transport framing.
+  EventStream(
+    reader: Reader,
+    step: StreamStep(state, output),
+    handle: fn(state, ServerEvent) ->
+      Result(StreamStep(state, output), ProviderFailure),
+  )
+}
+
+/// Begin reading bytes for one response. Supply the adapter's event decoder.
+///
+/// ### Decode private provider events incrementally <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/receive_events.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/failure.{type ProviderFailure, ResponseUnreadable}
+/// import dream_agent/provider.{
+///   type ServerEvent, type StreamStep, Reading, ResponseReady, apply_chunk,
+///   create_event_stream, get_stream_result,
+/// }
+/// import gleam/list.{reverse, try_fold}
+/// import gleam/result.{try}
+///
+/// pub fn receive_events(
+///   chunks: List(BitArray),
+/// ) -> Result(List(ServerEvent), ProviderFailure) {
+///   let reader = create_event_stream([], handle: handle_event)
+///   use final <- try(try_fold(chunks, reader, apply_chunk))
+///   get_stream_result(final)
+/// }
+///
+/// fn handle_event(
+///   previous: List(ServerEvent),
+///   event: ServerEvent,
+/// ) -> Result(StreamStep(List(ServerEvent), List(ServerEvent)), ProviderFailure) {
+///   case event.name, event.data {
+///     "finish", "done" -> Ok(ResponseReady(reverse(previous)))
+///     "fault", _ -> Error(ResponseUnreadable("Invalid example response"))
+///     _, _ -> Ok(Reading([event, ..previous]))
+///   }
+/// }
+/// ```
+pub fn create_event_stream(
+  initial: state,
+  handle handle: fn(state, ServerEvent) ->
+    Result(StreamStep(state, output), ProviderFailure),
+) -> EventStream(state, output) {
+  EventStream(create_reader(), Reading(initial), handle)
+}
+
+/// Supply the next bytes in transport order. A line or UTF-8 character may
+/// span multiple chunks. Never retry an interrupted request here.
+///
+/// ### Decode private provider events incrementally <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/receive_events.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/failure.{type ProviderFailure, ResponseUnreadable}
+/// import dream_agent/provider.{
+///   type ServerEvent, type StreamStep, Reading, ResponseReady, apply_chunk,
+///   create_event_stream, get_stream_result,
+/// }
+/// import gleam/list.{reverse, try_fold}
+/// import gleam/result.{try}
+///
+/// pub fn receive_events(
+///   chunks: List(BitArray),
+/// ) -> Result(List(ServerEvent), ProviderFailure) {
+///   let reader = create_event_stream([], handle: handle_event)
+///   use final <- try(try_fold(chunks, reader, apply_chunk))
+///   get_stream_result(final)
+/// }
+///
+/// fn handle_event(
+///   previous: List(ServerEvent),
+///   event: ServerEvent,
+/// ) -> Result(StreamStep(List(ServerEvent), List(ServerEvent)), ProviderFailure) {
+///   case event.name, event.data {
+///     "finish", "done" -> Ok(ResponseReady(reverse(previous)))
+///     "fault", _ -> Error(ResponseUnreadable("Invalid example response"))
+///     _, _ -> Ok(Reading([event, ..previous]))
+///   }
+/// }
+/// ```
+pub fn apply_chunk(
+  stream: EventStream(state, output),
+  bytes: BitArray,
+) -> Result(EventStream(state, output), ProviderFailure) {
+  use #(reader, events) <- try(parse_chunk(stream.reader, bytes))
+  try_fold(events, EventStream(..stream, reader: reader), apply_frame)
+}
+
+/// Read the result only after the transport ends cleanly and the adapter
+/// reports its terminal event. An unfinished event cannot complete a request.
+///
+/// ### Decode private provider events incrementally <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/receive_events.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/failure.{type ProviderFailure, ResponseUnreadable}
+/// import dream_agent/provider.{
+///   type ServerEvent, type StreamStep, Reading, ResponseReady, apply_chunk,
+///   create_event_stream, get_stream_result,
+/// }
+/// import gleam/list.{reverse, try_fold}
+/// import gleam/result.{try}
+///
+/// pub fn receive_events(
+///   chunks: List(BitArray),
+/// ) -> Result(List(ServerEvent), ProviderFailure) {
+///   let reader = create_event_stream([], handle: handle_event)
+///   use final <- try(try_fold(chunks, reader, apply_chunk))
+///   get_stream_result(final)
+/// }
+///
+/// fn handle_event(
+///   previous: List(ServerEvent),
+///   event: ServerEvent,
+/// ) -> Result(StreamStep(List(ServerEvent), List(ServerEvent)), ProviderFailure) {
+///   case event.name, event.data {
+///     "finish", "done" -> Ok(ResponseReady(reverse(previous)))
+///     "fault", _ -> Error(ResponseUnreadable("Invalid example response"))
+///     _, _ -> Ok(Reading([event, ..previous]))
+///   }
+/// }
+/// ```
+pub fn get_stream_result(
+  stream: EventStream(state, output),
+) -> Result(output, ProviderFailure) {
+  use Nil <- try(validate_end(stream.reader))
+  case stream.step {
+    Reading(_) -> Error(StreamBroken("Missing terminal event"))
+    ResponseReady(output) -> Ok(output)
+  }
 }
 
 /// Bind the adapter to its own settings and model description function.
@@ -517,4 +671,24 @@ fn create_failure(
 ) -> Error(AgentError) {
   AgentError(None, None, ProviderFailed(request.reference, failure))
   |> agent_error_to_dream_error
+}
+
+fn apply_frame(
+  stream: EventStream(state, output),
+  frame: Frame,
+) -> Result(EventStream(state, output), ProviderFailure) {
+  case stream.step {
+    Reading(state) ->
+      apply_event(stream, state, ServerEvent(frame.name, frame.id, frame.data))
+    ResponseReady(_) -> Error(ResponseUnreadable("Data after terminal event"))
+  }
+}
+
+fn apply_event(
+  stream: EventStream(state, output),
+  state: state,
+  event: ServerEvent,
+) -> Result(EventStream(state, output), ProviderFailure) {
+  use progress <- try(stream.handle(state, event))
+  Ok(EventStream(..stream, step: progress))
 }
