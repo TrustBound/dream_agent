@@ -17,7 +17,7 @@ def expect_failure(root, problem, marker):
 def expect_type_error(root, problem, expression, markers, imports=""):
     source = root / "src/invalid_command.gleam"
     source.write_text(
-        "import dream_agent/agent.{agent, type Agent, create_binding}\n"
+        "import dream_agent/agent.{agent, type Agent, create_binding, input, model, format_input, add_tool}\n"
         "import dream_agent/execution.{StartCommand}\n"
         "import dream_access.{Principal, create_agent_ref}\n"
         "import dream_uuid.{nil}\n"
@@ -88,6 +88,19 @@ def main():
                           ["Type mismatch", "String", "Int"],
                           "import dream_agent/schema.{integer_schema}\n"
                           "import dream_agent/tool.{tool, text_output}")
+
+        expect_type_error(copy, "a string passed to an integer agent",
+                          'format_input(agent(name: "counter") |> model(Model("local", "x", ModelOptions([]))) '
+                          '|> input(int.to_string), "lee")',
+                          ["Type mismatch", "String", "Int"],
+                          "import dream_agent/provider.{Model, ModelOptions}\nimport gleam/int")
+        expect_type_error(copy, "a tool with incompatible services",
+                          'let operation: Tool(Int) = tool(name: "count", description: "Count", input: integer_schema(), '
+                          'run: fn(_input, _call, _services) { Ok(text_output("done")) })\n'
+                          '  add_tool(definition, operation)',
+                          ["Type mismatch", "Int", "Nil"],
+                          "import dream_agent/schema.{integer_schema}\n"
+                          "import dream_agent/tool.{type Tool, tool, text_output}")
 
         internal = copy / "src" / package / "internal"
         internal.mkdir(parents=True, exist_ok=True)

@@ -4,15 +4,48 @@ import dream_access.{type AgentRef}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/outcome.{AmbiguousAgent, UnknownAgent}
+import dream_agent/failure.{MissingExecution}
+import dream_agent/outcome.{AmbiguousAgent, ConfigInvalid, UnknownAgent}
+import dream_agent/provider.{type Model, type ToolDefinition}
+import dream_agent/schema.{type Schema, parse_input, schema_to_json}
+import dream_agent/tool.{type Tool, get_definition}
 import dream_errors.{type Error}
-import gleam/list.{filter}
-import gleam/option.{None}
+import gleam/function.{identity}
+import gleam/json.{type Json}
+import gleam/list.{filter, reverse, try_map}
+import gleam/option.{type Option, None, Some, unwrap}
+import gleam/result.{map, try}
 
 /// An agent carries the service, input and output types used by its harness.
 pub opaque type Agent(services, input, output) {
   /// Its name is a display label. It conveys no authority.
-  Agent(name: String)
+  Agent(
+    name: String,
+    model: Option(Model),
+    instructions: List(String),
+    tools: List(Tool(services)),
+    describe: Option(fn(input) -> String),
+    reader: Option(Reader(output)),
+  )
+}
+
+/// Inspect the model-facing data without exposing executable callbacks.
+pub type ModelDefinition {
+  /// Instructions and tool declarations preserve the order supplied by the author.
+  ModelDefinition(
+    name: String,
+    model: Model,
+    instructions: List(String),
+    tools: List(ToolDefinition),
+    output: Option(Json),
+  )
+}
+
+type Reader(output) {
+  Reader(
+    format: Result(Option(Json), Error(AgentError)),
+    parse: fn(String) -> Result(output, Error(AgentError)),
+  )
 }
 
 /// A definition associated with the identity supplied by its trusted harness.
@@ -35,7 +68,7 @@ pub opaque type AgentBinding(services, input, output) {
 /// }
 /// ```
 pub fn agent(name name: String) -> Agent(services, input, input) {
-  Agent(name)
+  Agent(name, None, [], [], None, None)
 }
 
 /// Read the agent name without starting execution.
@@ -183,6 +216,272 @@ pub fn find_binding(
         )),
       )
   }
+}
+
+/// Select a model for a text agent. A model describes a provider and options.
+/// Building this value opens no connection. Keep any explicit text adapters.
+///
+/// ### Define a text agent without starting a provider <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/assistant.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, agent, instructions, model}
+/// import dream_agent/provider.{Model, ModelOptions}
+///
+/// pub fn assistant() -> Agent(Nil, String, String) {
+///   agent(name: "translator")
+///   |> model(Model("example", "small", ModelOptions([])))
+///   |> instructions("Translate the given sentence.")
+/// }
+/// ```
+pub fn model(
+  agent: Agent(services, String, String),
+  model: Model,
+) -> Agent(services, String, String) {
+  Agent(
+    ..agent,
+    model: Some(model),
+    describe: Some(unwrap(agent.describe, identity)),
+    reader: Some(unwrap(agent.reader, Reader(Ok(None), Ok))),
+  )
+}
+
+/// Add stable instructions in declaration order.
+///
+/// ### Define a text agent without starting a provider <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/assistant.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, agent, instructions, model}
+/// import dream_agent/provider.{Model, ModelOptions}
+///
+/// pub fn assistant() -> Agent(Nil, String, String) {
+///   agent(name: "translator")
+///   |> model(Model("example", "small", ModelOptions([])))
+///   |> instructions("Translate the given sentence.")
+/// }
+/// ```
+pub fn instructions(
+  agent: Agent(services, input, output),
+  text: String,
+) -> Agent(services, input, output) {
+  Agent(..agent, instructions: [text, ..agent.instructions])
+}
+
+/// Give the model a pure description of a typed input. Use separate codecs
+/// for durable inputs because the description may omit data.
+///
+/// ### Describe a typed input and require an integer response <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/calculator.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, agent, input, model, output}
+/// import dream_agent/provider.{type Model}
+/// import dream_agent/schema.{integer_schema}
+/// import gleam/int.{to_string}
+///
+/// pub fn calculator(selected: Model) -> Agent(Nil, Int, Int) {
+///   agent(name: "double")
+///   |> model(selected)
+///   |> input(describe_number)
+///   |> output(integer_schema())
+/// }
+///
+/// fn describe_number(number: Int) -> String {
+///   "Double " <> to_string(number)
+/// }
+/// ```
+pub fn input(
+  agent: Agent(services, input, output),
+  describe: fn(new_input) -> String,
+) -> Agent(services, new_input, output) {
+  Agent(..agent, describe: Some(describe))
+}
+
+/// Use the same schema when advertising and reading a structured response.
+///
+/// ### Describe a typed input and require an integer response <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/calculator.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, agent, input, model, output}
+/// import dream_agent/provider.{type Model}
+/// import dream_agent/schema.{integer_schema}
+/// import gleam/int.{to_string}
+///
+/// pub fn calculator(selected: Model) -> Agent(Nil, Int, Int) {
+///   agent(name: "double")
+///   |> model(selected)
+///   |> input(describe_number)
+///   |> output(integer_schema())
+/// }
+///
+/// fn describe_number(number: Int) -> String {
+///   "Double " <> to_string(number)
+/// }
+/// ```
+pub fn output(
+  agent: Agent(services, input, output),
+  schema: Schema(new_output),
+) -> Agent(services, input, new_output) {
+  // The stored callback uses the same typed schema as the provider declaration.
+  let reader =
+    Reader(map(schema_to_json(schema), Some), fn(raw) {
+      parse_input(raw, using: schema)
+    })
+  Agent(..agent, reader: Some(reader))
+}
+
+/// Attach a tool whose services match those of the agent. This grants
+/// no permission to call it.
+///
+/// ### Inspect tools with the same service type <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/equipped.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, add_tool, get_tools}
+/// import dream_agent/tool.{type Tool}
+///
+/// pub fn equipped(
+///   definition: Agent(services, input, output),
+///   action: Tool(services),
+/// ) -> List(Tool(services)) {
+///   definition |> add_tool(action) |> get_tools
+/// }
+/// ```
+pub fn add_tool(
+  agent: Agent(services, input, output),
+  tool: Tool(services),
+) -> Agent(services, input, output) {
+  Agent(..agent, tools: [tool, ..agent.tools])
+}
+
+/// Return the tools in declaration order for dispatch by an authorized harness.
+///
+/// ### Inspect tools with the same service type <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/equipped.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, add_tool, get_tools}
+/// import dream_agent/tool.{type Tool}
+///
+/// pub fn equipped(
+///   definition: Agent(services, input, output),
+///   action: Tool(services),
+/// ) -> List(Tool(services)) {
+///   definition |> add_tool(action) |> get_tools
+/// }
+/// ```
+pub fn get_tools(
+  agent: Agent(services, input, output),
+) -> List(Tool(services)) {
+  reverse(agent.tools)
+}
+
+/// Inspect the model, tool schemas and output requirements without executing
+/// handlers, formatting input, opening a database or starting a provider.
+///
+/// ### Inspect a managed definition locally <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/inspect_definition.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{
+///   type AgentBinding, type ModelDefinition, get_agent, validate_agent,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn inspect_definition(
+///   binding: AgentBinding(services, input, output),
+/// ) -> Result(ModelDefinition, Error(AgentError)) {
+///   validate_agent(get_agent(binding))
+/// }
+/// ```
+pub fn validate_agent(
+  agent: Agent(services, input, output),
+) -> Result(ModelDefinition, Error(AgentError)) {
+  use model <- try(require_model(agent))
+  use tools <- try(try_map(get_tools(agent), get_definition))
+  use reader <- try(require_reader(agent))
+  use format <- try(reader.format)
+  Ok(ModelDefinition(
+    agent.name,
+    model,
+    reverse(agent.instructions),
+    tools,
+    format,
+  ))
+}
+
+/// Apply the input description explicitly. Keep the result out of public feeds
+/// until the harness checks what this audience can see.
+///
+/// ### Prepare the model input <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/question.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, format_input}
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn question(
+///   definition: Agent(services, input, output),
+///   value: input,
+/// ) -> Result(String, Error(AgentError)) {
+///   format_input(definition, value)
+/// }
+/// ```
+pub fn format_input(
+  agent: Agent(services, input, output),
+  value: input,
+) -> Result(String, Error(AgentError)) {
+  case agent.model, agent.describe {
+    Some(_), Some(describe) -> Ok(describe(value))
+    _, _ -> Error(create_missing_execution(agent.name))
+  }
+}
+
+/// Decode a model's answer as the declared output. A text agent preserves
+/// the complete answer. A structured agent returns field-level errors.
+///
+/// ### Read the typed answer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, parse_output}
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn answer(
+///   definition: Agent(services, input, output),
+///   raw: String,
+/// ) -> Result(output, Error(AgentError)) {
+///   parse_output(definition, raw)
+/// }
+/// ```
+pub fn parse_output(
+  agent: Agent(services, input, output),
+  answer: String,
+) -> Result(output, Error(AgentError)) {
+  use reader <- try(require_reader(agent))
+  reader.parse(answer)
+}
+
+fn require_model(
+  agent: Agent(services, input, output),
+) -> Result(Model, Error(AgentError)) {
+  case agent.model {
+    None -> Error(create_missing_execution(agent.name))
+    Some(model) -> Ok(model)
+  }
+}
+
+fn require_reader(
+  agent: Agent(services, input, output),
+) -> Result(Reader(output), Error(AgentError)) {
+  case agent.model, agent.reader {
+    Some(_), Some(reader) -> Ok(reader)
+    _, _ -> Error(create_missing_execution(agent.name))
+  }
+}
+
+fn create_missing_execution(name: String) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(
+    None,
+    Some(name),
+    ConfigInvalid(MissingExecution),
+  ))
 }
 
 fn match_reference(
