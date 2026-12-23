@@ -17,10 +17,13 @@ def expect_failure(root, problem, marker):
 def expect_type_error(root, problem, expression, markers):
     source = root / "src/invalid_command.gleam"
     source.write_text(
-        "import dream_agent/agent.{agent, type Agent}\n"
+        "import dream_agent/agent.{agent, type Agent, create_binding}\n"
         "import dream_agent/execution.{StartCommand}\n"
+        "import dream_access.{Principal, create_agent_ref}\n"
+        "import dream_uuid.{nil}\n"
         "pub fn invalid() {\n"
-        '  let helper: Agent(Nil, String, String) = agent(name: "helper")\n'
+        '  let definition: Agent(Nil, String, String) = agent(name: "helper")\n'
+        "  let helper = create_binding(definition, reference: create_agent_ref(nil))\n"
         f"  {expression}\n"
         "}\n"
     )
@@ -59,6 +62,16 @@ def main():
         expect_type_error(copy, "an unscoped caller",
                           'StartCommand(agent: helper, input: "read", by: "lee")',
                           ["Type mismatch", "Principal", "String"])
+
+        expect_type_error(copy, "a raw agent name used as authority",
+                          'create_binding(definition, reference: "support")',
+                          ["Type mismatch", "AgentRef", "String"])
+        expect_type_error(copy, "an unbound managed agent",
+                          'StartCommand(agent: definition, input: "read", by: Principal("lee", "company", []))',
+                          ["Type mismatch", "AgentBinding", "Agent("])
+        expect_type_error(copy, "a mismatched managed input",
+                          'StartCommand(agent: helper, input: 42, by: Principal("lee", "company", []))',
+                          ["Type mismatch", "String", "Int"])
 
         internal = copy / "src" / package / "internal"
         internal.mkdir(parents=True, exist_ok=True)

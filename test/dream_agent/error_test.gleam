@@ -1,5 +1,6 @@
 //// Shared error mapping.
 
+import dream_access.{create_agent_ref}
 import dream_agent/error.{AgentError, agent_error_to_dream_error, format_error}
 import dream_agent/failure.{DuplicateField, MissingField, SchemaFault}
 import dream_agent/identity.{RunId}
@@ -340,7 +341,7 @@ pub fn tests() -> TestSuite {
         AgentError(
           Some(RunId(nil)),
           Some("private-agent"),
-          UnknownAgent("unknown"),
+          UnknownAgent(create_agent_ref(nil)),
         )
 
       // Act

@@ -207,7 +207,7 @@ pub fn journal() -> Result(Message, Error(AgentError)) {
 }
 ```
 
-Create the agent independently of authentication. A managed StartCommand carries a typed input and a current Dream Access principal. The harness authenticates this principal and the runtime must check authority. Creating a command performs no work. Execution summaries omit private content and say nothing about goal achievement. Import reason constructors from dream_agent/outcome and use dream_agent/error for the shared error envelope.
+Create the agent independently of authentication. A managed StartCommand carries a binding, a typed input and a current Dream Access principal. The harness authenticates this principal and the runtime must check authority. Creating a command performs no work. Execution summaries omit private content and say nothing about goal achievement. Import reason constructors from dream_agent/outcome and use dream_agent/error for the shared error envelope.
 
 ### Report the category of a refusal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/refusal.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
@@ -335,5 +335,51 @@ pub fn dispatch(
   events: Subject(ModelEvent),
 ) -> Result(ModelReceipt, Error(AgentError)) {
   run_request(request, adapter, events: events)
+}
+```
+
+## Bind a managed agent
+
+Use a stable UUID from a trusted registration. Keep it when the display name changes and issue a distinct identity for a different agent, even if the name is reused. Save the UUID with the run and resolve it in the current scope for the selected definition version. A missing or ambiguous binding fails lookup. The typed error retains the reference and its public message omits it.
+
+Pass a binding to StartCommand. The harness checks whether the reference is registered and whether the current actor may act through it. A UUID supplied by a client proves neither. A standalone definition needs no registration.
+
+### Use the same identity for a delegation rule and its actor <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registration.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{
+  type Actor, type Matcher, type Principal, Actor, ForPerson, anyone,
+  create_agent_ref, through,
+}
+import dream_agent/agent.{type Agent, agent, create_binding, get_agent_ref}
+import dream_uuid.{type Uuid}
+
+pub fn registration(
+  stored_id: Uuid,
+  by person: Principal,
+) -> #(Matcher, Actor) {
+  let definition: Agent(Nil, String, String) = agent(name: "Support")
+  let support =
+    create_binding(definition, reference: create_agent_ref(stored_id))
+  let key = get_agent_ref(support)
+  #(through(anyone(), key), Actor(ForPerson(person), [key]))
+}
+```
+
+### Look up a definition in the current registry <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/resolve_agent.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AgentRef}
+import dream_agent/agent.{type AgentBinding, find_binding, get_agent, get_name}
+import dream_agent/error.{type AgentError}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn resolve_agent(
+  reference: AgentRef,
+  in bindings: List(AgentBinding(services, input, output)),
+) -> Result(String, Error(AgentError)) {
+  use binding <- try(find_binding(reference, in: bindings))
+  Ok(get_name(get_agent(binding)))
 }
 ```
