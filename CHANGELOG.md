@@ -4,6 +4,7 @@
 
 ### Added
 
+- Build versioned OpenTelemetry span descriptions for agent runs, model calls and tools.
 - Rebuild model history for the current audience and keep the origin of each permitted part.
 - Store topic codec versions, publication and delivery identities, subject mappings and the active agent during handoff.
 - Read incremental provider events across byte boundaries and reject incomplete responses.
