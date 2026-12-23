@@ -185,6 +185,11 @@ def main():
                           "import dream_agent/message.{ToolUse}\n"
                           "import gleam/json.{object}")
 
+        expect_type_error(copy, "an approval used as a timeline",
+                          'add_reminder(dream_access.ask(answered_by: dream_access.role("reader")), after: seconds(0))',
+                          ["Type mismatch", "Approval", "ReviewSchedule"],
+                          "import dream_agent/permission.{add_reminder}\n"
+                          "import gleam/time/duration.{seconds}")
         internal = copy / "src" / package / "internal"
         internal.mkdir(parents=True, exist_ok=True)
         (internal / "fixture.gleam").write_text("pub type Secret { Secret }\n")

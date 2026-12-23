@@ -1,5 +1,6 @@
 //// Machine-readable causes of definition, input and provider errors.
 
+import dream_access.{type ReviewPolicyRef}
 import gleam/dynamic/decode.{type DecodeError as TypeError}
 import gleam/json.{type DecodeError}
 import gleam/option.{type Option}
@@ -12,6 +13,8 @@ pub type ConfigFault {
   DuplicateAgentName(name: String)
   /// Two adapters have the same routing name.
   DuplicateProvider(name: String)
+  /// One scoped policy version names more than one review schedule.
+  DuplicateReviewSchedule(reference: ReviewPolicyRef)
   /// An object declares one property more than once.
   DuplicateField(name: String)
   /// Two choices have the same JSON string label.

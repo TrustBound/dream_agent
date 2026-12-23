@@ -4,6 +4,7 @@
 
 ### Added
 
+- Declare permission modes and plan reviewer timelines by exact Dream Access policy version. Exhaustive matches on `ConfigFault` must handle `DuplicateReviewSchedule`.
 - Flush journal batches under row security and check each tree claim before returning committed step receipts. Durable installations need migration 10.
 - Encode Anthropic structured replies and per-tool strict inputs while retaining local schema checks. Exhaustive matches on tool definitions and stop reasons must handle `StrictToolDefinition` and `SchemaEnforcementFailed` respectively.
 - Preserve opaque Anthropic signatures and redacted blocks across authorized private journal round trips.
