@@ -68,6 +68,8 @@ pub type InstructionBlock {
 pub type ToolDefinition {
   /// The input is the tool's JSON Schema.
   ToolDefinition(name: String, description: String, input: Json)
+  /// Ask the provider to enforce this schema as well as the local reader.
+  StrictToolDefinition(name: String, description: String, input: Json)
 }
 
 /// A provider-neutral effort request selected by the caller.
@@ -186,6 +188,8 @@ pub type StopReason {
   ContextFull
   /// The provider paused work.
   PausedByProvider
+  /// The provider could not enforce the requested schema. Keep the usage.
+  SchemaEnforcementFailed
 }
 
 /// Private events for an authorized adapter consumer. Keep these out of public feeds.

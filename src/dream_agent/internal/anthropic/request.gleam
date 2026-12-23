@@ -4,7 +4,6 @@
 import dream_agent/failure.{
   type ProviderFailure, InvalidRequest, InvalidToolCorrelation, ProviderMismatch,
   StateMismatch, UnsupportedCache, UnsupportedContext, UnsupportedModelOptions,
-  UnsupportedOutput,
 }
 import dream_agent/internal/anthropic/binding.{provider_name}
 import dream_agent/internal/anthropic/content.{
@@ -17,7 +16,8 @@ import dream_agent/message.{
 import dream_agent/provider.{
   type Effort, type InstructionBlock, type ModelRequest, type ToolDefinition,
   CurrentInstructions, HighEffort, LowEffort, MaximumEffort, MediumEffort,
-  ModelOptions, NoCache, ServerContext, StableInstructions,
+  ModelOptions, NoCache, ServerContext, StableInstructions, StrictToolDefinition,
+  ToolDefinition,
 }
 import gleam/dict.{type Dict, delete, get, insert, is_empty, new, size}
 import gleam/json.{
@@ -27,7 +27,7 @@ import gleam/list.{
   append, filter_map, flatten, fold, length, partition, reverse, try_fold,
   try_map,
 }
-import gleam/option.{Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 
 type Transcript {
@@ -53,10 +53,7 @@ pub fn serialize_body(
     #("model", string(request.model.id)),
     #("max_tokens", int(request.max_output_tokens)),
     #("stream", bool(True)),
-    #(
-      "output_config",
-      object([#("effort", string(effort_to_string(request.effort)))]),
-    ),
+    #("output_config", build_output_config(request.effort, request.output)),
     ..build_fields(request.tools, request.instructions, messages)
   ]
   Ok(to_string(object(fields)))
@@ -70,20 +67,28 @@ fn validate_request(request: ModelRequest) -> Result(Nil, ProviderFailure) {
 }
 
 fn validate_settings(request: ModelRequest) -> Result(Nil, ProviderFailure) {
-  case
-    request.state,
-    request.model.options,
-    request.output,
-    request.cache,
-    request.context
-  {
-    Some(_), _, _, _, _ -> Error(StateMismatch)
-    _, ModelOptions([_, ..]), _, _, _ ->
+  case request.state, request.model.options, request.cache, request.context {
+    Some(_), _, _, _ -> Error(StateMismatch)
+    _, ModelOptions([_, ..]), _, _ ->
       Error(InvalidRequest(UnsupportedModelOptions))
-    _, _, Some(_), _, _ -> Error(InvalidRequest(UnsupportedOutput))
-    _, _, _, NoCache, ServerContext(False, False) -> Ok(Nil)
-    _, _, _, NoCache, _ -> Error(InvalidRequest(UnsupportedContext))
-    _, _, _, _, _ -> Error(InvalidRequest(UnsupportedCache))
+    _, _, NoCache, ServerContext(False, False) -> Ok(Nil)
+    _, _, NoCache, _ -> Error(InvalidRequest(UnsupportedContext))
+    _, _, _, _ -> Error(InvalidRequest(UnsupportedCache))
+  }
+}
+
+fn build_output_config(effort: Effort, output: Option(Json)) -> Json {
+  let setting = #("effort", string(effort_to_string(effort)))
+  case output {
+    None -> object([setting])
+    Some(schema) ->
+      object([
+        setting,
+        #(
+          "format",
+          object([#("type", string("json_schema")), #("schema", schema)]),
+        ),
+      ])
   }
 }
 
@@ -117,10 +122,15 @@ fn add_tools(
 }
 
 fn tool_to_json(tool: ToolDefinition) -> Json {
+  let settings = case tool {
+    ToolDefinition(..) -> []
+    StrictToolDefinition(..) -> [#("strict", bool(True))]
+  }
   object([
     #("name", string(tool.name)),
     #("description", string(tool.description)),
     #("input_schema", tool.input),
+    ..settings
   ])
 }
 

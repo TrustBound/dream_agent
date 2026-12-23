@@ -19,7 +19,8 @@ import dream_agent/provider.{
   type ModelEvent, type ModelResponse, type ServerEvent, type StopReason,
   type StreamStep, ContextFull, EndOfTurn, ModelRefused, ModelResponse,
   OutputTokensReached, PausedByProvider, Reading, ResponseReady,
-  StopSequenceReached, TextDelta, ToolInputDelta, ToolUseRequested,
+  SchemaEnforcementFailed, StopSequenceReached, TextDelta, ToolInputDelta,
+  ToolUseRequested,
 }
 import dream_agent/usage.{type Usage, Usage}
 import gleam/erlang/process.{type Subject, send}
@@ -273,6 +274,7 @@ fn parse_stop(reason: String) -> Result(StopReason, ProviderFailure) {
     "max_tokens" -> Ok(OutputTokensReached)
     "model_context_window_exceeded" -> Ok(ContextFull)
     "refusal" -> Ok(ModelRefused)
+    "schema_enforcement_failed" -> Ok(SchemaEnforcementFailed)
     "pause_turn" -> Ok(PausedByProvider)
     _ -> Error(ResponseUnreadable("Unknown stop reason"))
   }

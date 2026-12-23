@@ -1284,6 +1284,33 @@ pub fn restored_turn() -> Message {
   turn
 }
 
+pub fn structured_chunks(
+  prefix: String,
+  suffix: String,
+  stop: String,
+) -> List(BitArray) {
+  [
+    start(),
+    writing(0),
+    words(0, prefix),
+    words(0, suffix),
+    close(0),
+    finish(stop),
+    end_event(),
+  ]
+}
+
+pub fn lookup_chunks(input: String, stop: String) -> List(BitArray) {
+  [
+    start(),
+    calling(0, "provider-use"),
+    arguments(0, input),
+    close(0),
+    finish(stop),
+    end_event(),
+  ]
+}
+
 fn signed_turn() -> List(BitArray) {
   [
     start(),
