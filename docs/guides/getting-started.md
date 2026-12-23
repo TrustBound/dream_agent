@@ -22,6 +22,10 @@ The sixth migration, `6_fork_sources.sql`, adds `agent_load_history` and `agent_
 
 A fork keeps immutable links through an accessible position. New work uses its own local sequence. The history position includes the inherited prefix and stays stable when access changes. Each item identifies its original session, run and sequence, including through nested forks. If a source finishes after the fork, its new result stays out of that snapshot. Before dispatch, reconcile actual effects and approvals against the original records. A snapshot cannot authorize another write.
 
+The seventh migration, `7_driver_state.sql`, provides `agent_load_driver` to reload the driver, execution status, run version and definition version after reconnecting. A run keeps the driver chosen at entry. A manual run stays manual through a wait. The caller chooses return timing separately.
+
+Supply a fresh run version when changing status, turn, definition, agent or terminal result. A version retired by a committed transition cannot become current again on that run. The writer needs select and insert privileges on `agent_retired_run_versions`. The transition must still compare the expected run version under lock and check the tree lease. An ownership change alone does not identify a new execution state.
+
 Keep the organization predicate in each user query. Bind `dream_agent.organization` transaction-locally on connections without superuser or row-security bypass privileges. Only the trusted `agent_runtime` role with transaction-local `dream_agent.scope` set to `runtime` receives the cross-organization path. The application provisions its roles and grants. The host must confine journal writes to trusted code. Direct table writes do not validate worker ownership. See [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
 
 One dollar is 1,000,000 microdollars. Add charges before converting. The sample conversion counts whole credits and discards a partial credit by integer division. Supply a different function to choose different rounding. Persist the original amount alongside the converted result for audit.
