@@ -184,6 +184,20 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a child stage incompatible with the prior output",
+                          'fn(parent: Agent(Nil, String, Int), codec: Definition(String, String)) { '
+                          'add_stage(parent, helper, definition: codec) }',
+                          ["Type mismatch", "Int", "String"],
+                          "import dream_agent/config.{type Definition, add_stage}")
+        expect_type_error(copy, "a stage with a differently typed result codec",
+                          'fn(codec: Definition(String, Int)) { add_stage(definition, helper, definition: codec) }',
+                          ["Type mismatch", "Int", "String"],
+                          "import dream_agent/config.{type Definition, add_stage}")
+        expect_type_error(copy, "a stage with incompatible application services",
+                          'fn(parent: Agent(Int, String, String), codec: Definition(String, String)) { '
+                          'add_stage(parent, helper, definition: codec) }',
+                          ["Type mismatch", "Int", "Nil"],
+                          "import dream_agent/config.{type Definition, add_stage}")
         expect_type_error(copy, "an unbound agent used for workflow execution",
                           'fn(flow: Workflow(Nil), codecs: Definition(String, String)) { '
                           'run_agent_step(flow, key: "review", agent: definition, definition: codecs, input: "draft") }',

@@ -1,0 +1,143 @@
+//// Store typed conversions only in the local definition. Persist just the
+//// target pin, stage position, encoded value and admitted child reference.
+
+import dream_access.{type AgentRef}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type DefinitionVersion}
+import dream_agent/internal/agent/contract.{type LocalContract}
+import dream_errors.{type Error}
+import gleam/json.{type Json}
+import gleam/list.{reverse}
+import gleam/option.{type Option}
+import gleam/result.{map, try}
+
+pub type Target {
+  Target(
+    name: String,
+    agent: AgentRef,
+    version: DefinitionVersion,
+    contract: LocalContract,
+  )
+}
+
+pub type Bound(state) {
+  Bound(
+    parent: LocalContract,
+    target: Target,
+    key: String,
+    input: Json,
+    execution: String,
+    advance: fn(String) -> Result(state, Error(AgentError)),
+  )
+}
+
+pub type Child(input, output) {
+  Child(
+    target: Target,
+    encode: fn(input) -> Json,
+    read: fn(String) -> Result(output, Error(AgentError)),
+  )
+}
+
+pub type Path(input, output) {
+  Initial(pass: fn(input) -> output)
+  ModelOnly
+  Invalid
+  Linked(first: Start(input), sequence: Sequence(output))
+}
+
+pub type Start(input) {
+  Direct(encode: fn(input) -> Json)
+  FromModel(
+    format: Result(Option(Json), Error(AgentError)),
+    read: fn(String) -> Result(Json, Error(AgentError)),
+  )
+}
+
+pub type Sequence(output) {
+  Sequence(
+    target: Target,
+    reversed: List(Link),
+    read: fn(String) -> Result(output, Error(AgentError)),
+  )
+}
+
+pub type Link {
+  Link(target: Target, convert: fn(String) -> Result(Json, Error(AgentError)))
+}
+
+pub type Cursor(output) {
+  Cursor(
+    target: Target,
+    remaining: List(Link),
+    read: fn(String) -> Result(output, Error(AgentError)),
+    position: Int,
+  )
+}
+
+pub fn add_child(
+  path: Path(input, middle),
+  child: Child(middle, output),
+) -> Path(input, output) {
+  case path {
+    Initial(pass) ->
+      // The first stage retains the input type proof from the empty agent.
+      Linked(
+        Direct(fn(value) { apply_input(value, pass, child.encode) }),
+        Sequence(child.target, [], child.read),
+      )
+    Linked(start, sequence) -> Linked(start, add_next(sequence, child))
+    ModelOnly | Invalid -> Invalid
+  }
+}
+
+pub fn apply_codec(
+  body: String,
+  read: fn(String) -> Result(value, Error(AgentError)),
+  encode: fn(value) -> Json,
+) -> Result(Json, Error(AgentError)) {
+  map(read(body), encode)
+}
+
+pub fn create_cursor(
+  sequence: Sequence(output),
+  transform: fn(output) -> mapped,
+  check: fn(String) -> Result(Nil, Error(AgentError)),
+) -> Cursor(mapped) {
+  // Project only the final typed value. Intermediate replies belong to their own children.
+  Cursor(
+    sequence.target,
+    reverse(sequence.reversed),
+    fn(body) { apply_transform(body, sequence.read, transform, check) },
+    1,
+  )
+}
+
+fn apply_transform(
+  body: String,
+  read: fn(String) -> Result(output, Error(AgentError)),
+  transform: fn(output) -> mapped,
+  check: fn(String) -> Result(Nil, Error(AgentError)),
+) -> Result(mapped, Error(AgentError)) {
+  use Nil <- try(check(body))
+  map(read(body), transform)
+}
+
+fn apply_input(
+  value: input,
+  pass: fn(input) -> middle,
+  encode: fn(middle) -> Json,
+) -> Json {
+  encode(pass(value))
+}
+
+fn add_next(
+  sequence: Sequence(middle),
+  child: Child(middle, output),
+) -> Sequence(output) {
+  // Store only the previous decoder with the next encoder while their shared type is known.
+  let read = sequence.read
+  let encode = child.encode
+  let link = Link(child.target, fn(body) { apply_codec(body, read, encode) })
+  Sequence(sequence.target, [link, ..sequence.reversed], child.read)
+}

@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Compose typed children with `config.add_stage`, inspect `turn.get_stage_agent` and advance a managed child with `workflow.run_stage`. Handle `Stage` and `StageInvocation` in exhaustive matches. The existing workflow journal stores these positions.
 - Message an authorized background helper by name or run ID through `create_agent_message_tool`. Apply migration 32 for message receipts and continuations. Handle `InvalidHelperId` in exhaustive error matches.
 - Connect an authenticated `RemoteTransport` through `remote_sandbox`. Check job, scope, restrictions and attempt before using a result. Handle the new remote causes in `SandboxFailure`.
 - Connect an MCP child through `stdio_server`, `start_stdio` and `stop_stdio` with a required sandbox. Observe launch, line and cleanup failures privately. Handle `UnfinishedLine` in exhaustive MCP error matches.
