@@ -537,6 +537,59 @@ def check_competing_decisions(psql, env, support):
     print("Verified a stale competing decision cannot publish or park the new run version")
 
 
+def check_competing_answers(psql, env, support):
+    source = (ROOT / "test/sql/compete_answers.sql").read_text()
+    connection = support + source
+
+    def execute(sql):
+        subprocess.run(psql, input=sql, text=True, env=env, check=True)
+
+    execute("""
+        CREATE TABLE fixture_reviewers(organization text,person text,roles text[]);
+        GRANT SELECT,UPDATE ON fixture_reviewers TO fixture_writer;
+        INSERT INTO fixture_reviewers VALUES('red','lee',ARRAY['reviewer']);
+    """)
+    setup = connection + """
+        BEGIN ISOLATION LEVEL READ COMMITTED;
+        SELECT count(*) FROM fixture_reviewers WHERE 'reviewer'=ANY(roles);
+    """
+    revoke = "UPDATE fixture_reviewers SET roles='{}' WHERE organization='red' AND person='lee';"
+    refused = """
+        SELECT pg_temp.verify(pg_temp.respond(9420,'approved')='refused','lost current role');
+        COMMIT;
+    """
+    check_stale_snapshot(psql, env, setup, revoke, refused)
+    execute("UPDATE fixture_reviewers SET roles=ARRAY['reviewer'] WHERE person='lee';")
+
+    def read(session, query):
+        session.stdin.write(query + "\n")
+        session.stdin.flush()
+        line = session.stdout.readline()
+        if not line:
+            raise SystemExit("A reviewer lost its database connection")
+        return line.strip()
+
+    options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with subprocess.Popen(psql, **options) as losing, subprocess.Popen(psql, **options) as winning:
+        try:
+            if read(winning, connection + "\nBEGIN;\nSELECT pg_temp.respond(9421,'approved');") != "closed":
+                raise SystemExit("The first answer did not close the decision")
+            pid = int(read(losing, connection + "\nSELECT pg_backend_pid();"))
+            losing.stdin.write("SELECT pg_temp.respond(9422,'denied');\n")
+            losing.stdin.close()
+            while read(winning, f"SELECT pg_backend_pid()=ANY(pg_blocking_pids({pid}));") != "t":
+                if losing.poll() is not None:
+                    raise SystemExit("The second answer bypassed the first transaction")
+            winning.stdin.write("COMMIT;\n")
+        finally:
+            winning.stdin.close()
+        if winning.wait() or losing.wait() or losing.stdout.read().strip() != "refused":
+            raise SystemExit("The competing answers did not resolve to one committed winner")
+    execute("DROP TABLE fixture_reviewers;")
+    execute(support + (ROOT / "test/sql/reload_answers.sql").read_text())
+    print("Verified competing answers, role revocation and one durable wake-up")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -574,6 +627,7 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_report.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_opening.sql").read_text())
     check_competing_decisions(psql, env, support)
+    check_competing_answers(psql, env, support)
     check_competing_park(psql, env, support)
     check_helper_admission(psql, env, support)
     check_wakeup_listener(psql, env, support)
