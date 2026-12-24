@@ -58,6 +58,8 @@ pub type McpFailure {
   InvalidEvent(reason: ProviderFailure)
   /// The transport owner or its connection process exited.
   ConnectionLost
+  /// A probe is pending or the connection's protocol era is already known.
+  DiscoveryConflict
   /// An outbound ID was already used by this client on this connection.
   ReusedRequest(id: RpcId)
   /// There is no outstanding local request for this exact ID.

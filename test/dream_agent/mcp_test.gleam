@@ -2,16 +2,19 @@
 
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/failure.{
-  type McpFailure, ConnectionLost, InvalidDocument, InvalidEnvelope,
-  InvalidEvent, InvalidHttpResponse, InvalidPacket, PostFailed, PostInterrupted,
-  RejectedPost, RemoteFailure, RepeatedMember, ResponseUnreadable, ReusedRequest,
-  StreamBroken, UnmatchedResponse, WrongResponse,
+  type McpFailure, ConnectionLost, DiscoveryConflict, InvalidDocument,
+  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidPacket, PostFailed,
+  PostInterrupted, RejectedPost, RemoteFailure, RepeatedMember,
+  ResponseUnreadable, ReusedRequest, StreamBroken, UnmatchedResponse,
+  WrongResponse,
 }
 import dream_agent/identity.{type RpcId, IntegerId, TextId}
 import dream_agent/mcp.{
   type Answer, type HttpResponse, type HttpTransport, type Outbound,
-  type Pending, type Session, Call, HttpResponse, HttpTransport, Matched,
-  Notification, PeerRequest, Post, PostNotice, Primed, start_request,
+  type Pending, type Session, Call, Discovering, Discovery, HttpResponse,
+  HttpTransport, Inconclusive, InvalidDiscovery, InvalidOffer, LegacyHandshake,
+  Matched, Modern, ModernRejected, Notification, PeerRequest, Post, PostNotice,
+  Primed, Undiscovered, VersionRequired, start_request,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Conflict, Failed, Invalid, NotFound, Unavailable}
@@ -27,12 +30,1266 @@ import gleam/erlang/process.{
 }
 import gleam/json.{string as json_string}
 import gleam/option.{type Option, None, Some}
+import snippets/mcp_discovery.{probe_server, read_protocol}
 import snippets/mcp_post.{read_document, send_request}
 import snippets/mcp_request.{start_ping}
 import snippets/mcp_transport.{accept_document, close_transport, open_transport}
 
 pub fn tests() -> TestSuite {
   describe("MCP connection", [
+    it(
+      "encode the client and preferred protocol on the discovery request",
+      fn() {
+        // Arrange
+        let #(session, transport, wire) = open_transport("catalog")
+        let probe =
+          Discovery(
+            IntegerId(7),
+            "2026-07-28",
+            "Harness",
+            "1.0",
+            from_list([#("agent", json_string("host"))]),
+          )
+        let pending = probe_server(session, probe)
+        // Act
+        let actual = #(
+          read_document(receive_forever(wire)),
+          read_protocol(session),
+        )
+        close_transport(transport)
+        let _closed = load_answer(pending)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          #(
+            IntegerId(7),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"Harness\",\"version\":\"1.0\"},\"io.modelcontextprotocol/clientCapabilities\":{\"agent\":\"host\"}}}}",
+          ),
+          Ok(Discovering(IntegerId(7), "2026-07-28")),
+        ))
+        |> or_fail_with(
+          "Expected discovery to encode the client and preferred protocol on the discovery request",
+        )
+      },
+    ),
+    it("select a mutually supported version over stdio", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\",\"future\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":3000,\"cacheScope\":\"private\",\"_meta\":{\"private\":\"private\"},\"instructions\":\"Private server input\"}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Modern("2026-07-28", ["2026-07-28", "future"])))
+      |> or_fail_with(
+        "Expected discovery to select a mutually supported version over stdio",
+      )
+    }),
+    it("keep an unrecognized response property out of selection", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\",\"future\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":3000,\"cacheScope\":\"private\",\"extra\":0}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Modern("2026-07-28", ["2026-07-28", "future"])))
+      |> or_fail_with(
+        "Expected discovery to keep an unrecognized response property out of selection",
+      )
+    }),
+    it("preserve the full offer when the requested version is absent", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"future\",\"past\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":3000,\"cacheScope\":\"private\"}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(VersionRequired(["future", "past"])))
+      |> or_fail_with(
+        "Expected discovery to preserve the full offer when the requested version is absent",
+      )
+    }),
+    it("recognize method not found before initialization", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"private failure\"}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(LegacyHandshake))
+      |> or_fail_with(
+        "Expected discovery to recognize method not found before initialization",
+      )
+    }),
+    it("recognize a different pre-initialization error over stdio", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"private failure\"}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(LegacyHandshake))
+      |> or_fail_with(
+        "Expected discovery to recognize a different pre-initialization error over stdio",
+      )
+    }),
+    it("keep the modern version offer on a version mismatch", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32022,\"message\":\"private failure\",\"data\":{\"requested\":\"2026-07-28\",\"supported\":[\"future\",\"past\"]}}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(VersionRequired(["future", "past"])))
+      |> or_fail_with(
+        "Expected discovery to keep the modern version offer on a version mismatch",
+      )
+    }),
+    it("avoid trusting an offer for a different request version", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32022,\"message\":\"private failure\",\"data\":{\"requested\":\"other\",\"supported\":[\"future\",\"past\"]}}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ModernRejected(-32_022)))
+      |> or_fail_with(
+        "Expected discovery to avoid trusting an offer for a different request version",
+      )
+    }),
+    it("keep a malformed offer out of legacy negotiation", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32022,\"message\":\"private failure\",\"data\":{\"requested\":\"2026-07-28\",\"supported\":0}}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(InvalidOffer([DecodeError("List", "Int", ["supported"])])))
+      |> or_fail_with(
+        "Expected discovery to keep a malformed offer out of legacy negotiation",
+      )
+    }),
+    it("retain a modern capability rejection", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32021,\"message\":\"private failure\"}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ModernRejected(-32_021)))
+      |> or_fail_with(
+        "Expected discovery to retain a modern capability rejection",
+      )
+    }),
+    it("refuse non-text supported versions", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\",2],\"capabilities\":{\"tools\":{}},\"ttlMs\":3000,\"cacheScope\":\"private\"}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(
+          InvalidDiscovery([
+            DecodeError("String", "Int", ["supportedVersions", "1"]),
+          ]),
+        ),
+      )
+      |> or_fail_with(
+        "Expected discovery to refuse non-text supported versions",
+      )
+    }),
+    it("refuse a different result type", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"other\",\"supportedVersions\":[\"2026-07-28\",\"future\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":3000,\"cacheScope\":\"private\"}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Inconclusive))
+      |> or_fail_with("Expected discovery to refuse a different result type")
+    }),
+    it("refuse a malformed capabilities object", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\",\"future\"],\"capabilities\":9,\"ttlMs\":3000,\"cacheScope\":\"private\"}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(InvalidDiscovery([DecodeError("Dict", "Int", ["capabilities"])])),
+      )
+      |> or_fail_with(
+        "Expected discovery to refuse a malformed capabilities object",
+      )
+    }),
+    it("refuse a malformed cache declaration", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(IntegerId(7))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\",\"future\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":3000,\"cacheScope\":\"other\"}}",
+        )
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Inconclusive))
+      |> or_fail_with(
+        "Expected discovery to refuse a malformed cache declaration",
+      )
+    }),
+    it("leave a probe pending on a method error for a different ID", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      let ping = start_ping(session, TextId("7"))
+      let _ping = receive_forever(wire)
+      // Act
+      let assert Ok(Matched(TextId("7"))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":\"7\",\"error\":{\"code\":-32601,\"message\":\"private failure\"}}",
+        )
+      let assert Error(_) = load_answer(ping)
+      let current = read_protocol(session)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\",\"future\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":3000,\"cacheScope\":\"private\"}}",
+        )
+      let assert Ok(_) = load_answer(pending)
+      let actual = #(current, read_protocol(session))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Discovering(IntegerId(7), "2026-07-28")),
+        Ok(Modern("2026-07-28", ["2026-07-28", "future"])),
+      ))
+      |> or_fail_with(
+        "Expected discovery to leave a probe pending on a method error for a different ID",
+      )
+    }),
+    it("isolate equal wire IDs on two connections to the same server", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      let #(other, owner, requests) = open_transport("catalog")
+      let second = probe_server(other, probe)
+      let _written = receive_forever(requests)
+      // Act
+      let assert Ok(_) =
+        accept_document(
+          owner,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"private failure\"}}",
+        )
+      let assert Error(_) = load_answer(second)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\",\"future\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":3000,\"cacheScope\":\"private\"}}",
+        )
+      let assert Ok(_) = load_answer(pending)
+      let actual = #(read_protocol(session), read_protocol(other))
+      close_transport(owner)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Modern("2026-07-28", ["2026-07-28", "future"])),
+        Ok(LegacyHandshake),
+      ))
+      |> or_fail_with(
+        "Expected discovery to isolate equal wire IDs on two connections to the same server",
+      )
+    }),
+    it(
+      "keep a completed selection across ordinary responses and competing probes",
+      fn() {
+        // Arrange
+        let #(session, transport, wire) = open_transport("catalog")
+        let probe =
+          Discovery(
+            IntegerId(7),
+            "2026-07-28",
+            "Harness",
+            "1.0",
+            from_list([#("agent", json_string("host"))]),
+          )
+        let pending = probe_server(session, probe)
+        let _outgoing = receive_forever(wire)
+        // Act
+        let blocked =
+          load_answer(probe_server(
+            session,
+            Discovery(..probe, id: IntegerId(8)),
+          ))
+        let assert Ok(_) =
+          accept_document(
+            transport,
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\",\"future\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":3000,\"cacheScope\":\"private\"}}",
+          )
+        let assert Ok(_) = load_answer(pending)
+        let later =
+          load_answer(probe_server(
+            session,
+            Discovery(..probe, id: IntegerId(9)),
+          ))
+        let ping = start_ping(session, IntegerId(8))
+        let _ping = receive_forever(wire)
+        let assert Ok(_) =
+          accept_document(
+            transport,
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"error\":{\"code\":-32601,\"message\":\"private failure\"}}",
+          )
+        let assert Error(_) = load_answer(ping)
+        let actual = #(blocked, later, read_protocol(session))
+        close_transport(transport)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Error(Conflict(
+            "MCP discovery already started",
+            cause(DiscoveryConflict),
+          )),
+          Error(Conflict(
+            "MCP discovery already started",
+            cause(DiscoveryConflict),
+          )),
+          Ok(Modern("2026-07-28", ["2026-07-28", "future"])),
+        ))
+        |> or_fail_with(
+          "Expected discovery to keep a completed selection across ordinary responses and competing probes",
+        )
+      },
+    ),
+    it("preserve the original caller when discovery reuses an ID", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let ping = start_ping(session, IntegerId(7))
+      let _outgoing = receive_forever(wire)
+      // Act
+      let duplicate =
+        load_answer(probe_server(
+          session,
+          Discovery(
+            IntegerId(7),
+            "2026-07-28",
+            "Harness",
+            "1.0",
+            from_list([#("agent", json_string("host"))]),
+          ),
+        ))
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"private failure\"}}",
+        )
+      let assert Error(_) = load_answer(ping)
+      let actual = #(duplicate, read_protocol(session))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Conflict(
+          "MCP request ID reused",
+          cause(ReusedRequest(IntegerId(7))),
+        )),
+        Ok(Undiscovered),
+      ))
+      |> or_fail_with(
+        "Expected discovery to preserve the original caller when discovery reuses an ID",
+      )
+    }),
+    it("report a closed pipe separately from a legacy response", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let _outgoing = receive_forever(wire)
+      // Act
+      close_transport(transport)
+      let actual = #(load_answer(pending), read_protocol(session))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Unavailable("MCP connection closed", cause(ConnectionLost))),
+        Error(Unavailable("MCP connection closed", cause(ConnectionLost))),
+      ))
+      |> or_fail_with(
+        "Expected discovery to report a closed pipe separately from a legacy response",
+      )
+    }),
+    it("select the modern version on the matching HTTP response", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\",\"future\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":0.5,\"cacheScope\":\"public\"}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Modern("2026-07-28", ["2026-07-28", "future"])))
+      |> or_fail_with(
+        "Expected discovery to select the modern version on the matching HTTP response",
+      )
+    }),
+    it("recognize an empty HTTP bad request from a legacy server", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http = build_fixture(Ok(HttpResponse(400, "", [])))
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(LegacyHandshake))
+      |> or_fail_with(
+        "Expected discovery to recognize an empty HTTP bad request from a legacy server",
+      )
+    }),
+    it("recognize a non-RPC legacy error body", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(400, "application/json", [
+              Ok(<<"{\"error\":\"Not initialized\"}":utf8>>),
+            ]),
+          ),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(LegacyHandshake))
+      |> or_fail_with(
+        "Expected discovery to recognize a non-RPC legacy error body",
+      )
+    }),
+    it("recognize a plain HTTP bad request after reading its body", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(HttpResponse(400, "text/plain", [Ok(<<"initialize first":utf8>>)])),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(LegacyHandshake))
+      |> or_fail_with(
+        "Expected discovery to recognize a plain HTTP bad request after reading its body",
+      )
+    }),
+    it("inspect a version offer even without a JSON response header", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(400, "", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32022,\"message\":\"private failure\",\"data\":{\"requested\":\"2026-07-28\",\"supported\":[\"future\",\"past\"]}}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(VersionRequired(["future", "past"])))
+      |> or_fail_with(
+        "Expected discovery to inspect a version offer even without a JSON response header",
+      )
+    }),
+    it("recognize a legacy HTTP bad request with a method error", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(400, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"private failure\"}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(LegacyHandshake))
+      |> or_fail_with(
+        "Expected discovery to recognize a legacy HTTP bad request with a method error",
+      )
+    }),
+    it("preserve a header mismatch on a modern server", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(400, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32020,\"message\":\"private failure\"}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ModernRejected(-32_020)))
+      |> or_fail_with(
+        "Expected discovery to preserve a header mismatch on a modern server",
+      )
+    }),
+    it("keep a modern error on a successful HTTP transport", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32021,\"message\":\"private failure\"}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ModernRejected(-32_021)))
+      |> or_fail_with(
+        "Expected discovery to keep a modern error on a successful HTTP transport",
+      )
+    }),
+    it(
+      "refuse to downgrade on method failure outside an HTTP bad request",
+      fn() {
+        // Arrange
+        let #(session, transport, wire) = open_transport("catalog")
+        let probe =
+          Discovery(
+            IntegerId(7),
+            "2026-07-28",
+            "Harness",
+            "1.0",
+            from_list([#("agent", json_string("host"))]),
+          )
+        let pending = probe_server(session, probe)
+        let outgoing = receive_forever(wire)
+        let http =
+          build_fixture(
+            Ok(
+              HttpResponse(404, "application/json", [
+                Ok(<<
+                  "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"private failure\"}}":utf8,
+                >>),
+              ]),
+            ),
+          )
+        // Act
+        let _sent = send_request(outgoing, http)
+        let _raw = load_answer(pending)
+        let actual = read_protocol(session)
+        close_transport(transport)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(Inconclusive))
+        |> or_fail_with(
+          "Expected discovery to refuse to downgrade on method failure outside an HTTP bad request",
+        )
+      },
+    ),
+    it("refuse to downgrade on an authorization challenge", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http = build_fixture(Ok(HttpResponse(401, "", [])))
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Inconclusive))
+      |> or_fail_with(
+        "Expected discovery to refuse to downgrade on an authorization challenge",
+      )
+    }),
+    it("refuse to downgrade on an HTTP response for the wrong request", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(400, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":8,\"error\":{\"code\":-32601,\"message\":\"private failure\"}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Inconclusive))
+      |> or_fail_with(
+        "Expected discovery to refuse to downgrade on an HTTP response for the wrong request",
+      )
+    }),
+    it("leave the era unresolved on a successful HTTP method error", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"private failure\"}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Inconclusive))
+      |> or_fail_with(
+        "Expected discovery to leave the era unresolved on a successful HTTP method error",
+      )
+    }),
+    it("refuse a malformed JSON-RPC version in an HTTP error", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(400, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":false,\"id\":7,\"error\":{\"code\":-32601,\"message\":\"private\"}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Inconclusive))
+      |> or_fail_with(
+        "Expected discovery to refuse a malformed JSON-RPC version in an HTTP error",
+      )
+    }),
+    it("reject a repeated member in an HTTP failure", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(400, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"id\":7,\"error\":{\"code\":-32601,\"message\":\"private\"}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Inconclusive))
+      |> or_fail_with(
+        "Expected discovery to reject a repeated member in an HTTP failure",
+      )
+    }),
+    it("leave a failed sender distinct from a server rejection", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http = build_fixture(Error(RejectedPost(400, InvalidDocument)))
+      // Act
+      let _sent = send_request(outgoing, http)
+      let _raw = load_answer(pending)
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Inconclusive))
+      |> or_fail_with(
+        "Expected discovery to leave a failed sender distinct from a server rejection",
+      )
+    }),
+    it("preserve a genuine transport error without initializing", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http = build_fixture(Error(PostFailed(string("offline"))))
+      // Act
+      let _sent = send_request(outgoing, http)
+      let actual = #(load_answer(pending), read_protocol(session))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Failed(
+          "MCP transport failed",
+          cause(PostFailed(string("offline"))),
+        )),
+        Ok(Inconclusive),
+      ))
+      |> or_fail_with(
+        "Expected discovery to preserve a genuine transport error without initializing",
+      )
+    }),
+    it("distinguish a failed HTTP body read from an empty rejection", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(HttpResponse(400, "text/plain", [Error(ConnectionLost)])),
+        )
+      // Act
+      let _sent = send_request(outgoing, http)
+      let actual = #(load_answer(pending), read_protocol(session))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Failed(
+          "MCP HTTP request rejected",
+          cause(RejectedPost(400, ConnectionLost)),
+        )),
+        Ok(Inconclusive),
+      ))
+      |> or_fail_with(
+        "Expected discovery to distinguish a failed HTTP body read from an empty rejection",
+      )
+    }),
+    it("resolve a lost discovery exchange without selecting legacy", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        Discovery(
+          IntegerId(7),
+          "2026-07-28",
+          "Harness",
+          "1.0",
+          from_list([#("agent", json_string("host"))]),
+        )
+      let pending = probe_server(session, probe)
+      let outgoing = receive_forever(wire)
+      let ready = new_subject()
+      let worker = spawn_unlinked(fn() { run_blocked_post(outgoing, ready) })
+      let _started = receive_forever(ready)
+      // Act
+      kill(worker)
+      let actual = #(load_answer(pending), read_protocol(session))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Unavailable(
+          "MCP exchange interrupted",
+          cause(PostInterrupted(IntegerId(7))),
+        )),
+        Ok(Inconclusive),
+      ))
+      |> or_fail_with(
+        "Expected discovery to resolve a lost discovery exchange without selecting legacy",
+      )
+    }),
     it("encode an integer request without inventing parameters", fn() {
       // Arrange
       let #(session, transport, wire) = open_transport("catalog")

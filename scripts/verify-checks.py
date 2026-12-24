@@ -184,6 +184,19 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a raw call substituted for MCP discovery",
+                          'fn(session: Session, raw: Call) { start_discovery(session, raw) }',
+                          ["Type mismatch", "Discovery", "Call"],
+                          "import dream_agent/mcp.{type Call, type Session, start_discovery}")
+        expect_type_error(copy, "a run ID substituted for an MCP discovery ID",
+                          'Discovery(RunId(nil), "v", "client", "release", new())',
+                          ["Type mismatch", "RpcId", "RunId"],
+                          "import dream_agent/mcp.{Discovery}\nimport dream_agent/identity.{RunId}\n"
+                          "import gleam/dict.{new}")
+        expect_type_error(copy, "an outbound message substituted for the discovery session",
+                          'fn(outbound: Outbound) { load_protocol(outbound) }',
+                          ["Type mismatch", "Session", "Outbound"],
+                          "import dream_agent/mcp.{type Outbound, load_protocol}")
         expect_type_error(copy, "a tree ledger substituted for organization accounting",
                           'get_organization_balances(create_ledger(RunId(nil)), nil)',
                           ["Type mismatch", "Ledger", "OrganizationLedger"],
