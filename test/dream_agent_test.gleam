@@ -31,6 +31,7 @@ import dream_agent/gate_test
 import dream_agent/guardrail_test
 import dream_agent/handoff_test
 import dream_agent/history_test
+import dream_agent/hook_test
 import dream_agent/limit_test
 import dream_agent/managed_test
 import dream_agent/mcp_test
@@ -148,6 +149,7 @@ pub fn main() {
     timer_test.tests(),
     tool_test.tests(),
     topic_test.tests(),
+    hook_test.tests(),
     trace_test.tests(),
     turn_test.tests(),
     usage_test.tests(),

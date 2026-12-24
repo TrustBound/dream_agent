@@ -436,6 +436,15 @@ def main():
                           ["Type mismatch", "ReleasedText", "Diagnostic"],
                           "import dream_agent/trace.{type Trace, AgentRun, run_span}\n"
                           "import dream_agent/event.{DraftDelta}\nimport gleam/option.{Some}")
+        expect_type_error(copy, "a receipt fabricated by a response hook",
+                          'fn(reply: ModelResponse, saved: ModelReceipt) { run_after_model(reply, fn(_, _) { saved }, services: Nil) }',
+                          ["Type mismatch", "AfterModel", "ModelReceipt"],
+                          "import dream_agent/hook.{run_after_model}\n"
+                          "import dream_agent/provider.{type ModelResponse, type ModelReceipt}")
+        expect_type_error(copy, "an approval returned instead of a tool check",
+                          'fn(request: ToolRequest, approval: Approval) { run_before_tool(request, fn(_, _) { approval }, services: Nil) }',
+                          ["Type mismatch", "BeforeTool", "Approval"],
+                          "import dream_agent/hook.{type ToolRequest, run_before_tool}")
         expect_type_error(copy, "a model name substituted for a judge model",
                           'judge(name: "clarity", model: "model", rubric: "Explain why")',
                           ["Type mismatch", "Model", "String"],
