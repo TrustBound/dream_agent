@@ -72,6 +72,19 @@ def main():
         expect_failure(copy, "a stale example", "README.md:")
         readme.write_text(original)
 
+        expect_type_error(copy, "a run version used as a decision version",
+                          'Decision(DecisionId(nil), RunVersion(nil), "red", None, None, "view")',
+                          ["Type mismatch", "DecisionVersion", "RunVersion"],
+                          "import dream_agent/decision.{Decision}\n"
+                          "import dream_agent/identity.{DecisionId, RunVersion}\n"
+                          "import gleam/option.{None}")
+        expect_type_error(copy, "an action revision used as a decision version",
+                          'Decision(DecisionId(nil), ActionRevision(nil), "red", None, None, "view")',
+                          ["Type mismatch", "DecisionVersion", "ActionRevision"],
+                          "import dream_agent/decision.{Decision}\n"
+                          "import dream_agent/identity.{DecisionId}\n"
+                          "import dream_agent/action.{ActionRevision}\n"
+                          "import gleam/option.{None}")
         expect_type_error(copy, "a completed execution used as a goal result",
                           'Assessment(Completed(TextOutput("done")), [], [])',
                           ["Type mismatch", "GoalResult", "Outcome"],
