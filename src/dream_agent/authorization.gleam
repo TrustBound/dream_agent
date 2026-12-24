@@ -1,0 +1,320 @@
+//// Check a proposed managed tool against the current Dream Access rules.
+//// This operation cannot dispatch a tool or create a standing grant.
+
+import dream_access.{
+  type Approval, type AuditRecord, type Rules, type Verdict, Action, Allow, Ask,
+  Deny, Outstanding, authorize_with_audit,
+}
+import dream_agent/access.{
+  type Operation, type ToolBinding, CallTool, get_tool, get_tool_ref,
+}
+import dream_agent/action.{type ActionRevision}
+import dream_agent/error.{type AgentError}
+import dream_agent/hook.{
+  type BeforeTool, type ToolRequest, AllowCall, DenyCall, RequireApproval,
+  RewriteCall, ToolRequest,
+}
+import dream_agent/tool.{type ToolCall, ToolCall, build_call}
+import dream_errors.{type Error}
+import gleam/dynamic.{type Dynamic}
+import gleam/json.{type Json, to_string}
+import gleam/list.{reverse}
+import gleam/option.{type Option, None, Some, unwrap}
+import gleam/set.{type Set, contains, insert, new}
+
+/// Trusted target and policy for this check. Resolve rules against the
+/// supplied arguments each time. Supply only the matching hooks, in order.
+/// The harness assigns revisions centrally. Its revise function receives
+/// the previous request and the validated new input for that same action.
+pub type ToolPolicy(context) {
+  /// Load current rules for this exact actor, target and proposed revision.
+  ToolPolicy(
+    organization: String,
+    owner: Option(String),
+    load: fn(ToolRequest, context) ->
+      Result(Rules(Operation), Error(AgentError)),
+    revise: fn(ToolRequest, Json, context) ->
+      Result(ActionRevision, Error(AgentError)),
+    before: List(fn(ToolRequest, context) -> BeforeTool),
+  )
+}
+
+/// Private evidence for the harness. Protect the input, errors and hook
+/// diagnostics separately from the enduring audit record.
+pub type ToolDecision {
+  /// An error never authorizes work. Even Allow requires a current check
+  /// against the exact revision at the dispatch transaction.
+  ToolDecision(
+    request: ToolRequest,
+    checks: List(ToolCheck),
+    result: Result(Verdict, Error(AgentError)),
+  )
+}
+
+/// Ordered observations for the same action. The rule record contains the
+/// actor, stable tool, target, verdict and basis from one evaluation.
+pub type ToolCheck {
+  /// Check the original, rewritten or final proposal.
+  RulesChecked(revision: ActionRevision, record: AuditRecord(Operation))
+  /// The hook continued without releasing a requirement.
+  HookAllowed
+  /// The hook required this review.
+  HookRequested(approval: Approval)
+  /// The hook stopped the call.
+  HookDenied
+  /// The next check refers to this revised proposal.
+  ArgumentsRevised(revision: ActionRevision)
+  /// The harness supplied a revision already used during this check.
+  RevisionReused(revision: ActionRevision)
+  /// Private diagnostics. Never put the raw cause in a public event.
+  HookFailed(cause: Dynamic)
+}
+
+type Context(services, context) {
+  Context(
+    binding: ToolBinding(services),
+    policy: ToolPolicy(context),
+    services: context,
+  )
+}
+
+type Review {
+  Review(
+    request: ToolRequest,
+    checks: List(ToolCheck),
+    revisions: Set(ActionRevision),
+    required: Option(Approval),
+    rules: Set(Approval),
+  )
+}
+
+/// Check the original proposal, each rewrite and the final input. A denial
+/// stops the chain. Recheck authority at dispatch and use only the returned
+/// proposal. Keep the ordered checks with this action and run.
+///
+/// ### Check a proposed tool input <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/authorize_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/access.{type ToolBinding}
+/// import dream_agent/authorization.{
+///   type ToolDecision, type ToolPolicy, authorize_tool,
+/// }
+/// import dream_agent/tool.{type ToolCall}
+/// import gleam/json.{type Json}
+///
+/// pub fn authorize_input(
+///   binding: ToolBinding(services),
+///   policy: ToolPolicy(context),
+///   context: context,
+///   call: ToolCall,
+///   arguments: Json,
+/// ) -> ToolDecision {
+///   authorize_tool(binding, policy, context, call:, arguments:)
+/// }
+/// ```
+pub fn authorize_tool(
+  binding: ToolBinding(services),
+  policy: ToolPolicy(context),
+  services: context,
+  call call: ToolCall,
+  arguments arguments: Json,
+) -> ToolDecision {
+  let request = ToolRequest(get_tool_ref(binding), call, arguments)
+  let review = Review(request, [], insert(new(), call.revision), None, new())
+  let context = Context(binding, policy, services)
+  validate_proposal(review, context, policy.before, None)
+}
+
+fn validate_proposal(
+  review: Review,
+  context: Context(services, context),
+  hooks: List(fn(ToolRequest, context) -> BeforeTool),
+  replacement: Option(Json),
+) -> ToolDecision {
+  case
+    build_call(
+      get_tool(context.binding),
+      arguments: to_string(unwrap(replacement, or: review.request.arguments)),
+    ),
+    replacement
+  {
+    Error(reason), _ -> build_decision(review, Error(reason))
+    Ok(_), None -> authorize_proposal(review, context, hooks)
+    Ok(_), Some(changed) -> handle_revision(review, context, hooks, changed)
+  }
+}
+
+fn handle_revision(
+  review: Review,
+  context: Context(services, context),
+  hooks: List(fn(ToolRequest, context) -> BeforeTool),
+  arguments: Json,
+) -> ToolDecision {
+  case context.policy.revise(review.request, arguments, context.services) {
+    Error(reason) -> build_decision(review, Error(reason))
+    Ok(revision) -> apply_rewrite(review, context, hooks, arguments, revision)
+  }
+}
+
+fn authorize_proposal(
+  review: Review,
+  context: Context(services, context),
+  hooks: List(fn(ToolRequest, context) -> BeforeTool),
+) -> ToolDecision {
+  case context.policy.load(review.request, context.services) {
+    Error(reason) -> build_decision(review, Error(reason))
+    Ok(rules) -> apply_rules(review, context, hooks, rules)
+  }
+}
+
+fn apply_rules(
+  review: Review,
+  context: Context(services, context),
+  hooks: List(fn(ToolRequest, context) -> BeforeTool),
+  rules: Rules(Operation),
+) -> ToolDecision {
+  let target =
+    Action(
+      CallTool(review.request.tool),
+      context.policy.organization,
+      context.policy.owner,
+    )
+  let call = review.request.call
+  let record = authorize_with_audit(rules, call.actor, target)
+  let checked = add_check(review, RulesChecked(call.revision, record))
+  handle_verdict(checked, context, hooks, record.verdict)
+}
+
+fn handle_verdict(
+  checked: Review,
+  context: Context(services, context),
+  hooks: List(fn(ToolRequest, context) -> BeforeTool),
+  verdict: Verdict,
+) -> ToolDecision {
+  case verdict {
+    Deny(_) -> build_decision(checked, Ok(verdict))
+    Allow -> walk_hooks(checked, context, hooks)
+    Ask(approval) ->
+      walk_hooks(add_rule_review(checked, approval), context, hooks)
+  }
+}
+
+fn add_rule_review(review: Review, approval: Approval) -> Review {
+  case contains(review.rules, approval) {
+    True -> review
+    False ->
+      Review(
+        ..add_review(review, approval),
+        rules: insert(review.rules, approval),
+      )
+  }
+}
+
+fn add_review(review: Review, approval: Approval) -> Review {
+  case review.required {
+    None -> Review(..review, required: Some(approval))
+    Some(first) ->
+      Review(..review, required: Some(Outstanding(first, approval)))
+  }
+}
+
+fn walk_hooks(
+  review: Review,
+  context: Context(services, context),
+  hooks: List(fn(ToolRequest, context) -> BeforeTool),
+) -> ToolDecision {
+  case hooks {
+    [] -> build_decision(review, Ok(get_verdict(review.required)))
+    [hook, ..rest] ->
+      handle_hook(
+        review,
+        context,
+        rest,
+        run_hook(hook, review.request, context.services),
+      )
+  }
+}
+
+@external(erlang, "dream_agent_hook_ffi", "run")
+fn run_hook(
+  hook: fn(ToolRequest, context) -> BeforeTool,
+  request: ToolRequest,
+  services: context,
+) -> Result(BeforeTool, Dynamic)
+
+fn handle_hook(
+  review: Review,
+  context: Context(services, context),
+  rest: List(fn(ToolRequest, context) -> BeforeTool),
+  outcome: Result(BeforeTool, Dynamic),
+) -> ToolDecision {
+  case outcome {
+    Error(reason) ->
+      build_decision(
+        add_check(review, HookFailed(reason)),
+        Ok(Deny("Tool check failed.")),
+      )
+    Ok(DenyCall(message)) ->
+      build_decision(add_check(review, HookDenied), Ok(Deny(message)))
+    Ok(AllowCall) ->
+      authorize_proposal(add_check(review, HookAllowed), context, rest)
+    Ok(RequireApproval(approval)) ->
+      authorize_proposal(
+        add_review(add_check(review, HookRequested(approval)), approval),
+        context,
+        rest,
+      )
+    Ok(RewriteCall(arguments)) ->
+      validate_proposal(review, context, rest, Some(arguments))
+  }
+}
+
+fn apply_rewrite(
+  review: Review,
+  context: Context(services, context),
+  rest: List(fn(ToolRequest, context) -> BeforeTool),
+  arguments: Json,
+  revision: ActionRevision,
+) -> ToolDecision {
+  case contains(review.revisions, revision) {
+    True ->
+      build_decision(
+        add_check(review, RevisionReused(revision)),
+        Ok(Deny("Tool rewrite reused an action revision.")),
+      )
+    False -> {
+      let request = review.request
+      let call = ToolCall(..request.call, revision:)
+      let updated = ToolRequest(..request, call:, arguments:)
+      let next =
+        Review(
+          ..review,
+          request: updated,
+          revisions: insert(review.revisions, revision),
+        )
+      authorize_proposal(
+        add_check(next, ArgumentsRevised(revision)),
+        context,
+        rest,
+      )
+    }
+  }
+}
+
+fn get_verdict(required: Option(Approval)) -> Verdict {
+  case required {
+    None -> Allow
+    Some(approval) -> Ask(approval)
+  }
+}
+
+fn add_check(review: Review, check: ToolCheck) -> Review {
+  Review(..review, checks: [check, ..review.checks])
+}
+
+fn build_decision(
+  review: Review,
+  result: Result(Verdict, Error(AgentError)),
+) -> ToolDecision {
+  ToolDecision(review.request, reverse(review.checks), result)
+}
