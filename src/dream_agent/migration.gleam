@@ -33,7 +33,7 @@ type Existing {
 }
 
 /// The exact version required by this build.
-pub const schema_version = 25
+pub const schema_version = 26
 
 const files = [
   #(1, "sessions_runs_steps.sql"),
@@ -61,6 +61,7 @@ const files = [
   #(23, "reassign_decisions.sql"),
   #(24, "lease_renewal.sql"),
   #(25, "store_predicates.sql"),
+  #(26, "transaction_scope.sql"),
 ]
 
 /// Validate the single value read from agent_schema_version before starting
