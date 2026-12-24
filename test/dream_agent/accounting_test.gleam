@@ -1,9 +1,12 @@
 //// Pure budget transitions and end-to-end provider admission with scripted evidence.
 
+import dream_access.{type Actor, Actor, ForPerson, Principal}
 import dream_agent/accounting.{
-  type Bounds, type Ledger, type Meter, AwaitingReceipt, Balance, Bounds, Breach,
-  Covered, Meter, Reconciled, ReturnInvalid, ToolStarted, Unreported,
-  VerifyUsage, apply_receipt, create_ledger, get_record, start_model, start_tool,
+  type Bounds, type Ledger, type Meter, type OrganizationControls,
+  type OrganizationLedger, AwaitingReceipt, Balance, Bounds, Breach, Covered,
+  Meter, OrganizationLimits, OrganizationPolicy, Reconciled, ReturnInvalid,
+  ToolStarted, Unreported, VerifyUsage, apply_receipt, create_ledger, get_record,
+  start_model, start_tool,
 }
 import dream_agent/action.{AttemptId}
 import dream_agent/anthropic_test.{request}
@@ -26,8 +29,8 @@ import dream_agent/mock_model.{
 import dream_agent/money.{conversion, microdollars, microdollars_to_int}
 import dream_agent/outcome.{
   type Reason, AttemptConflict, AttemptNotFound, BudgetChanged, BudgetReached,
-  ExposureUnbounded, InvalidUsage, ModelStepMismatch, OwnershipLost, PriceNotSet,
-  ReceiptConflict,
+  BudgetScopeMismatch, ExposureUnbounded, InvalidUsage, ModelStepMismatch,
+  OwnershipLost, PriceNotSet, ReceiptConflict,
 }
 import dream_agent/provider.{
   type AttemptResult, type BudgetEntry, type ModelAttempt, type ModelReceipt,
@@ -43,6 +46,9 @@ import script_support.{load_script_events}
 import snippets/adapter.{capabilities}
 import snippets/check_usage.{check_usage}
 import snippets/finish_fixture.{finish_fixture}
+import snippets/org_open.{check_scope, new_account}
+import snippets/org_start.{admit_request, admit_tool}
+import snippets/org_usage.{original_record, settle_usage, shared_balances}
 import snippets/rates.{rates}
 import snippets/reconcile_usage.{reconcile_usage}
 import snippets/scenario.{scenario}
@@ -57,6 +63,442 @@ import dream_test/unit.{describe, it}
 
 pub fn tests() -> TestSuite {
   describe("Run tree accounting", [
+    it("refuse work on an unavailable policy", fn() {
+      // Arrange
+      let loader =
+        OrganizationPolicy(problem(OwnershipLost), fn(_, cause) { Error(cause) })
+      // Act
+      let actual = check_scope(RunId(nil), loader, view(), actor("red"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with(
+        "Expected accounting to refuse work on an unavailable policy",
+      )
+    }),
+    it("refuse a policy returned for another organization", fn() {
+      // Arrange
+      let loader =
+        OrganizationPolicy("blue", fn(_, other) {
+          Ok(OrganizationLimits(other, []))
+        })
+      // Act
+      let actual = check_scope(RunId(nil), loader, view(), actor("red"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(BudgetScopeMismatch)))
+      |> or_fail_with(
+        "Expected accounting to refuse a policy returned for another organization",
+      )
+    }),
+    it("reject an inherited budget missing from the current policy", fn() {
+      // Arrange
+      let loader =
+        OrganizationPolicy(Nil, fn(org, _) { Ok(OrganizationLimits(org, [])) })
+      // Act
+      let actual = check_scope(RunId(nil), loader, view(), actor("red"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(BudgetScopeMismatch)))
+      |> or_fail_with(
+        "Expected accounting to reject an inherited budget missing from the current policy",
+      )
+    }),
+    it("preserve the organization of a verified admission", fn() {
+      // Arrange
+      let red = new_account(actor("red"))
+      let blue = scope("blue", nil, create_budget(ToolUseCap(1)))
+      // Act
+      let actual = admit_tool(red, AttemptId(nil), blue)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(BudgetScopeMismatch)))
+      |> or_fail_with(
+        "Expected accounting to preserve the organization of a verified admission",
+      )
+    }),
+    it("reject a foreign attempt before looking up its receipt", fn() {
+      // Arrange
+      let red = reserved()
+      // Act
+      let actual =
+        settle_usage(
+          red,
+          receipt(job(nil), "one", sample()),
+          AttemptId(nil),
+          ReturnInvalid,
+          actor("blue"),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(unscoped_problem(BudgetScopeMismatch)))
+      |> or_fail_with(
+        "Expected accounting to reject a foreign attempt before looking up its receipt",
+      )
+    }),
+    it("require a matching attempt in this organization", fn() {
+      // Arrange
+      let red = reserved()
+      // Act
+      let actual =
+        settle_usage(
+          red,
+          receipt(job(nil), "one", sample()),
+          AttemptId(max),
+          ReturnInvalid,
+          actor("red"),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(unscoped_problem(AttemptNotFound)))
+      |> or_fail_with(
+        "Expected accounting to require a matching attempt in this organization",
+      )
+    }),
+    it("preserve exposure across independent roots", fn() {
+      // Arrange
+      let red = reserved()
+      let next = scope("red", max, token_terms())
+      // Act
+      let actual =
+        admit_request(red, job(max), next, prices("empty"), allowances(10))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            Some(RunId(max)),
+            None,
+            BudgetReached(
+              OrganizationScope(nil),
+              TokenLimit(TotalTokens, 20, Reservation),
+            ),
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected accounting to preserve exposure across independent roots",
+      )
+    }),
+    it("preserve a second root reservation on late settlement", fn() {
+      // Arrange
+      let red = reserved()
+      let assert Ok(#(both, _)) =
+        admit_request(
+          red,
+          job(max),
+          scope("red", max, token_terms()),
+          prices("empty"),
+          allowances(5),
+        )
+      let paid = settled_account(both)
+      // Act
+      let actual = shared_balances(paid, nil)
+      // Assert
+      actual
+      |> should
+      |> be_equal([Balance(shared(), 10, 5, 0)])
+      |> or_fail_with(
+        "Expected accounting to preserve a second root reservation on late settlement",
+      )
+    }),
+    it(
+      "admit a second root after the original receipt releases unused coverage",
+      fn() {
+        // Arrange
+        let paid = settled_account(reserved())
+        let assert Ok(#(both, _)) =
+          admit_request(
+            paid,
+            job(max),
+            scope("red", max, token_terms()),
+            prices("empty"),
+            allowances(10),
+          )
+        // Act
+        let actual = shared_balances(both, nil)
+        // Assert
+        actual
+        |> should
+        |> be_equal([Balance(shared(), 10, 10, 0)])
+        |> or_fail_with(
+          "Expected accounting to admit a second root after the original receipt releases unused coverage",
+        )
+      },
+    ),
+    it("avoid a second charge when the same usage returns", fn() {
+      // Arrange
+      let paid = settled_account(reserved())
+      // Act
+      let actual = settled_account(paid)
+      // Assert
+      actual
+      |> should
+      |> be_equal(paid)
+      |> or_fail_with(
+        "Expected accounting to avoid a second charge when the same usage returns",
+      )
+    }),
+    it("retain the original root and covered amount", fn() {
+      // Arrange
+      let red = reserved()
+      // Act
+      let actual = original_record(red, AttemptId(nil))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Some(#(RunId(nil), AwaitingReceipt([Covered(shared(), 15)]))))
+      |> or_fail_with(
+        "Expected accounting to retain the original root and covered amount",
+      )
+    }),
+    it("keep unknown attempts out of the organization history", fn() {
+      // Arrange
+      let red = reserved()
+      // Act
+      let actual = original_record(red, AttemptId(max))
+      // Assert
+      actual
+      |> should
+      |> be_equal(None)
+      |> or_fail_with(
+        "Expected accounting to keep unknown attempts out of the organization history",
+      )
+    }),
+    it("preserve the original organization budget terms", fn() {
+      // Arrange
+      let red = reserved()
+      let changed = scope("red", nil, create_budget(RequestCap(2)))
+      // Act
+      let actual = admit_tool(red, AttemptId(max), changed)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(BudgetChanged(OrganizationScope(nil)))))
+      |> or_fail_with(
+        "Expected accounting to preserve the original organization budget terms",
+      )
+    }),
+    it("prevent attempt reuse across roots of one organization", fn() {
+      // Arrange
+      let red = reserved()
+      let target = scope("red", max, token_terms())
+      // Act
+      let actual = admit_tool(red, AttemptId(nil), target)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            Some(RunId(max)),
+            None,
+            AttemptConflict,
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected accounting to prevent attempt reuse across roots of one organization",
+      )
+    }),
+    it("charge a tool slot to the shared organization", fn() {
+      // Arrange
+      let budget = create_budget(ToolUseCap(1))
+      let first = scope("red", max, budget)
+      let assert Ok(red) =
+        admit_tool(new_account(actor("red")), AttemptId(max), first)
+      let next = scope("red", nil, budget)
+      // Act
+      let actual = admit_tool(red, AttemptId(nil), next)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem(BudgetReached(OrganizationScope(nil), ToolUseLimit(1)))),
+      )
+      |> or_fail_with(
+        "Expected accounting to charge a tool slot to the shared organization",
+      )
+    }),
+    it("isolate identical attempt and budget IDs in another organization", fn() {
+      // Arrange
+      let red = reserved()
+      let target = scope("blue", nil, token_terms())
+      let assert Ok(#(blue, _)) =
+        admit_request(
+          new_account(actor("blue")),
+          job(nil),
+          target,
+          prices("empty"),
+          allowances(5),
+        )
+      // Act
+      let actual = #(shared_balances(red, nil), shared_balances(blue, nil))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #([Balance(shared(), 0, 15, 0)], [Balance(shared(), 0, 5, 0)]),
+      )
+      |> or_fail_with(
+        "Expected accounting to isolate identical attempt and budget IDs in another organization",
+      )
+    }),
+    it("count a repeated inherited organization declaration once", fn() {
+      // Arrange
+      let loader =
+        OrganizationPolicy(token_terms(), fn(org, terms) {
+          Ok(OrganizationLimits(org, [#(nil, terms)]))
+        })
+      let assert Ok(target) =
+        check_scope(RunId(nil), loader, view(), actor("red"))
+      let assert Ok(#(red, _)) =
+        admit_request(
+          new_account(actor("red")),
+          job(nil),
+          target,
+          prices("empty"),
+          allowances(15),
+        )
+      // Act
+      let actual = shared_balances(red, nil)
+      // Assert
+      actual
+      |> should
+      |> be_equal([Balance(shared(), 0, 15, 0)])
+      |> or_fail_with(
+        "Expected accounting to count a repeated inherited organization declaration once",
+      )
+    }),
+    it(
+      "account for overlapping reported usage after a second root starts",
+      fn() {
+        // Arrange
+        let limit = create_budget(TokenCap(ReportedSpend, OutputTokens, 5))
+        let assert Ok(#(red, _)) =
+          admit_request(
+            new_account(actor("red")),
+            job(nil),
+            scope("red", nil, limit),
+            prices("empty"),
+            uncertain(),
+          )
+        let assert Ok(#(both, _)) =
+          admit_request(
+            red,
+            job(max),
+            scope("red", max, limit),
+            prices("empty"),
+            uncertain(),
+          )
+        let first = settled_account(both)
+        let assert Ok(updated) =
+          settle_usage(
+            first,
+            receipt(job(max), "two", sample()),
+            AttemptId(max),
+            ReturnInvalid,
+            actor("red"),
+          )
+        // Act
+        let actual = shared_balances(updated, nil)
+        // Assert
+        actual
+        |> should
+        |> be_equal([
+          Balance(
+            Meter(
+              OrganizationScope(nil),
+              0,
+              TokenLimit(OutputTokens, 5, ReportedSpend),
+            ),
+            6,
+            0,
+            0,
+          ),
+        ])
+        |> or_fail_with(
+          "Expected accounting to account for overlapping reported usage after a second root starts",
+        )
+      },
+    ),
+    it(
+      "reject conflicting terms for a single organization budget before starting a run",
+      fn() {
+        // Arrange
+        let loader =
+          OrganizationPolicy(token_terms(), fn(org, terms) {
+            Ok(
+              OrganizationLimits(org, [
+                #(nil, terms),
+                #(nil, create_budget(RequestCap(2))),
+              ]),
+            )
+          })
+        // Act
+        let actual = check_scope(RunId(nil), loader, view(), actor("red"))
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(BudgetChanged(OrganizationScope(nil)))))
+        |> or_fail_with(
+          "Expected accounting to reject conflicting terms for a single organization budget before starting a run",
+        )
+      },
+    ),
+    it("settle the original period after a different budget starts", fn() {
+      // Arrange
+      let current =
+        OrganizationPolicy(token_terms(), fn(org, terms) {
+          Ok(OrganizationLimits(org, [#(max, terms)]))
+        })
+      let assert Ok(updated) =
+        check_scope(
+          RunId(nil),
+          current,
+          controls(create_budget(RequestCap(2))),
+          actor("red"),
+        )
+      let assert Ok(#(combined, _)) =
+        admit_request(
+          reserved(),
+          job(max),
+          updated,
+          prices("empty"),
+          allowances(15),
+        )
+      let paid = settled_account(combined)
+      // Act
+      let actual = #(shared_balances(paid, nil), shared_balances(paid, max))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #([Balance(shared(), 10, 0, 0)], [
+          Balance(
+            Meter(
+              OrganizationScope(max),
+              0,
+              TokenLimit(TotalTokens, 20, Reservation),
+            ),
+            0,
+            15,
+            0,
+          ),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected accounting to settle the original period after a different budget starts",
+      )
+    }),
+
     it("leave unused scopes empty", fn() {
       // Act
       let actual = check_usage(create_ledger(RunId(nil)), HelperScope(max))
@@ -1815,4 +2257,60 @@ fn apply_admission(
       Error(reason)
     }
   }
+}
+
+fn actor(organization: String) -> Actor {
+  Actor(ForPerson(Principal("lee", organization, [])), [])
+}
+
+fn scope(
+  organization: String,
+  root: Uuid,
+  terms: Budget,
+) -> OrganizationControls {
+  let policy =
+    OrganizationPolicy(terms, fn(org, current) {
+      Ok(OrganizationLimits(org, [#(nil, current)]))
+    })
+  let assert Ok(target) =
+    check_scope(
+      RunId(root),
+      policy,
+      controls(create_budget(RequestCap(2))),
+      actor(organization),
+    )
+  target
+}
+
+fn token_terms() -> Budget {
+  create_budget(TokenCap(Reservation, TotalTokens, 20))
+}
+
+fn reserved() -> OrganizationLedger {
+  let red = new_account(actor("red"))
+  let assert Ok(#(updated, _)) =
+    admit_request(
+      red,
+      job(nil),
+      scope("red", nil, token_terms()),
+      prices("empty"),
+      allowances(15),
+    )
+  updated
+}
+
+fn settled_account(account: OrganizationLedger) -> OrganizationLedger {
+  let assert Ok(paid) =
+    settle_usage(
+      account,
+      receipt(job(nil), "one", sample()),
+      AttemptId(nil),
+      ReturnInvalid,
+      actor("red"),
+    )
+  paid
+}
+
+fn unscoped_problem(reason: Reason) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(None, None, reason))
 }
