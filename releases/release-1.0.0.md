@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Trace nested operations through a supplied adapter with checked content capture and redaction on both paths.
 - Send modern MCP tool requests with negotiated metadata, a checked schema and explicit authorization.
 - Handle negotiated MCP roots and sampling callbacks through scoped sandbox operations and provider admission. Include both new callback cases in exhaustive incoming packet matches.
 - Score selected live runs after a scoped read and record independent score references with migration 42.

@@ -1501,6 +1501,39 @@ pub fn span_metadata(
 }
 ```
 
+### Trace work in a nested scope <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/trace_work.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/event.{type ReleasedText}
+import dream_agent/protection.{type Secrets}
+import dream_agent/trace.{
+  type Capture, type Exporter, type Operation, type Trace, create_trace,
+  run_span,
+}
+import gleam/option.{type Option}
+
+pub fn root_context(
+  adapter: Exporter(handle),
+  secrets: Secrets,
+  capture: Capture,
+) -> Trace(handle) {
+  create_trace(adapter, secrets:, capture:)
+}
+
+pub fn trace_work(
+  context: Trace(handle),
+  operation: Operation,
+  text: Option(ReleasedText),
+  work: fn(Trace(handle)) -> Result(value, failure),
+) -> Result(value, failure) {
+  run_span(context, operation, content: text, work: work)
+}
+```
+
+Use `create_trace` with the application's adapter and secret patterns. Select `MetadataOnly` for operational labels. Select `CheckedContent` only for a destination that is authorized to receive the supplied text. Neither setting accepts raw drafts. Apply the same removal rules to captured content as to the original.
+
+Wrap each operation in `run_span`. Pass the supplied nested context to child work, including a helper invoked by a tool. Keep independent roots separate. Exporters receive sanitized labels, optional checked text and a success flag. The operation returns its original result to its caller. A work exception closes the span as failed and propagates to the caller. The trusted adapter must handle its own errors and avoid raising during cleanup. Supply operational labels only. Keep raw input, model settings and error details out of labels.
+
 <a id="prepare-an-anthropic-request"></a>
 
 ## Prepare an Anthropic request

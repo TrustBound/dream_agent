@@ -426,6 +426,16 @@ def main():
                           "import dream_agent/evaluation.{LiveSource}\n"
                           "import dream_agent/config.{type Pin}\n"
                           "import dream_agent/identity.{RunId, SessionId}")
+        expect_type_error(copy, "a raw draft used as checked span content",
+                          'fn(scope: Trace(Nil)) { run_span(scope, AgentRun("test"), content: Some("private"), work: fn(_) { Ok(Nil) }) }',
+                          ["Type mismatch", "ReleasedText", "String"],
+                          "import dream_agent/trace.{type Trace, AgentRun, run_span}\n"
+                          "import gleam/option.{Some}")
+        expect_type_error(copy, "a diagnostic used as checked span content",
+                          'fn(scope: Trace(Nil)) { run_span(scope, AgentRun("test"), content: Some(DraftDelta("private")), work: fn(_) { Ok(Nil) }) }',
+                          ["Type mismatch", "ReleasedText", "Diagnostic"],
+                          "import dream_agent/trace.{type Trace, AgentRun, run_span}\n"
+                          "import dream_agent/event.{DraftDelta}\nimport gleam/option.{Some}")
         expect_type_error(copy, "a model name substituted for a judge model",
                           'judge(name: "clarity", model: "model", rubric: "Explain why")',
                           ["Type mismatch", "Model", "String"],

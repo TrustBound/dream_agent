@@ -1,7 +1,8 @@
 //// Build span descriptions for a harness that supplies its own tracing.
-//// This module has no exporter, ambient context or side effects. Supply
+//// Scoped work calls an explicit adapter and carries its parent context. Supply
 //// only safe operational labels. Never use prompts or arguments as names.
 
+import dream_agent/event.{type ReleasedText, get_text}
 import dream_agent/identity.{type RunId, RunId}
 import dream_agent/internal/trace/genai_names.{
   agent_name, agent_path, cache_read_tokens, cache_write_tokens, chat,
@@ -15,6 +16,37 @@ import dream_agent/provider.{type Model}
 import dream_agent/usage.{type Usage}
 import dream_uuid.{to_string}
 import gleam/dict.{type Dict, delete, insert, map_values, new}
+
+import gleam/option.{type Option, None, Some}
+
+/// Control checked content independently from span metadata.
+pub type Capture {
+  /// Record operation metadata only.
+  MetadataOnly
+  /// Include text already checked and authorized for this destination.
+  CheckedContent
+}
+
+/// A tracing adapter supplies its own span handle and context propagation.
+pub type Exporter(handle) {
+  /// The finish operation receives only success or failure. Never pass the
+  /// original error, the raw result or a caught exception to telemetry.
+  Exporter(
+    start: fn(Option(handle), SpanDescription, Option(String)) -> handle,
+    finish: fn(handle, Bool) -> Nil,
+  )
+}
+
+/// Pass this context to a child worker explicitly.
+pub opaque type Trace(handle) {
+  /// Use the original exporter's handle type throughout a trace.
+  Trace(
+    exporter: Exporter(handle),
+    parent: Option(handle),
+    secrets: Secrets,
+    capture: Capture,
+  )
+}
 
 /// An operation to describe before applying the harness's instrumentation.
 pub type Operation {
@@ -210,6 +242,106 @@ pub fn remove_span_secrets(
     }),
   )
 }
+
+/// Bind an application adapter, secret patterns and an explicit capture policy.
+///
+/// ### Trace work in a nested scope <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/trace_work.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/event.{type ReleasedText}
+/// import dream_agent/protection.{type Secrets}
+/// import dream_agent/trace.{
+///   type Capture, type Exporter, type Operation, type Trace, create_trace,
+///   run_span,
+/// }
+/// import gleam/option.{type Option}
+///
+/// pub fn root_context(
+///   adapter: Exporter(handle),
+///   secrets: Secrets,
+///   capture: Capture,
+/// ) -> Trace(handle) {
+///   create_trace(adapter, secrets:, capture:)
+/// }
+///
+/// pub fn trace_work(
+///   context: Trace(handle),
+///   operation: Operation,
+///   text: Option(ReleasedText),
+///   work: fn(Trace(handle)) -> Result(value, failure),
+/// ) -> Result(value, failure) {
+///   run_span(context, operation, content: text, work: work)
+/// }
+/// ```
+pub fn create_trace(
+  exporter: Exporter(handle),
+  secrets secrets: Secrets,
+  capture capture: Capture,
+) -> Trace(handle) {
+  Trace(exporter, None, secrets, capture)
+}
+
+/// Scope one operation and propagate its handle only to nested work.
+///
+/// ### Trace work in a nested scope <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/trace_work.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/event.{type ReleasedText}
+/// import dream_agent/protection.{type Secrets}
+/// import dream_agent/trace.{
+///   type Capture, type Exporter, type Operation, type Trace, create_trace,
+///   run_span,
+/// }
+/// import gleam/option.{type Option}
+///
+/// pub fn root_context(
+///   adapter: Exporter(handle),
+///   secrets: Secrets,
+///   capture: Capture,
+/// ) -> Trace(handle) {
+///   create_trace(adapter, secrets:, capture:)
+/// }
+///
+/// pub fn trace_work(
+///   context: Trace(handle),
+///   operation: Operation,
+///   text: Option(ReleasedText),
+///   work: fn(Trace(handle)) -> Result(value, failure),
+/// ) -> Result(value, failure) {
+///   run_span(context, operation, content: text, work: work)
+/// }
+/// ```
+pub fn run_span(
+  trace: Trace(handle),
+  operation: Operation,
+  content content: Option(ReleasedText),
+  work work: fn(Trace(handle)) -> Result(value, failure),
+) -> Result(value, failure) {
+  let span = remove_span_secrets(build_span(operation), trace.secrets)
+  let text = get_content(trace.capture, content, trace.secrets)
+  let handle = trace.exporter.start(trace.parent, span, text)
+  let nested = Trace(..trace, parent: Some(handle))
+  run_scope(work, nested, trace.exporter.finish, handle)
+}
+
+fn get_content(
+  capture: Capture,
+  content: Option(ReleasedText),
+  secrets: Secrets,
+) -> Option(String) {
+  case capture, content {
+    CheckedContent, Some(text) -> Some(remove_secrets(get_text(text), secrets))
+    _, _ -> None
+  }
+}
+
+@external(erlang, "dream_agent_trace_ffi", "run_scope")
+fn run_scope(
+  work: fn(Trace(handle)) -> Result(value, failure),
+  nested: Trace(handle),
+  finish: fn(handle, Bool) -> Nil,
+  handle: handle,
+) -> Result(value, failure)
 
 fn create_span(
   operation: String,

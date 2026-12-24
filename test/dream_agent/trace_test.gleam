@@ -1,11 +1,15 @@
 //// Check the versioned descriptions a harness hands to its own exporter.
 
+import dream_agent/agent.{agent}
+import dream_agent/event.{CheckedText, create_checked_text}
 import dream_agent/identity.{RunId}
 import dream_agent/money.{microdollars}
+import dream_agent/protection.{add_text, create_secrets}
 import dream_agent/provider.{type Model, Model, ModelOptions}
 import dream_agent/trace.{
-  AgentRun, Label, Measurement, ModelCall, SpanDescription, ToolExecution,
-  build_span, set_cost, set_run, set_usage,
+  type Exporter, AgentRun, CheckedContent, Exporter, Label, Measurement,
+  MetadataOnly, ModelCall, SpanDescription, ToolExecution, build_span, set_cost,
+  set_run, set_usage,
 }
 import dream_agent/usage.{Usage}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -13,11 +17,157 @@ import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, nil}
 import gleam/dict.{from_list}
+import gleam/erlang/process.{
+  type Subject, new_subject, receive_forever, send, spawn_unlinked,
+}
 import gleam/json.{string}
+import gleam/option.{type Option, None, Some}
 import snippets/span_metadata.{span_metadata}
+import snippets/trace_work.{root_context, trace_work}
+
+type Log {
+  Opened(Option(String), String, Option(String))
+  Closed(String, Bool)
+  End
+}
 
 pub fn tests() -> TestSuite {
   describe("OpenTelemetry GenAI span metadata", [
+    it(
+      "nest a helper below its spawning operation and close in reverse order",
+      fn() {
+        // Arrange
+        let log = new_subject()
+        let root = root_context(recording(log), create_secrets(), MetadataOnly)
+        // Act
+        let result =
+          trace_work(root, AgentRun("lead"), None, fn(parent) {
+            use tool <- trace_work(parent, ToolExecution("delegate"), None)
+            use helper <- trace_work(tool, AgentRun("helper"), None)
+            use _ <- trace_work(helper, ModelCall(model()), None)
+            Ok("private reply")
+          })
+        let actual = #(result, collect_log(log))
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Ok("private reply"), [
+            Opened(None, "invoke_agent lead", None),
+            Opened(Some("invoke_agent lead"), "execute_tool delegate", None),
+            Opened(Some("execute_tool delegate"), "invoke_agent helper", None),
+            Opened(Some("invoke_agent helper"), "chat sample", None),
+            Closed("chat sample", True),
+            Closed("invoke_agent helper", True),
+            Closed("execute_tool delegate", True),
+            Closed("invoke_agent lead", True),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected each span to use its immediate parent and close after its child",
+        )
+      },
+    ),
+    it("suppress even checked content when capture is disabled", fn() {
+      // Arrange
+      let log = new_subject()
+      let root =
+        root_context(
+          recording(log),
+          add_text(create_secrets(), "token"),
+          MetadataOnly,
+        )
+      let assert Ok(CheckedText(text)) =
+        create_checked_text(agent(name: "author"), "private")
+      // Act
+      let result =
+        trace_work(root, ToolExecution("token"), Some(text), fn(_) {
+          Error("unreviewed draft")
+        })
+      let actual = #(result, collect_log(log))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Error("unreviewed draft"), [
+          Opened(None, "execute_tool [secret]", None),
+          Closed("execute_tool [secret]", False),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected sanitized operation metadata and no private content or error",
+      )
+    }),
+    it("sanitize checked text before capture", fn() {
+      // Arrange
+      let log = new_subject()
+      let root =
+        root_context(
+          recording(log),
+          add_text(create_secrets(), "token"),
+          CheckedContent,
+        )
+      let assert Ok(CheckedText(text)) =
+        create_checked_text(agent(name: "author"), "approved token")
+      // Act
+      let assert Ok(Nil) =
+        trace_work(root, AgentRun("helper"), Some(text), fn(_) { Ok(Nil) })
+      let actual = collect_log(log)
+      // Assert
+      actual
+      |> should
+      |> be_equal([
+        Opened(None, "invoke_agent helper", Some("approved [secret]")),
+        Closed("invoke_agent helper", True),
+      ])
+      |> or_fail_with(
+        "Expected checked content to pass through the secret filter",
+      )
+    }),
+    it("finish a crashed span without exporting the exception", fn() {
+      // Arrange
+      let log = new_subject()
+      let root = root_context(recording(log), create_secrets(), CheckedContent)
+      // Act
+      let _worker =
+        spawn_unlinked(fn() {
+          let _result =
+            trace_work(root, AgentRun("test"), None, fn(_) {
+              panic as "unreviewed draft"
+            })
+          Nil
+        })
+      let actual = #(receive_forever(log), receive_forever(log))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Opened(None, "invoke_agent test", None),
+        Closed("invoke_agent test", False),
+      ))
+      |> or_fail_with("Expected a private crash to close the active span")
+    }),
+
+    it("redact exported attributes alongside the operation name", fn() {
+      // Arrange
+      let log = new_subject()
+      let adapter =
+        Exporter(fn(_, span, _) { send(log, span) }, fn(_, _) { Nil })
+      let root =
+        root_context(adapter, add_text(create_secrets(), "token"), MetadataOnly)
+      // Act
+      let assert Ok(Nil) =
+        trace_work(root, ToolExecution("lookup-token"), None, fn(_) { Ok(Nil) })
+      let actual = receive_forever(log)
+      // Assert
+      actual
+      |> should
+      |> be_equal(build_span(ToolExecution("lookup-[secret]")))
+      |> or_fail_with(
+        "Expected secret replacement in the tool attribute and span name",
+      )
+    }),
+
     it("name an agent run by its operation and agent", fn() {
       // Act
       let actual = build_span(AgentRun("researcher"))
@@ -211,4 +361,26 @@ pub fn tests() -> TestSuite {
 
 fn model() -> Model {
   Model("demo", "sample", ModelOptions([#("private", string("secret"))]))
+}
+
+fn recording(log: Subject(Log)) -> Exporter(String) {
+  Exporter(
+    fn(parent, span, text) {
+      send(log, Opened(parent, span.name, text))
+      span.name
+    },
+    fn(handle, ok) { send(log, Closed(handle, ok)) },
+  )
+}
+
+fn collect_log(log: Subject(Log)) -> List(Log) {
+  send(log, End)
+  read_log(log)
+}
+
+fn read_log(log: Subject(Log)) -> List(Log) {
+  case receive_forever(log) {
+    End -> []
+    value -> [value, ..read_log(log)]
+  }
 }
