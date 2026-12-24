@@ -3,13 +3,14 @@
 //// use the result for the request that performed this read.
 
 import dream_access.{
-  type AudienceAccess, type ReaderAccess, AllRows, AsItself, ForPerson,
-  NoAudience, OwnedRows, SharedAccess, StandingInFor,
+  type AudienceAccess, type ReaderAccess, AllRows, NoAudience, OwnedRows,
+  SharedAccess,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/identity.{type RunId, type SessionId}
+import dream_agent/internal/agent/authority.{get_organization}
 import dream_agent/message.{
   type AssistantPart, type Message, type ProviderData, type ResultPart,
   type ToolOutcome, type ToolResult, type UserPart, AssistantMessage,
@@ -249,7 +250,7 @@ pub fn require_organization(
   case audience {
     NoAudience(reason) -> Error(create_denial(reason))
     SharedAccess(accountable, readers) ->
-      validate_readers(readers, get_organization(accountable))
+      validate_readers(readers, get_reader_organization(accountable))
   }
 }
 
@@ -269,17 +270,14 @@ fn validate_readers(
 }
 
 fn is_member(reader: ReaderAccess, organization: String) -> Bool {
-  get_organization(reader) == organization
+  get_reader_organization(reader) == organization
 }
 
-fn get_organization(reader: ReaderAccess) -> String {
+fn get_reader_organization(reader: ReaderAccess) -> String {
   let actor = case reader {
     AllRows(actor) | OwnedRows(actor) -> actor
   }
-  case actor.authority {
-    ForPerson(person) | StandingInFor(person, _) -> person.organization
-    AsItself(_, organization, _) -> organization
-  }
+  get_organization(actor)
 }
 
 fn is_readable(source: Source, scope: Scope) -> Bool {
