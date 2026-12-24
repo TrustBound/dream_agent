@@ -1,17 +1,19 @@
 //// Exercise scoped permissions without running a tool or a dispatcher.
 
 import dream_access.{
-  type Actor, type Rules, type Verdict, Action, Actor, Allow, Deny, ForPerson,
-  Principal, allow, anyone, authorize_action, create_agent_ref, deny, permission,
-  rules,
+  type Actor, type Rules, type Verdict, Action, Actor, AllRows, Allow, AsItself,
+  Deny, ForPerson, GrantId, OwnedRows, Principal, SharedAccess, StandingInFor,
+  allow, anyone, authorize_action, create_agent_ref, deny, owner, permission,
+  role, rules,
 }
 import dream_agent/access.{
   type Operation, AnswerDecision, ApproveAction, AssessGoal, CallServer,
   CallTool, CancelRun, ChangeRules, ChangeSchedule, Dispatch, Handoff, MemoryRef,
-  MigrateRun, Operate, ProcedureRef, ProcedureVersion, PublishCompletion,
+  MigrateRun, NoRows, Operate, ProcedureRef, ProcedureVersion, PublishCompletion,
   PublishMessage, PublishProcedure, ReadConversation, ReadDiagnostics,
-  ReadEvidence, ReadMemory, ReadRuns, ReplayRun, ResumeRun, ServerRef, Start,
-  WriteMemory, create_publish_action, create_tool_ref,
+  ReadEvidence, ReadMemory, ReadRuns, ReaderColumns, ReplayRun, RequireAll,
+  ResumeRun, ServerRef, Start, WriteMemory, audience_to_predicate,
+  create_publish_action, create_tool_ref,
 }
 import dream_agent/action.{ActionRef, ActionRevision}
 import dream_agent/agent.{type Agent, agent, create_binding}
@@ -28,9 +30,10 @@ import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, nil}
 import gleam/list.{filter, map}
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import snippets/completion_channel.{completion_channel}
 import snippets/echo_tool.{echo_tool}
+import snippets/memory_predicate.{memory_predicate}
 import snippets/publication_access.{publication_access}
 import snippets/registered_tool.{inspect_tool, register_tool}
 import snippets/text_channel.{text_channel}
@@ -38,6 +41,110 @@ import snippets/tool_access.{tool_access}
 
 pub fn tests() -> TestSuite {
   describe("Managed operation permissions", [
+    it("keep independent role memberships in a shared query", fn() {
+      // Arrange
+      let collection = MemoryRef(nil)
+      let operation = permission(ReadMemory(collection))
+      let policy =
+        rules()
+        |> allow(role("support"), to: operation)
+        |> allow(role("finance"), to: operation)
+      let lee = Actor(ForPerson(Principal("lee", "red", ["support"])), [])
+      let kim = Actor(ForPerson(Principal("kim", "red", ["finance"])), [])
+      let expected =
+        RequireAll(ReaderColumns("red", Some("lee"), ["support"], False), [
+          ReaderColumns("red", Some("kim"), ["finance"], False),
+        ])
+
+      // Act
+      let actual =
+        memory_predicate(collection, policy, by: lee, readers: [Some(kim)])
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(expected)
+      |> or_fail_with("Expected independent role checks in a single predicate")
+    }),
+    it(
+      "require both ownership and the owner's actual audience membership",
+      fn() {
+        // Arrange
+        let collection = MemoryRef(nil)
+        let policy =
+          rules() |> allow(owner(), to: permission(ReadMemory(collection)))
+        let lee = Actor(ForPerson(Principal("lee", "red", ["support"])), [])
+        let expected =
+          RequireAll(ReaderColumns("red", Some("lee"), ["support"], True), [])
+
+        // Act
+        let actual = memory_predicate(collection, policy, by: lee, readers: [])
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(expected)
+        |> or_fail_with(
+          "Expected the actor's current roles even for an owner scope",
+        )
+      },
+    ),
+    it("deny the complete query when a reader cannot be resolved", fn() {
+      // Arrange
+      let collection = MemoryRef(nil)
+      let policy = permit(ReadMemory(collection))
+
+      // Act
+      let actual =
+        memory_predicate(collection, policy, by: person(), readers: [None])
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(NoRows("Supply a current identity for every reader."))
+      |> or_fail_with("Expected a missing actor to deny the operation")
+    }),
+    it("refuse an audience with a member from another organization", fn() {
+      // Arrange
+      let collection = MemoryRef(nil)
+      let policy = permit(ReadMemory(collection))
+      let foreign = Actor(ForPerson(Principal("alex", "other", [])), [])
+
+      // Act
+      let actual =
+        memory_predicate(collection, policy, by: person(), readers: [
+          Some(foreign),
+        ])
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(NoRows("Every reader must belong to the same organization."))
+      |> or_fail_with("Expected the organization boundary to hold")
+    }),
+    it("keep the represented owner separate from an agent's sponsors", fn() {
+      // Arrange
+      let worker = create_agent_ref(max)
+      let lee = Principal("lee", "red", ["support"])
+      let service = Actor(AsItself(worker, "red", [lee]), [])
+      let stand_in = Actor(StandingInFor(lee, GrantId("current")), [worker])
+      let audience = SharedAccess(AllRows(service), [OwnedRows(stand_in)])
+      let expected =
+        RequireAll(ReaderColumns("red", None, [], False), [
+          ReaderColumns("red", Some("lee"), ["support"], True),
+        ])
+
+      // Act
+      let actual = audience_to_predicate(audience)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(expected)
+      |> or_fail_with(
+        "Expected no borrowed owner or roles for the independent agent",
+      )
+    }),
     it(
       "match only the exact operation across all managed action families",
       fn() {

@@ -8,6 +8,7 @@
 
 ### Added
 
+- Project a complete Dream Access audience into a single store predicate. Use migration 25 to check each reader in a PostgreSQL query or bulk update.
 - Read scoped decision audit records with historical rule evidence and an explicit indication of removed content. Reject mismatched decision, organization or approval evidence.
 - Renew a shared tree lease with an explicit duration in whole microseconds. Migration 24 checks ownership and expiry after acquiring the tree lock and preserves the current generation.
 - Load a typed decision snapshot for a reviewer. Migration 23 records authorized transfers, the previous assignment, the new version and the explicit replacement schedule.

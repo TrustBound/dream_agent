@@ -1,7 +1,10 @@
 //// Typed operation keys for Dream Access. Resolve every key from trusted
 //// registrations in the current organization. A key alone grants no authority.
 
-import dream_access.{type AgentRef}
+import dream_access.{
+  type Actor, type AgentRef, type AudienceAccess, type ReaderAccess, AllRows,
+  AsItself, ForPerson, NoAudience, OwnedRows, SharedAccess, StandingInFor,
+}
 import dream_agent/action.{type ActionRef, type ActionRevision}
 import dream_agent/config.{type Pin}
 import dream_agent/goal.{type EvidenceRef, type GoalRef}
@@ -11,6 +14,28 @@ import dream_agent/identity.{
 import dream_agent/tool.{type Tool}
 import dream_agent/topic.{type Topic, Completion, Named, get_source}
 import dream_uuid.{type Uuid}
+import gleam/list.{map}
+import gleam/option.{type Option, None, Some}
+
+/// Store parameters for a single currently authorized reader. Both forms
+/// of access still require the reader to qualify for the item's audience.
+pub type ReaderColumns {
+  /// A missing person ID represents an agent acting as itself.
+  ReaderColumns(
+    organization: String,
+    person_id: Option(String),
+    roles: List(String),
+    must_own: Bool,
+  )
+}
+
+/// The complete row predicate for one authorized operation.
+pub type StorePredicate {
+  /// Return the denial without executing the query or mutation.
+  NoRows(reason: String)
+  /// Bind the accountable reader and every additional reader together.
+  RequireAll(accountable: ReaderColumns, readers: List(ReaderColumns))
+}
 
 /// Stable tool identity assigned by the harness. Display names are mutable.
 pub opaque type ToolRef {
@@ -256,5 +281,61 @@ pub fn create_publish_action(topic: Topic(value)) -> Operation {
   case get_source(topic) {
     Named(codec) -> PublishMessage(codec.name, codec.version)
     Completion(producer) -> PublishCompletion(producer)
+  }
+}
+
+/// Project a fresh Dream Access result to the store's row parameters.
+/// Keep the original actor paths and grants for audit. These parameters
+/// express row constraints only. They cannot authorize another operation.
+///
+/// ### Bind the complete audience <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/memory_predicate.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Actor, type Rules, authorize_audience}
+/// import dream_agent/access.{
+///   type MemoryRef, type Operation, type StorePredicate, ReadMemory,
+///   audience_to_predicate,
+/// }
+/// import gleam/option.{type Option}
+///
+/// pub fn memory_predicate(
+///   collection: MemoryRef,
+///   policy: Rules(Operation),
+///   by actor: Actor,
+///   readers readers: List(Option(Actor)),
+/// ) -> StorePredicate {
+///   authorize_audience(policy, ReadMemory(collection), by: actor, readers:)
+///   |> audience_to_predicate
+/// }
+/// ```
+pub fn audience_to_predicate(audience: AudienceAccess) -> StorePredicate {
+  case audience {
+    NoAudience(reason) -> NoRows(reason)
+    SharedAccess(accountable, readers) ->
+      RequireAll(
+        reader_to_columns(accountable),
+        map(readers, reader_to_columns),
+      )
+  }
+}
+
+fn reader_to_columns(reader: ReaderAccess) -> ReaderColumns {
+  case reader {
+    AllRows(actor) -> build_columns(actor, must_own: False)
+    OwnedRows(actor) -> build_columns(actor, must_own: True)
+  }
+}
+
+fn build_columns(actor: Actor, must_own must_own: Bool) -> ReaderColumns {
+  case actor.authority {
+    ForPerson(person) | StandingInFor(person, _) ->
+      ReaderColumns(
+        person.organization,
+        Some(person.id),
+        person.roles,
+        must_own,
+      )
+    AsItself(_, organization, _) ->
+      ReaderColumns(organization, None, [], must_own)
   }
 }
