@@ -9,6 +9,8 @@ import gleam/option.{type Option}
 pub type ConfigFault {
   /// OTP requires a nonnegative restart intensity.
   InvalidRestartCount(value: Int)
+  /// The built-in batch runner requires positive read capacity.
+  InvalidReadCapacity(value: Int)
   /// The restart period in seconds must be positive.
   InvalidRestartPeriod(value: Int)
   /// A negative duration is not a worker shutdown deadline.

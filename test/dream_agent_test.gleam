@@ -5,6 +5,7 @@ import dream_agent/agent_test
 import dream_agent/anthropic_schema_test
 import dream_agent/anthropic_stream_test
 import dream_agent/anthropic_test
+import dream_agent/batch_test
 import dream_agent/bedrock_claude_test
 import dream_agent/bedrock_provider_test
 import dream_agent/bedrock_stream_test
@@ -65,6 +66,7 @@ pub fn main() {
     permission_test.tests(),
     admission_test.tests(),
     driver_test.tests(),
+    batch_test.tests(),
     event_test.tests(),
     protection_test.tests(),
     provider_test.tests(),

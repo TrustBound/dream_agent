@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Validate tool arguments before admission and run protected batches with explicit read capacity, ordered writes and correlated dispositions.
 - Route typed run updates and developer diagnostics to separate subjects with current access checks and a single event origin.
 - Check provider receipts, read stable step positions, recover a committed model step on a rebuilt turn and surface unresolved attempts without repeating a send.
 - Start independent named runtimes directly or under a host supervisor, find registrations and stop a specific instance.

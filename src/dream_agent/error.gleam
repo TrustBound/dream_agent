@@ -3,7 +3,7 @@
 import dream_agent/failure.{
   type ProviderFailure, ConnectionFailed, DestinationNotWritten,
   DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, FolderNotRead,
-  FutureMigration, InvalidCopyCommand, InvalidRecentCount,
+  FutureMigration, InvalidCopyCommand, InvalidReadCapacity, InvalidRecentCount,
   InvalidRegistryShutdown, InvalidRequest, InvalidRestartCount,
   InvalidRestartPeriod, InvalidTokenMeasurement, InvalidTokenThreshold,
   MissingExecution, Overloaded, PackageNotFound, ProviderMismatch,
@@ -23,7 +23,8 @@ import dream_agent/outcome.{
   RealModelCallRefused, RecordingMismatch, RepeatedRateHeader, RunChanged,
   RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
   RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
-  SubscriberUnavailable, UnknownAgent, UnknownProvider,
+  SubscriberUnavailable, ToolBindingMismatch, ToolRunnerFailed, UnknownAgent,
+  UnknownProvider,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
@@ -87,6 +88,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid protected result count", error)
     ConfigInvalid(InvalidTokenMeasurement(_)) ->
       Invalid("Invalid token measurement", error)
+    ConfigInvalid(InvalidReadCapacity(_)) ->
+      Invalid("Read capacity must be positive", error)
     ConfigInvalid(_) -> Invalid("Invalid schema definition", error)
     AnswerInvalid(_) -> Invalid("Invalid schema input", error)
     MessageInvalid(_) -> Invalid("Invalid journal message", error)
@@ -132,6 +135,9 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     AmbiguousToolCalls -> Invalid("Ambiguous tool calls in history", error)
     SubscriberUnavailable -> Unavailable("Subscriber unavailable", error)
     FeedMismatch -> Conflict("Entry belongs to another feed", error)
+    ToolBindingMismatch ->
+      Conflict("Tool binding does not match this step", error)
+    ToolRunnerFailed(_) -> Failed("Tool batch interrupted", error)
     ContentRemoved -> Failed("Content removed", error)
     ModelStepMismatch -> Conflict("Model step does not match its record", error)
     ModelStepUnavailable -> Invalid("No model request is pending", error)

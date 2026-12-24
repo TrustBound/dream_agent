@@ -118,6 +118,25 @@ def main():
                           'fn(id: EventId) { let position: Cursor = id\n position }',
                           ["Type mismatch", "EventId", "Cursor"], event_imports)
 
+        batch_imports = (
+            "import dream_agent/batch.{type Controls, run_batch}\n"
+            "import dream_agent/turn.{type StepRequest, type ToolBatch, type ToolBatchResult, type ModelWork}\n"
+            "import dream_agent/provider.{type ModelResponse}"
+        )
+        expect_type_error(copy, "a tool batch without explicit read capacity",
+                          'fn(step: StepRequest(ToolBatch, ToolBatchResult), controls: Controls(Nil)) { '
+                          'run_batch(step, controls, Nil) }',
+                          ["Incorrect arity", " - read_capacity"], batch_imports)
+        expect_type_error(copy, "a model step submitted to a tool runner",
+                          'fn(step: StepRequest(ModelWork, ModelResponse), controls: Controls(Nil)) { '
+                          'run_batch(step, controls, Nil, read_capacity: 2) }',
+                          ["Type mismatch", "ModelWork", "ToolBatch"], batch_imports)
+        expect_type_error(copy, "service substitution after argument validation",
+                          'fn(prepared: Prepared(String), call: ToolCall) { '
+                          'run_prepared(prepared, call, 42) }',
+                          ["Type mismatch", "String", "Int"],
+                          "import dream_agent/tool.{type Prepared, type ToolCall, run_prepared}")
+
         expect_type_error(copy, "a missing managed principal",
                           'StartCommand(agent: helper, input: "read")',
                           ["Incorrect arity", " - by"])
