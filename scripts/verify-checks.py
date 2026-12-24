@@ -147,6 +147,24 @@ def main():
                           'fn(numbers: Definition(Int, Int)) { '
                           'config.create_registration(helper, definition: numbers) }',
                           ["Type mismatch", "Definition(String, String)", "Definition(Int, Int)"], tree_imports)
+        topic_imports = "import dream_agent/topic.{type Topic, type Message, type PayloadCodec, MessageId}"
+        expect_type_error(copy, "a completion subscription using a standalone definition",
+                          'agent.get_completion_topic(definition)',
+                          ["Type mismatch", "AgentBinding", "Agent(Nil, String, String)"],
+                          topic_imports)
+        expect_type_error(copy, "a completion subscription with another output type",
+                          'let wrong: Topic(Int) = agent.get_completion_topic(helper)\n  wrong',
+                          ["Type mismatch", "Topic(Int)", "Topic(String)"], topic_imports)
+        expect_type_error(copy, "a number supplied to a text channel",
+                          'fn(channel: Topic(String)) { topic.build_message(channel, 42, id: MessageId(nil)) }',
+                          ["Type mismatch", "String", "Int"], topic_imports)
+        expect_type_error(copy, "a foreign message key reader",
+                          'fn(channel: Topic(String), key: fn(Int) -> String) { topic.set_message_key(channel, key) }',
+                          ["Type mismatch", "fn(String) -> String", "fn(Int) -> String"], topic_imports)
+        expect_type_error(copy, "a publication encoded with another payload type",
+                          'fn(message: Message(String), codec: PayloadCodec(Int)) { '
+                          'topic.serialize_publication(message, using: codec) }',
+                          ["Type mismatch", "PayloadCodec(Int)", "PayloadCodec(String)"], topic_imports)
         expect_type_error(copy, "a wait without the requested return behavior",
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.run_until(execution.create_request(agent: helper) |> execution.set_input("hello"), '

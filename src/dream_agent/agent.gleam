@@ -10,6 +10,7 @@ import dream_agent/outcome.{AmbiguousAgent, ConfigInvalid, UnknownAgent}
 import dream_agent/provider.{type Model, type ToolDefinition}
 import dream_agent/schema.{type Schema, parse_input, schema_to_json}
 import dream_agent/tool.{type Tool, get_definition}
+import dream_agent/topic.{type Topic, create_completion}
 import dream_errors.{type Error}
 import gleam/function.{identity}
 import gleam/json.{type Json}
@@ -224,6 +225,26 @@ pub fn get_agent_ref(
   binding: AgentBinding(services, input, output),
 ) -> AgentRef {
   binding.reference
+}
+
+/// Subscribe to a producer by its stable identity and typed output.
+///
+/// ### Follow the producing agent across renames <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/completion_channel.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding, get_completion_topic}
+/// import dream_agent/topic.{type Topic}
+///
+/// pub fn completion_channel(
+///   binding: AgentBinding(services, input, output),
+/// ) -> Topic(output) {
+///   get_completion_topic(binding)
+/// }
+/// ```
+pub fn get_completion_topic(
+  binding: AgentBinding(services, input, output),
+) -> Topic(output) {
+  create_completion(get_agent_ref(binding))
 }
 
 /// Read the standalone definition associated with a binding.

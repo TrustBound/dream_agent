@@ -3138,3 +3138,109 @@ pub fn manual_run(
   run_next_step(ready, commands, by: person)
 }
 ```
+
+<a id="define-typed-topics"></a>
+
+## Define typed topics
+
+The harness supplies the original message ID and chooses the codec version. Keep the topic name and version with each publication. Pair a schema with a JSON writer, including any Dream JSON encoders the application uses. Exercise both directions for real payloads. The compiler checks the value types, but it cannot prove that a writer uses the right field names.
+
+### Route a structured event by its fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/alert_topic.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/identity.{DefinitionVersion}
+import dream_agent/schema.{build_schema, field, string_schema}
+import dream_agent/topic.{
+  type Topic, set_message_key, set_message_subject, topic,
+}
+import gleam/json.{type Json, object, string}
+
+pub type Alert {
+  Alert(id: String, service: String)
+}
+
+pub fn alert_topic() -> Topic(Alert) {
+  let schema = {
+    use id <- field("id", string_schema(), "Event identifier")
+    use service <- field("service", string_schema(), "Affected service")
+    build_schema(Alert(id, service))
+  }
+  topic(
+    name: "alert.fired",
+    version: DefinitionVersion("v1"),
+    schema:,
+    to_json: alert_to_json,
+  )
+  |> set_message_key(get_alert_id)
+  |> set_message_subject(get_alert_subject)
+}
+
+fn alert_to_json(alert: Alert) -> Json {
+  object([#("id", string(alert.id)), #("service", string(alert.service))])
+}
+
+fn get_alert_id(alert: Alert) -> String {
+  alert.id
+}
+
+fn get_alert_subject(alert: Alert) -> String {
+  "service/" <> alert.service
+}
+```
+
+The optional key selects a deduplication group. Without a key the UUID of the original message serves as the key. A subject can select a session. An absent subject stays absent. Neither value identifies an authorized reader.
+
+### Declare a versioned text channel <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/text_channel.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/identity.{type DefinitionVersion}
+import dream_agent/topic.{type Topic, create_text_topic}
+
+pub fn text_channel(version: DefinitionVersion) -> Topic(String) {
+  create_text_topic(name: "notes", version:)
+}
+```
+
+Use the codec from the named source of this topic. Authorize the operation and select the original codec in the trusted scope before reading a stored publication. Restore the original ID, key and subject even if routing functions have since changed. A different name or version yields `DefinitionUnavailable` before parsing. Persist the removable body separately from routing evidence.
+
+### Check a named message round trip <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/deliver_alert.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/topic.{
+  type Message, type MessageId, type Topic, Completion, Named, build_message,
+  deserialize_publication, get_source, serialize_publication,
+}
+import dream_errors.{type Error}
+import gleam/option.{type Option, None, Some}
+
+pub fn deliver_alert(
+  channel: Topic(value),
+  body: value,
+  id: MessageId,
+) -> Option(Result(Message(value), Error(AgentError))) {
+  case get_source(channel) {
+    Named(codec) -> {
+      let message = build_message(channel, body, id:)
+      let stored = serialize_publication(message, using: codec)
+      Some(deserialize_publication(stored, using: codec))
+    }
+    Completion(_) -> None
+  }
+}
+```
+
+A completion subscription follows the producer's stable `AgentRef` and carries its output type. For a completion this named-message example returns `None`. The managed path uses the producing run's pinned definition and `get_output` instead. Verify the producer and current access before routing results. A completion topic alone confers no permission. These functions do no publishing, deduplication or session dispatch.
+
+### Follow the producing agent across renames <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/completion_channel.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding, get_completion_topic}
+import dream_agent/topic.{type Topic}
+
+pub fn completion_channel(
+  binding: AgentBinding(services, input, output),
+) -> Topic(output) {
+  get_completion_topic(binding)
+}
+```
