@@ -1534,6 +1534,92 @@ Use `create_trace` with the application's adapter and secret patterns. Select `M
 
 Wrap each operation in `run_span`. Pass the supplied nested context to child work, including a helper invoked by a tool. Keep independent roots separate. Exporters receive sanitized labels, optional checked text and a success flag. The operation returns its original result to its caller. A work exception closes the span as failed and propagates to the caller. The trusted adapter must handle its own errors and avoid raising during cleanup. Supply operational labels only. Keep raw input, model settings and error details out of labels.
 
+## Check lifecycle operations
+
+Choose the phases in your harness. Pass the current services to each callback. Keep a failed check and its private diagnostic away from user feeds. A crash must withhold the operation. These synchronous calls do not schedule or enforce deadlines.
+
+A checked before-tool result is a proposal. Pass it through the normal authorization pipeline. Preserve denial and review requirements, assign a new revision after a rewrite and revalidate the effective arguments and authority. An after-tool scanner can replace only the model-facing parts. Keep the original receipt for accounting and recovery.
+
+Check model input before dispatch and recheck access and admission on edits. Check the response after recording usage and before exposing any content. Compaction advice applies to the authorized history only. Recheck any retained text before use.
+
+### Check before tool work <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/before_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/hook.{
+  type BeforeTool, type HookOutcome, type ToolRequest, run_before_tool,
+}
+
+pub fn check_before_tool(
+  subject: ToolRequest,
+  check: fn(ToolRequest, services) -> BeforeTool,
+  services: services,
+) -> HookOutcome(BeforeTool) {
+  run_before_tool(subject, check, services:)
+}
+```
+
+### Check after tool work <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/after_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/hook.{type AfterTool, type HookOutcome, run_after_tool}
+import dream_agent/message.{type ToolResult}
+
+pub fn check_after_tool(
+  subject: ToolResult,
+  check: fn(ToolResult, services) -> AfterTool,
+  services: services,
+) -> HookOutcome(ToolResult) {
+  run_after_tool(subject, check, services:)
+}
+```
+
+### Check before model work <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/before_model.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/hook.{type BeforeModel, type HookOutcome, run_before_model}
+import dream_agent/provider.{type ModelRequest}
+
+pub fn check_before_model(
+  subject: ModelRequest,
+  check: fn(ModelRequest, services) -> BeforeModel,
+  services: services,
+) -> HookOutcome(ModelRequest) {
+  run_before_model(subject, check, services:)
+}
+```
+
+### Check after model work <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/after_model.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/hook.{type AfterModel, type HookOutcome, run_after_model}
+import dream_agent/provider.{type ModelResponse}
+
+pub fn check_after_model(
+  subject: ModelResponse,
+  check: fn(ModelResponse, services) -> AfterModel,
+  services: services,
+) -> HookOutcome(ModelResponse) {
+  run_after_model(subject, check, services:)
+}
+```
+
+### Check before compaction work <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/before_compaction.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/hook.{
+  type BeforeCompaction, type HookOutcome, run_before_compaction,
+}
+import dream_agent/message.{type Message}
+
+pub fn check_before_compaction(
+  subject: List(Message),
+  check: fn(List(Message), services) -> BeforeCompaction,
+  services: services,
+) -> HookOutcome(BeforeCompaction) {
+  run_before_compaction(subject, check, services:)
+}
+```
+
 <a id="prepare-an-anthropic-request"></a>
 
 ## Prepare an Anthropic request
