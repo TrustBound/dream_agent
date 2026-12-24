@@ -8,6 +8,8 @@
 
 ### Added
 
+- Add separate helper journals under the shared tree claim, typed report recovery and PostgreSQL migration 16. Apply the migration before using the updated managed runtime.
+- **Breaking**. `Shape` gains the `agent_counting` field. Update direct constructors and patterns. Every unfinished agent counts by default. Use `set_agent_counting(CountExecuting)` to release a slot while parked.
 - Check proposed tool input with Dream Access, preserve review requirements across hooks and bind validated rewrites to revisions issued by the harness.
 - **Breaking**. Rename `run_until` to `run_agent_until`. Keep the explicit `return_when:` argument. The three-argument `run_agent` still returns on the first pause or finish.
 - Compare execution, goal assessment and optional text separately across typed dataset cases. Preserve each evaluator and the original evidence references.

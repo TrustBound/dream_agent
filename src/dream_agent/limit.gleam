@@ -58,16 +58,34 @@ pub type Limit {
   MemoryLimit(megabytes: Int)
 }
 
-/// Partial overrides for the three independent run settings.
+/// Which members occupy a slot in a shared run tree, including the lead.
+pub type AgentCounting {
+  /// Keep a slot for each unfinished run, even while parked.
+  CountUnfinished
+  /// Release a slot when parked. Acquire one again before running.
+  CountExecuting
+}
+
+/// Partial overrides for independent run settings.
 pub opaque type Limits {
   /// An omitted field inherits the next applicable setting.
-  Limits(depth: Option(Int), concurrent_agents: Option(Int), turns: Option(Int))
+  Limits(
+    depth: Option(Int),
+    concurrent_agents: Option(Int),
+    turns: Option(Int),
+    agent_counting: Option(AgentCounting),
+  )
 }
 
 /// Concrete shape after resolving each override separately.
 pub type Shape {
   /// Depth and agent concurrency cover a tree. Turns belong to each agent.
-  Shape(depth: Int, concurrent_agents: Int, turns: Int)
+  Shape(
+    depth: Int,
+    concurrent_agents: Int,
+    turns: Int,
+    agent_counting: AgentCounting,
+  )
 }
 
 /// One budget constraint. Every token and cost cap has its own accounting mode.
@@ -139,7 +157,7 @@ pub type ResolvedControls(identity) {
 /// }
 /// ```
 pub fn create_limits() -> Limits {
-  Limits(None, None, None)
+  Limits(None, None, None, None)
 }
 
 /// Specify the delegation depth of the tree.
@@ -188,6 +206,29 @@ pub fn set_max_depth(limits: Limits, depth: Int) -> Limits {
 /// ```
 pub fn set_max_concurrent_agents(limits: Limits, agents: Int) -> Limits {
   Limits(..limits, concurrent_agents: Some(agents))
+}
+
+/// Choose how the tree counts agents without changing its capacity.
+/// The run overrides the application setting. Both can omit this choice
+/// to count every unfinished run.
+///
+/// ### Select which agents occupy a slot <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/agent_counting.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/limit.{
+///   type AgentCounting, type Limits, type Shape, apply_limits, set_agent_counting,
+/// }
+///
+/// pub fn agent_counting(
+///   run: Limits,
+///   defaults: Limits,
+///   counting: AgentCounting,
+/// ) -> Shape {
+///   run |> set_agent_counting(counting) |> apply_limits(defaults)
+/// }
+/// ```
+pub fn set_agent_counting(limits: Limits, counting: AgentCounting) -> Limits {
+  Limits(..limits, agent_counting: Some(counting))
 }
 
 /// Specify the turn ceiling of each agent.
@@ -243,6 +284,10 @@ pub fn apply_limits(run: Limits, defaults: Limits) -> Shape {
       20,
     ),
     turns: unwrap(or(run.turns, defaults.turns), 50),
+    agent_counting: unwrap(
+      or(run.agent_counting, defaults.agent_counting),
+      CountUnfinished,
+    ),
   )
 }
 

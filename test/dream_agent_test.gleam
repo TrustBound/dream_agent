@@ -45,6 +45,7 @@ import dream_agent/replay_test
 import dream_agent/runtime_test
 import dream_agent/schema_test.{reading}
 import dream_agent/scripted_loop_test
+import dream_agent/subagent_test
 import dream_agent/summary_test
 import dream_agent/suspension_test
 import dream_agent/tool_test
@@ -86,6 +87,7 @@ pub fn main() {
     event_stream_test.tests(),
     gate_test.tests(),
     history_test.tests(),
+    subagent_test.tests(),
     summary_test.tests(),
     bedrock_test.tests(),
     bedrock_stream_test.tests(),

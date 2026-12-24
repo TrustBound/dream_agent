@@ -27,8 +27,8 @@ import dream_agent/identity.{
   type RunId, DefinitionVersion, RunId, RunVersion, SessionId,
 }
 import dream_agent/limit.{
-  HelperBudget, RequestCap, ResolvedControls, Shape, create_budget,
-  create_limits, set_max_turns,
+  CountUnfinished, HelperBudget, RequestCap, ResolvedControls, Shape,
+  create_budget, create_limits, set_max_turns,
 }
 import dream_agent/message.{UserText}
 import dream_agent/outcome.{
@@ -1284,9 +1284,13 @@ fn accept(
       DefinitionVersion("one"),
       snapshot.driver,
       NewSession(SharedOrder),
-      ResolvedControls(Shape(3, 20, 10), create_budget(RequestCap(4)), [
-        HelperBudget(max, create_budget(RequestCap(3))),
-      ]),
+      ResolvedControls(
+        Shape(3, 20, 10, CountUnfinished),
+        create_budget(RequestCap(4)),
+        [
+          HelperBudget(max, create_budget(RequestCap(3))),
+        ],
+      ),
       None,
       [],
       [],
@@ -1360,9 +1364,13 @@ fn accept_bound(
       DefinitionVersion("one"),
       Manual,
       ExistingSession(SessionId(max), Some(PerSourceOrder)),
-      ResolvedControls(Shape(3, 20, 10), create_budget(RequestCap(4)), [
-        HelperBudget(max, create_budget(RequestCap(3))),
-      ]),
+      ResolvedControls(
+        Shape(3, 20, 10, CountUnfinished),
+        create_budget(RequestCap(4)),
+        [
+          HelperBudget(max, create_budget(RequestCap(3))),
+        ],
+      ),
       Some(GoalRef(max)),
       actions(),
       [UserText("first"), UserText("second"), UserText("last")],
