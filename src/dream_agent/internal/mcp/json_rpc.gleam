@@ -1,4 +1,4 @@
-//// Decode a single MCP envelope before it can touch the pending callers.
+//// Share the strict JSON-RPC codec between MCP and remote agent calls.
 //// Only the wire parser knows whether the peer supplied an ID.
 
 import dream_agent/failure.{
@@ -10,6 +10,11 @@ import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{
   type Decoder, dict, dynamic, field, int, map, one_of, optional, optional_field,
   run, string, success,
+}
+import gleam/function.{identity}
+import gleam/json.{
+  type Json, dict as json_dict, int as json_int, object, string as json_string,
+  to_string,
 }
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error, try}
@@ -33,8 +38,26 @@ pub fn parse_packet(document: String) -> Result(Packet, McpFailure) {
   }
 }
 
+pub fn serialize_request(
+  id: RpcId,
+  method: String,
+  params: Option(Dict(String, Json)),
+) -> String {
+  let fields = case params {
+    None -> []
+    Some(params) -> [#("params", json_dict(params, identity, identity))]
+  }
+  object([
+    #("jsonrpc", json_string("2.0")),
+    #("id", id_to_json(id)),
+    #("method", json_string(method)),
+    ..fields
+  ])
+  |> to_string
+}
+
 @external(erlang, "dream_agent_rpc_ffi", "parse_document")
-fn parse_document(document: String) -> Result(Dynamic, McpFailure)
+pub fn parse_document(document: String) -> Result(Dynamic, McpFailure)
 
 fn validate_field(
   value: Dynamic,
@@ -117,5 +140,12 @@ fn parse_remote_failure(value: Dynamic) -> Result(Packet, McpFailure) {
   case fault.id {
     None -> Error(reason)
     Some(id) -> Ok(Response(id, Error(reason)))
+  }
+}
+
+fn id_to_json(id: RpcId) -> Json {
+  case id {
+    IntegerId(number) -> json_int(number)
+    TextId(text) -> json_string(text)
   }
 }

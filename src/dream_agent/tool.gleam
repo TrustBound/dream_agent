@@ -7,7 +7,7 @@ import dream_agent/action.{
   type DestinationCapabilities, type Lookup, type LookupContext, Unsupported,
 }
 import dream_agent/error.{type AgentError}
-import dream_agent/identity.{type RunId}
+import dream_agent/identity.{type RemoteTaskId, type RunId}
 import dream_agent/message.{type ResultPart, ResultText}
 import dream_agent/provider.{
   type ToolDefinition, StrictToolDefinition, ToolDefinition,
@@ -78,6 +78,8 @@ pub type ToolOutput {
   ToolOutput(parts: List(ResultPart))
   /// Pause here. Do not send the proposal to the model as a result.
   AwaitingAnswer(request: QuestionRequest)
+  /// A remote tool yielded. Recover its journaled task before polling.
+  AwaitingRemoteTask(server: String, id: RemoteTaskId)
   /// Open a plan decision for the trusted reviewer. Keep the text private.
   AwaitingPlanApproval(plan: String, approval: Approval)
 }

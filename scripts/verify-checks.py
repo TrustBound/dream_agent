@@ -184,6 +184,21 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a local run substituted for a remote task",
+                          'Poll(RunId(nil))', ["Type mismatch", "RunId", "TaskKey"],
+                          "import dream_agent/a2a.{Poll}\n"
+                          "import dream_agent/identity.{RunId}")
+        expect_type_error(copy, "a task identifier substituted for an exchange ID",
+                          'fn(peer: Endpoint) { Request(peer, #("A2A-Version", "1.0"), '
+                          'RemoteTaskId("work"), "") }', ["Type mismatch", "RpcId", "RemoteTaskId"],
+                          "import dream_agent/a2a.{type Endpoint, Request}\n"
+                          "import dream_agent/identity.{RemoteTaskId}")
+        expect_type_error(copy, "a plan approval returned by a remote question callback",
+                          'fn(peer: Client(Nil), approval: Approval) { '
+                          'Client(..peer, question: fn(_, _) { Ok(AwaitingPlanApproval("plan", approval)) }) }',
+                          ["Type mismatch", "ToolOutput", "QuestionRequest"],
+                          "import dream_agent/a2a.{type Client, Client}\n"
+                          "import dream_agent/tool.{AwaitingPlanApproval}")
         expect_type_error(copy, "a run substituted for an idle report session",
                           'IdleReport(RunId(nil), 1)', ["Type mismatch", "RunId", "SessionId"],
                           "import dream_agent/team.{IdleReport}\n"

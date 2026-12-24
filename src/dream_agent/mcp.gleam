@@ -12,11 +12,11 @@ import dream_agent/failure.{
   PostInterrupted, RejectedPost, ReusedRequest, UnfinishedLine,
   UnmatchedResponse, WrongResponse,
 }
-import dream_agent/identity.{type RpcId, type RunId, IntegerId, TextId}
+import dream_agent/identity.{type RpcId, type RunId}
 import dream_agent/internal/agent/authority.{get_organization}
 import dream_agent/internal/agent/callback.{run_guarded}
 import dream_agent/internal/mcp/json_rpc.{
-  type Packet, Notice, Request, Response, parse_packet,
+  type Packet, Notice, Request, Response, parse_packet, serialize_request,
 }
 import dream_agent/internal/provider/sse.{
   type Frame, type Reader, create_reader, parse_frame, validate_end,
@@ -38,7 +38,7 @@ import gleam/erlang/process.{
   selector_receive_forever, self, send, spawn, spawn_unlinked,
 }
 import gleam/function.{identity}
-import gleam/json.{type Json, dict, int, object, string, to_string}
+import gleam/json.{type Json}
 import gleam/list.{reverse}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map, map_error, try}
@@ -721,24 +721,7 @@ fn route_response(
 }
 
 fn serialize_call(call: Call) -> String {
-  let fields = case call.params {
-    None -> []
-    Some(params) -> [#("params", dict(params, identity, identity))]
-  }
-  object([
-    #("jsonrpc", string("2.0")),
-    #("id", id_to_json(call.id)),
-    #("method", string(call.method)),
-    ..fields
-  ])
-  |> to_string
-}
-
-fn id_to_json(id: RpcId) -> Json {
-  case id {
-    IntegerId(number) -> int(number)
-    TextId(text) -> string(text)
-  }
+  serialize_request(call.id, call.method, call.params)
 }
 
 fn handle_claim(
