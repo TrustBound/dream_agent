@@ -11,11 +11,12 @@ import dream_agent/failure.{
   InvalidRestartPeriod, InvalidTokenMeasurement, InvalidTokenThreshold,
   MissingExecution, OperationDenied, OperationFailed, Overloaded,
   PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
-  RemoteFailure, RepeatedMember, ReusedRequest, SandboxInterrupted,
-  SandboxMismatch, ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch,
-  TimestampInUse, UnexpectedRequest, UnfinishedLine, UnmatchedResponse,
-  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
-  WorkflowUnavailable, WrongResponse,
+  RemoteAttemptChanged, RemoteDisconnected, RemoteFailure, RemoteJobChanged,
+  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
+  RepeatedMember, ReusedRequest, SandboxInterrupted, SandboxMismatch,
+  ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch, TimestampInUse,
+  UnexpectedRequest, UnfinishedLine, UnmatchedResponse, WorkflowChanged,
+  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -80,6 +81,17 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     ProviderGateStopped -> Unavailable("Provider gate stopped", error)
     ProviderTurnClosed -> Conflict("Provider turn closed", error)
     ProviderFailed(_, failure) -> provider_failure_to_error(error, failure)
+    SandboxFailed(RemoteJobChanged(..)) -> Conflict("Remote job changed", error)
+    SandboxFailed(RemoteScopeChanged(_)) ->
+      Conflict("Remote scope changed", error)
+    SandboxFailed(RemoteRestrictionsChanged(_)) ->
+      Conflict("Remote restrictions changed", error)
+    SandboxFailed(RemoteAttemptChanged(..)) ->
+      Conflict("Remote attempt changed", error)
+    SandboxFailed(RemoteDisconnected(..)) ->
+      Unavailable("Remote sandbox disconnected", error)
+    SandboxFailed(RemoteSetupFailed(..)) ->
+      Failed("Remote setup and cleanup failed", error)
     SandboxFailed(BackendUnavailable(_)) ->
       Unavailable("Sandbox backend unavailable", error)
     SandboxFailed(SandboxMismatch) -> Conflict("Sandbox scope changed", error)

@@ -14,6 +14,7 @@ import dream_agent/failure.{
 }
 import dream_agent/identity.{type RpcId, type RunId, IntegerId, TextId}
 import dream_agent/internal/agent/authority.{get_organization}
+import dream_agent/internal/agent/callback.{run_guarded}
 import dream_agent/internal/mcp/json_rpc.{
   type Packet, Notice, Request, Response, parse_packet,
 }
@@ -804,13 +805,6 @@ fn remove_exchange(state: State, watch: Monitor) -> State {
   }
   State(..state, posts: delete(state.posts, watch))
 }
-
-@external(erlang, "dream_agent_hook_ffi", "run")
-fn run_guarded(
-  handler: fn(a, b) -> c,
-  request: a,
-  transport: b,
-) -> Result(c, Dynamic)
 
 fn run_exchange(
   outbound: Outbound,

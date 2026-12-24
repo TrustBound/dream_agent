@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Connect an authenticated `RemoteTransport` through `remote_sandbox`. Check job, scope, restrictions and attempt before using a result. Handle the new remote causes in `SandboxFailure`.
 - Connect an MCP child through `stdio_server`, `start_stdio` and `stop_stdio` with a required sandbox. Observe launch, line and cleanup failures privately. Handle `UnfinishedLine` in exhaustive MCP error matches.
 - Receive MCP JSON and per-request event streams through `run_post` and `HttpTransport`. Handle new HTTP causes in `McpFailure`. Use `outbound_to_wire` in place of matching the now opaque `Outbound` constructor.
 - Open a scoped sandbox with an injected backend. Use `run_operation` after admission and `stop_session` to release resources. Handle `SandboxFailed` in exhaustive matches.

@@ -3,12 +3,18 @@
 //// Only dispatch an admitted operation under the current managed claim.
 
 import dream_access.{type Actor}
+import dream_agent/action.{type AttemptId}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/failure.{type SandboxFailure, SandboxMismatch}
-import dream_agent/identity.{type RunId}
+import dream_agent/failure.{
+  type SandboxFailure, BackendCrashed, RemoteAttemptChanged, RemoteJobChanged,
+  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
+  SandboxMismatch,
+}
+import dream_agent/identity.{type RemoteJobId, type RunId}
 import dream_agent/internal/agent/authority.{get_organization}
+import dream_agent/internal/agent/callback.{run_guarded}
 import dream_agent/outcome.{SandboxFailed}
 import dream_errors.{type Error}
 import gleam/erlang/process.{type Monitor}
@@ -49,7 +55,117 @@ pub opaque type Session(operation, output) {
   Session(scope: Scope, handle: Handle(operation, output))
 }
 
+/// Control-plane credentials. Pass these only to the trusted adapter.
+/// Do not serialize the key into a job, operation or diagnostic.
+pub type RemoteEndpoint {
+  /// Authenticate the selected remote service independently of job data.
+  RemoteEndpoint(url: String, api_key: String)
+}
+
+/// An immutable remote workspace contract. Use comparable policy data.
+pub type RemoteJob(policy) {
+  /// The service must attest the effective settings, including all restrictions.
+  RemoteJob(id: RemoteJobId, scope: Scope, restrictions: policy)
+}
+
+/// A dispatch attributed to one job, actor and attempt.
+pub type RemoteDispatch(policy, operation) {
+  /// Keep any stable business identity and revision inside the operation.
+  RemoteDispatch(
+    job: RemoteJob(policy),
+    attempt: AttemptId,
+    actor: Actor,
+    operation: operation,
+  )
+}
+
+/// A service response with its original attribution.
+pub type RemoteReply(policy, output) {
+  /// Populate these fields from authenticated service evidence.
+  RemoteReply(job: RemoteJob(policy), attempt: AttemptId, output: output)
+}
+
+/// Protocol-specific operations supplied by an authenticated service adapter.
+/// Reserve a distinct job for each workspace and a fresh attempt per dispatch.
+/// The adapter owns cleanup of partially acquired resources on open errors.
+pub type RemoteTransport(policy, operation, output) {
+  /// Release must check the exact scoped job at the destination. Preserve
+  /// any uncertain effects for reconciliation outside the session.
+  RemoteTransport(
+    reserve: fn(Scope) -> RemoteJobId,
+    open: fn(RemoteEndpoint, RemoteJob(policy)) ->
+      Result(RemoteJob(policy), SandboxFailure),
+    authorize: fn(Scope, Actor, operation) -> Result(Nil, SandboxFailure),
+    attempt: fn(operation) -> AttemptId,
+    execute: fn(RemoteEndpoint, RemoteDispatch(policy, operation)) ->
+      Result(RemoteReply(policy, output), SandboxFailure),
+    close: fn(RemoteEndpoint, RemoteJob(policy)) ->
+      Result(RemoteJob(policy), SandboxFailure),
+  )
+}
+
+/// Private service configuration for the shared sandbox lifecycle.
+pub opaque type RemoteSettings(policy, operation, output) {
+  /// Keep connection credentials out of the workspace policy.
+  RemoteSettings(
+    endpoint: RemoteEndpoint,
+    restrictions: policy,
+    transport: RemoteTransport(policy, operation, output),
+  )
+}
+
+/// A verified remote job and its original control connection.
+pub opaque type RemoteWorkspace(policy, operation, output) {
+  /// Only the acknowledged job may receive later operations.
+  RemoteWorkspace(
+    settings: RemoteSettings(policy, operation, output),
+    job: RemoteJob(policy),
+  )
+}
+
 type Handle(operation, output)
+
+/// Connect a remote service through the sandbox lifecycle. Its authenticated
+/// transport must enforce the exact scope and restrictions at the destination.
+///
+/// ### Attach a remote workspace to a run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/remote_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/sandbox.{
+///   type RemoteTransport, type Scope, remote_sandbox, start_session,
+/// }
+///
+/// pub fn connect_workspace(
+///   transport: RemoteTransport(policy, operation, output),
+///   restrictions: policy,
+///   scope: Scope,
+///   url: String,
+///   api_key: String,
+/// ) {
+///   remote_sandbox(
+///     transport,
+///     restrictions: restrictions,
+///     url: url,
+///     api_key: api_key,
+///   )
+///   |> start_session(scope: scope)
+/// }
+/// ```
+pub fn remote_sandbox(
+  transport: RemoteTransport(policy, operation, output),
+  restrictions restrictions: policy,
+  url url: String,
+  api_key api_key: String,
+) -> Sandbox(
+  RemoteSettings(policy, operation, output),
+  RemoteWorkspace(policy, operation, output),
+  operation,
+  output,
+) {
+  let settings =
+    RemoteSettings(RemoteEndpoint(url, api_key), restrictions, transport)
+  Sandbox(settings, start_remote, transport.authorize, run_remote, stop_remote)
+}
 
 /// Open the selected isolation backend for a verified run scope. Call from the process that owns that run. The backend must clean up partial acquisition on failure.
 ///
@@ -234,3 +350,71 @@ fn run_backend(
 fn stop_backend(
   handle: Handle(operation, output),
 ) -> Result(Nil, SandboxFailure)
+
+fn start_remote(
+  settings: RemoteSettings(policy, operation, output),
+  scope: Scope,
+) -> Result(RemoteWorkspace(policy, operation, output), SandboxFailure) {
+  let id = settings.transport.reserve(scope)
+  let job = RemoteJob(id, scope, settings.restrictions)
+  use received <- try(settings.transport.open(settings.endpoint, job))
+  let workspace = RemoteWorkspace(settings, job)
+  case validate_job(job, received) {
+    Ok(Nil) -> Ok(workspace)
+    Error(reason) -> handle_rejection(workspace, reason)
+  }
+}
+
+fn handle_rejection(
+  workspace: RemoteWorkspace(policy, operation, output),
+  reason: SandboxFailure,
+) -> Result(RemoteWorkspace(policy, operation, output), SandboxFailure) {
+  case stop_remote(workspace) {
+    Ok(Nil) -> Error(reason)
+    Error(cleanup) -> Error(RemoteSetupFailed(reason, cleanup))
+  }
+}
+
+fn run_remote(
+  workspace: RemoteWorkspace(policy, operation, output),
+  actor: Actor,
+  operation: operation,
+) -> Result(output, SandboxFailure) {
+  let settings = workspace.settings
+  let attempt = settings.transport.attempt(operation)
+  let dispatch = RemoteDispatch(workspace.job, attempt, actor, operation)
+  use reply <- try(settings.transport.execute(settings.endpoint, dispatch))
+  use Nil <- try(validate_job(workspace.job, reply.job))
+  case reply.attempt == attempt {
+    True -> Ok(reply.output)
+    False -> Error(RemoteAttemptChanged(attempt, reply.attempt))
+  }
+}
+
+fn stop_remote(
+  workspace: RemoteWorkspace(policy, operation, output),
+) -> Result(Nil, SandboxFailure) {
+  let settings = workspace.settings
+  use response <- try(
+    run_guarded(settings.transport.close, settings.endpoint, workspace.job)
+    |> map_error(BackendCrashed),
+  )
+  use released <- try(response)
+  validate_job(workspace.job, released)
+}
+
+fn validate_job(
+  expected: RemoteJob(policy),
+  received: RemoteJob(policy),
+) -> Result(Nil, SandboxFailure) {
+  case
+    expected.id == received.id,
+    expected.scope == received.scope,
+    expected.restrictions == received.restrictions
+  {
+    False, _, _ -> Error(RemoteJobChanged(expected.id, received.id))
+    _, False, _ -> Error(RemoteScopeChanged(expected.id))
+    _, _, False -> Error(RemoteRestrictionsChanged(expected.id))
+    _, _, _ -> Ok(Nil)
+  }
+}
