@@ -789,6 +789,50 @@ def wait_for_blocked_session(holder, waiting, pid):
             raise SystemExit("The competing operation bypassed the first transaction")
 
 
+def compete_for_team_work(psql, env, connection, first, second):
+    options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with subprocess.Popen(psql, **options) as waiting, subprocess.Popen(psql, **options) as holder:
+        try:
+            if read_session(holder, connection + first) != "t":
+                raise SystemExit("The first transaction could not acquire the pending team work")
+            pid = int(read_session(waiting, connection + "SELECT pg_backend_pid();"))
+            waiting.stdin.write(second)
+            waiting.stdin.close()
+            wait_for_blocked_session(holder, waiting, pid)
+            holder.stdin.write("COMMIT;\n")
+        finally:
+            holder.stdin.close()
+        if holder.wait() or waiting.wait():
+            raise SystemExit("Team work contention failed")
+
+
+def check_competing_team_mail(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        CREATE FUNCTION pg_temp.take_report() RETURNS agent_team_deliveries LANGUAGE sql AS $$
+          SELECT agent_take_team_mail(pg_temp.team_actor(25000),pg_temp.id(26010),
+            pg_temp.grant_mail(25000,'take',ROW(pg_temp.id(26010),pg_temp.id(26011),pg_temp.id(25000),
+              'idle',pg_temp.id(26014),pg_temp.id(25011),1),true))
+        $$;
+    """
+    first = "BEGIN; SELECT (pg_temp.take_report()).recipient=pg_temp.id(25000);"
+    second = """
+        SELECT pg_temp.verify(pg_temp.take_report() IS NULL, 'the other consumer cannot duplicate the idle report');
+    """
+    compete_for_team_work(psql, env, connection, first, second)
+    inspect = connection + """
+        SELECT pg_temp.verify((SELECT count(*)=1 FROM agent_steps
+          WHERE run_id=pg_temp.id(25000) AND kind='notice' AND payload_ref=pg_temp.id(26014))
+          AND (SELECT count(*)=1 FROM agent_team_deliveries
+          WHERE action_ref=pg_temp.id(26010) AND recipient=pg_temp.id(25000)),
+          'the sole journal entry belongs to the lead after reconnection');
+        SELECT FROM agent_finish_step('red',pg_temp.id(25000),pg_temp.id(401),2,1,NULL,'{}','{}','{}','{}');
+    """
+    subprocess.run(psql, input=inspect, text=True, env=env, check=True)
+    print("Verified single delivery of a team idle report under real contention")
+
+
 def check_competing_team_claims(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -805,21 +849,7 @@ def check_competing_team_claims(psql, env, support):
         SELECT pg_temp.verify(agent_claim_team_task(pg_temp.team_actor(25020),pg_temp.id(25110)) IS NULL,
           'the waiting member cannot claim the same task');
     """
-    options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    with subprocess.Popen(psql, **options) as waiting, subprocess.Popen(psql, **options) as holder:
-        try:
-            if read_session(holder, connection + first) != "t":
-                raise SystemExit("The first member was unable to claim the pending task")
-            pid = int(read_session(waiting, connection + "SELECT pg_backend_pid();"))
-            waiting.stdin.write(second)
-            waiting.stdin.close()
-            wait_for_blocked_session(holder, waiting, pid)
-            holder.stdin.write("COMMIT;\n")
-        finally:
-            holder.stdin.close()
-        if holder.wait() or waiting.wait():
-            raise SystemExit("Team task contention failed")
-
+    compete_for_team_work(psql, env, connection, first, second)
     inspect = connection + """
         SELECT pg_temp.verify((SELECT claimed_by=pg_temp.id(25010) AND status='in_progress' FROM agent_team_tasks
           WHERE id=pg_temp.id(25110)), 'only the committed winner owns the task');
@@ -894,10 +924,11 @@ def check_schema(psql, env):
     migrations = check_copies(files, env)
     support = (ROOT / "test/sql/support.sql").read_text()
     grant = "GRANT SELECT ON agent_schema_version TO agent_runtime;"
+    mail_support = support + (ROOT / "test/sql/team_mail_support.sql").read_text()
     versions = []
     for file, (up, _) in zip(files, migrations, strict=True):
         migrate(up)
-        helpers = support
+        helpers = mail_support if file.name == "36_team_mail.sql" else support
         if file.name == "10_journal_batches.sql":
             helpers += (ROOT / "test/sql/batch_support.sql").read_text()
         execute(helpers + (ROOT / "test/sql" / file.name).read_text())
@@ -935,6 +966,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_workflow_routes.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_workflow_observations.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_team_tasks.sql").read_text())
+    execute(mail_support + (ROOT / "test/sql/reload_team_mail.sql").read_text())
+    check_competing_team_mail(psql, env, mail_support)
     check_competing_team_claims(psql, env, support)
     check_competing_helper_message(psql, env, support)
     execute(support + (ROOT / "test/sql/helper_questions.sql").read_text())

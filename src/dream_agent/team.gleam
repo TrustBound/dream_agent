@@ -1,15 +1,17 @@
-//// Optional shared task list for a registered group of managed runs.
+//// Optional shared task list and mailbox for a registered group of managed runs.
 //// The application owns enrollment and policy. A task ID conveys no rights.
 
+import dream_agent/action.{type ActionRef, type ActionRevision}
 import dream_agent/agent.{type Agent}
 import dream_agent/config.{add_team_member, create_team}
 import dream_agent/error.{type AgentError}
 import dream_agent/execution.{create_run_error}
-import dream_agent/identity.{type RunId}
+import dream_agent/identity.{type RunId, type SessionId, RunId}
+import dream_agent/message.{type UserPart, Notice}
 import dream_agent/outcome.{TeamChanged}
 import dream_agent/subagent.{type Parent}
 import dream_errors.{type Error}
-import dream_uuid.{type Uuid}
+import dream_uuid.{type Uuid, to_string}
 import gleam/list.{all}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
@@ -92,6 +94,60 @@ pub type TaskStore {
     save: fn(Parent, TeamId, TaskChange) ->
       Result(Option(Task), Error(AgentError)),
     load: fn(Parent, TeamId) -> Result(List(Task), Error(AgentError)),
+  )
+}
+
+/// Reference to a removable message or original output.
+pub type MailBody {
+  /// This identifier conveys no authority to read the source.
+  MailBody(Uuid)
+}
+
+/// The origin of content sent to another team participant.
+pub type MailSource {
+  /// An ordinary message addressed to a registered member.
+  Correspondence
+  /// The member's last output, bound to its original journal position.
+  IdleReport(session: SessionId, sequence: Int)
+}
+
+/// A proposed message. Only the authenticated member can be the sender.
+pub type Letter {
+  /// Keep the same action and revision for redelivery of this exact letter.
+  Letter(
+    action: ActionRef,
+    revision: ActionRevision,
+    recipient: RunId,
+    body: MailBody,
+    source: MailSource,
+  )
+}
+
+/// The durable sender and destination of a letter.
+pub type Envelope {
+  /// No message text belongs in this record.
+  Envelope(organization: String, team: TeamId, sender: RunId, letter: Letter)
+}
+
+/// A committed notice in the recipient's journal.
+pub type MailDelivery {
+  /// The position points to the authorized envelope even after deletion.
+  MailDelivery(mail: Envelope, session: SessionId, sequence: Int)
+}
+
+/// Optional mailbox adapter. Every callback must check current authority.
+/// Bind each operation to its exact actor, action, revision and sources.
+pub type MailStore {
+  /// Commit a wake-up with each new send and a notice with consumption.
+  /// On replay verify the stored delivery and current access to the body.
+  MailStore(
+    actor: Parent,
+    post: fn(Parent, TeamId, Letter) -> Result(Envelope, Error(AgentError)),
+    pending: fn(Parent, TeamId) -> Result(List(Envelope), Error(AgentError)),
+    consume: fn(Parent, Envelope) ->
+      Result(Option(MailDelivery), Error(AgentError)),
+    content: fn(Parent, MailDelivery) ->
+      Result(Option(String), Error(AgentError)),
   )
 }
 
@@ -251,6 +307,188 @@ pub fn load_tasks(
     True -> Ok(tasks)
     False -> Error(create_run_error(actor.run.id, TeamChanged))
   }
+}
+
+/// Save a message as the current member. For an idle report the store
+/// must verify the last output and the registered lead before committing.
+///
+/// ### Post a team letter <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/team_post.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/team.{
+///   type Envelope, type Letter, type MailStore, type TeamId, save_message,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn team_post(
+///   letter: Letter,
+///   team: TeamId,
+///   store: MailStore,
+/// ) -> Result(Envelope, Error(AgentError)) {
+///   save_message(letter, store, team:)
+/// }
+/// ```
+pub fn save_message(
+  letter: Letter,
+  store: MailStore,
+  team team: TeamId,
+) -> Result(Envelope, Error(AgentError)) {
+  let actor = store.actor
+  use Nil <- try(require_source(letter.source, actor))
+  use saved <- try(store.post(actor, team, letter))
+  case saved == Envelope(actor.run.organization, team, actor.run.id, letter) {
+    True -> Ok(saved)
+    False -> Error(create_run_error(actor.run.id, TeamChanged))
+  }
+}
+
+/// Inspect pending messages authorized for this member without consuming them.
+///
+/// ### Read pending team mail <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/team_inbox.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/team.{
+///   type Envelope, type MailStore, type TeamId, load_messages,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn team_inbox(
+///   team: TeamId,
+///   store: MailStore,
+/// ) -> Result(List(Envelope), Error(AgentError)) {
+///   load_messages(team, store)
+/// }
+/// ```
+pub fn load_messages(
+  team: TeamId,
+  store: MailStore,
+) -> Result(List(Envelope), Error(AgentError)) {
+  let actor = store.actor
+  use messages <- try(store.pending(actor, team))
+  case all(messages, match_recipient(_, actor, team)) {
+    True -> Ok(messages)
+    False -> Error(create_run_error(actor.run.id, TeamChanged))
+  }
+}
+
+/// Recheck authority and consume a pending message exactly once. None
+/// means no pending entry was taken. Recover committed notices by position.
+///
+/// ### Record a team delivery <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/team_receive.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/team.{
+///   type Envelope, type MailDelivery, type MailStore, save_delivery,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn team_receive(
+///   mail: Envelope,
+///   store: MailStore,
+/// ) -> Result(Option(MailDelivery), Error(AgentError)) {
+///   save_delivery(mail, store)
+/// }
+/// ```
+pub fn save_delivery(
+  mail: Envelope,
+  store: MailStore,
+) -> Result(Option(MailDelivery), Error(AgentError)) {
+  let actor = store.actor
+  use Nil <- try(require_recipient(mail, actor))
+  use taken <- try(store.consume(actor, mail))
+  case taken {
+    None -> Ok(None)
+    Some(receipt) -> validate_delivery(receipt, actor, mail)
+  }
+}
+
+/// Resolve content for a committed notice under current permissions.
+/// The sender label comes from the enrolled run. Removed content gives None.
+///
+/// ### Read an authorized team notice <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/team_notice.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/message.{type UserPart}
+/// import dream_agent/team.{type MailDelivery, type MailStore, load_notice}
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn team_notice(
+///   receipt: MailDelivery,
+///   store: MailStore,
+/// ) -> Result(Option(UserPart), Error(AgentError)) {
+///   load_notice(receipt, store)
+/// }
+/// ```
+pub fn load_notice(
+  receipt: MailDelivery,
+  store: MailStore,
+) -> Result(Option(UserPart), Error(AgentError)) {
+  let actor = store.actor
+  use Nil <- try(require_recipient(receipt.mail, actor))
+  use Nil <- try(require_session(receipt.session, actor))
+  use content <- try(store.content(actor, receipt))
+  let RunId(sender) = receipt.mail.sender
+  case content {
+    None -> Ok(None)
+    Some(text) -> Ok(Some(Notice("agent " <> to_string(sender), text)))
+  }
+}
+
+fn require_source(
+  source: MailSource,
+  actor: Parent,
+) -> Result(Nil, Error(AgentError)) {
+  case source {
+    IdleReport(session, _) -> require_session(session, actor)
+    Correspondence -> Ok(Nil)
+  }
+}
+
+fn require_session(
+  session: SessionId,
+  actor: Parent,
+) -> Result(Nil, Error(AgentError)) {
+  case session == actor.run.session_id {
+    True -> Ok(Nil)
+    False -> Error(create_run_error(actor.run.id, TeamChanged))
+  }
+}
+
+fn match_recipient(mail: Envelope, actor: Parent, team: TeamId) -> Bool {
+  mail.team == team && is_addressed(mail, actor)
+}
+
+fn require_recipient(
+  mail: Envelope,
+  actor: Parent,
+) -> Result(Nil, Error(AgentError)) {
+  case is_addressed(mail, actor) {
+    True -> Ok(Nil)
+    False -> Error(create_run_error(actor.run.id, TeamChanged))
+  }
+}
+
+fn validate_delivery(
+  receipt: MailDelivery,
+  actor: Parent,
+  mail: Envelope,
+) -> Result(Option(MailDelivery), Error(AgentError)) {
+  use Nil <- try(require_session(receipt.session, actor))
+  case receipt.mail == mail {
+    True -> Ok(Some(receipt))
+    False -> Error(create_run_error(actor.run.id, TeamChanged))
+  }
+}
+
+fn is_addressed(mail: Envelope, actor: Parent) -> Bool {
+  #(mail.organization, mail.letter.recipient)
+  == #(actor.run.organization, actor.run.id)
 }
 
 fn match_team(task: Task, actor: Parent, team: TeamId) -> Bool {

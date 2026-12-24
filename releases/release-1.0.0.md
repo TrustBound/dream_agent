@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Migration 36 adds optional team mail, sender-bound idle reports, durable wake-ups and authorized delivery into the recipient journal. Use `MailStore` to supply policy and content resolution.
 - Compose heterogeneous agents with `team` and `add_member`. Register the composition with `add_team` and read its active lead and member versions through `get_teams`.
 - Share optional team tasks with atomic claims and dependency checks through `TaskStore`. Install migration 35 and handle `TeamChanged` in exhaustive error matches.
 - Recover workflow waits, answers, time, random bytes and tool evidence with `StepJournal`. Install migration 34. Workflow writers need read access to `agent_workflow_observations`, and observation writers need insert access.

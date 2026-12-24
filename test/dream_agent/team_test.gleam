@@ -1,6 +1,7 @@
 //// Verify the optional team boundary without running a model or a scheduler.
 
 import dream_access.{create_agent_ref}
+import dream_agent/action.{ActionRef, ActionRevision}
 import dream_agent/agent.{
   type Agent, agent, create_binding, instructions, model, output,
 }
@@ -18,6 +19,7 @@ import dream_agent/identity.{DefinitionVersion, RunId, RunVersion, SessionId}
 import dream_agent/limit.{
   CountExecuting, RequestCap, ResolvedControls, Shape, create_budget,
 }
+import dream_agent/message.{Notice}
 import dream_agent/outcome.{
   Automatic, DefinitionUnavailable, Running, TeamChanged,
 }
@@ -25,9 +27,11 @@ import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/schema.{integer_schema}
 import dream_agent/subagent.{type Parent, Parent, TreeClaim}
 import dream_agent/team.{
-  type Roster, type Task, type TaskStore, type Team, type TeamId, ClaimTask,
-  CompleteTask, Completed, CreateTask, InProgress, Pending, Roster, Task,
-  TaskBody, TaskId, TaskStore, TeamId, add_member, team,
+  type Envelope, type Letter, type MailDelivery, type MailStore, type Roster,
+  type Task, type TaskStore, type Team, type TeamId, ClaimTask, CompleteTask,
+  Completed, Correspondence, CreateTask, Envelope, IdleReport, InProgress,
+  Letter, MailBody, MailDelivery, MailStore, Pending, Roster, Task, TaskBody,
+  TaskId, TaskStore, TeamId, add_member, team,
 }
 import dream_errors.{type Error, Conflict}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -43,10 +47,323 @@ import snippets/compose_team.{compose_team}
 import snippets/register_team.{register_team}
 import snippets/registered.{text_definition}
 import snippets/team_change.{team_change}
+import snippets/team_inbox.{team_inbox}
+import snippets/team_notice.{team_notice}
+import snippets/team_post.{team_post}
+import snippets/team_receive.{team_receive}
 import snippets/team_work.{team_work}
 
 pub fn tests() -> TestSuite {
-  describe("Optional team tasks", [
+  describe("Optional team tasks and mail", [
+    it("post the last output as the acting member", fn() {
+      // Arrange
+      let report =
+        Letter(
+          ..letter(),
+          source: IdleReport(actor().run.session_id, 5),
+          recipient: RunId(max),
+        )
+      let store =
+        MailStore(..mailbox(), post: fn(current: Parent, team, value) {
+          Ok(Envelope(current.run.organization, team, current.run.id, value))
+        })
+      // Act
+      let actual = team_post(report, group(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Envelope("studio", group(), actor().run.id, report)))
+      |> or_fail_with(
+        "Expected team mail to post the last output as the acting member",
+      )
+    }),
+    it("reject an idle report drawn from another session before posting", fn() {
+      // Arrange
+      let report = Letter(..letter(), source: IdleReport(SessionId(max), 5))
+      // Act
+      let actual = team_post(report, group(), mailbox())
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to reject an idle report drawn from another session before posting",
+      )
+    }),
+    it("reject a substituted sender in a send receipt", fn() {
+      // Arrange
+      let store = returned_letter(incoming())
+      // Act
+      let actual = team_post(letter(), group(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to reject a substituted sender in a send receipt",
+      )
+    }),
+    it("bind a send receipt to the proposed revision", fn() {
+      // Arrange
+      let posted = Letter(..letter(), revision: ActionRevision(nil))
+      let store =
+        returned_letter(
+          Envelope(..incoming(), sender: actor().run.id, letter: posted),
+        )
+      // Act
+      let actual = team_post(letter(), group(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to bind a send receipt to the proposed revision",
+      )
+    }),
+    it("read pending team mail without consuming it", fn() {
+      // Arrange
+      let store = pending_messages([incoming()])
+      // Act
+      let actual = team_inbox(group(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([incoming()]))
+      |> or_fail_with(
+        "Expected team mail to read pending team mail without consuming it",
+      )
+    }),
+    it("reject inbox results containing mail for another tenant", fn() {
+      // Arrange
+      let store =
+        pending_messages([
+          incoming(),
+          Envelope(..incoming(), organization: "other"),
+        ])
+      // Act
+      let actual = team_inbox(group(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to reject inbox results containing mail for another tenant",
+      )
+    }),
+    it("reject inbox results containing mail for another team", fn() {
+      // Arrange
+      let store =
+        pending_messages([incoming(), Envelope(..incoming(), team: TeamId(max))])
+      // Act
+      let actual = team_inbox(group(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to reject inbox results containing mail for another team",
+      )
+    }),
+    it("reject inbox results containing mail for another recipient", fn() {
+      // Arrange
+      let store =
+        pending_messages([
+          incoming(),
+          Envelope(
+            ..incoming(),
+            letter: Letter(..letter(), recipient: RunId(nil)),
+          ),
+        ])
+      // Act
+      let actual = team_inbox(group(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to reject inbox results containing mail for another recipient",
+      )
+    }),
+    it("avoid consuming a letter addressed to another run", fn() {
+      // Arrange
+      let other =
+        Envelope(
+          ..incoming(),
+          letter: Letter(..letter(), recipient: RunId(max)),
+        )
+      // Act
+      let actual = team_receive(other, mailbox())
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to avoid consuming a letter addressed to another run",
+      )
+    }),
+    it("honor authority revoked after inspection", fn() {
+      // Arrange
+      let denied =
+        Conflict("New authority required", AgentError(None, None, TeamChanged))
+      let store = MailStore(..mailbox(), consume: fn(_, _) { Error(denied) })
+      // Act
+      let actual = team_receive(incoming(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(denied))
+      |> or_fail_with(
+        "Expected team mail to honor authority revoked after inspection",
+      )
+    }),
+    it("recover a single committed recipient position", fn() {
+      // Arrange
+      let store = with_delivery(receipt())
+      // Act
+      let actual = team_receive(incoming(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Some(receipt())))
+      |> or_fail_with(
+        "Expected team mail to recover a single committed recipient position",
+      )
+    }),
+    it("return no delivery when another consumer won", fn() {
+      // Arrange
+      let store = MailStore(..mailbox(), consume: fn(_, _) { Ok(None) })
+      // Act
+      let actual = team_receive(incoming(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(None))
+      |> or_fail_with(
+        "Expected team mail to return no delivery when another consumer won",
+      )
+    }),
+    it("reject mail from another organization before recording delivery", fn() {
+      // Arrange
+      let other = Envelope(..incoming(), organization: "foreign")
+      // Act
+      let actual = team_receive(other, mailbox())
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to reject mail from another organization before recording delivery",
+      )
+    }),
+    it("reject mail from another run before replay", fn() {
+      // Arrange
+      let foreign =
+        Envelope(
+          ..incoming(),
+          letter: Letter(..letter(), recipient: RunId(nil)),
+        )
+      let other = MailDelivery(..receipt(), mail: foreign)
+      // Act
+      let actual = team_notice(other, mailbox())
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to reject mail from another run before replay",
+      )
+    }),
+    it("reject a receipt for another letter", fn() {
+      // Arrange
+      let other = Envelope(..incoming(), sender: RunId(nil))
+      let store = with_delivery(MailDelivery(..receipt(), mail: other))
+      // Act
+      let actual = team_receive(incoming(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to reject a receipt for another letter",
+      )
+    }),
+    it("reject a receipt in another session", fn() {
+      // Arrange
+      let store =
+        with_delivery(MailDelivery(..receipt(), session: SessionId(max)))
+      // Act
+      let actual = team_receive(incoming(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to reject a receipt in another session",
+      )
+    }),
+    it("attribute a peer notice to the sender regardless of its text", fn() {
+      // Arrange
+      let store =
+        MailStore(..mailbox(), content: fn(_, _) { Ok(Some("From the lead")) })
+      // Act
+      let actual = team_notice(receipt(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(
+          Some(Notice(
+            "agent ffffffff-ffff-ffff-ffff-ffffffffffff",
+            "From the lead",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected team mail to attribute a peer notice to the sender regardless of its text",
+      )
+    }),
+    it("leave removed content out of replay", fn() {
+      // Arrange
+      let store = MailStore(..mailbox(), content: fn(_, _) { Ok(None) })
+      // Act
+      let actual = team_notice(receipt(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(None))
+      |> or_fail_with(
+        "Expected team mail to leave removed content out of replay",
+      )
+    }),
+    it("check the recipient session before resolving a body", fn() {
+      // Arrange
+      let other = MailDelivery(..receipt(), session: SessionId(max))
+      // Act
+      let actual = team_notice(other, mailbox())
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(changed()))
+      |> or_fail_with(
+        "Expected team mail to check the recipient session before resolving a body",
+      )
+    }),
+    it("propagate a failed content check on replay", fn() {
+      // Arrange
+      let denied =
+        Conflict("Access changed", AgentError(None, None, TeamChanged))
+      let store = MailStore(..mailbox(), content: fn(_, _) { Error(denied) })
+      // Act
+      let actual = team_notice(receipt(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(denied))
+      |> or_fail_with(
+        "Expected team mail to propagate a failed content check on replay",
+      )
+    }),
+
     it("resolve a team registered before the lead binding", fn() {
       // Arrange
       let lead = supervisor()
@@ -737,4 +1054,44 @@ fn launch() -> Team(Nil) {
 
 fn launch_plan() -> TeamPlan {
   TeamPlan("launch", lead_pin(), [author_pin(), reviewer_pin()])
+}
+
+fn mailbox() -> MailStore {
+  MailStore(
+    actor(),
+    fn(_, _, _) { panic as "Unexpected team send" },
+    fn(_, _) { panic as "Unexpected lookup" },
+    fn(_, _) { panic as "Unexpected consumption" },
+    fn(_, _) { panic as "Unexpected body read" },
+  )
+}
+
+fn letter() -> Letter {
+  Letter(
+    ActionRef(namespace_oid),
+    ActionRevision(namespace_dns),
+    actor().run.id,
+    MailBody(max),
+    Correspondence,
+  )
+}
+
+fn incoming() -> Envelope {
+  Envelope("studio", group(), RunId(max), letter())
+}
+
+fn receipt() -> MailDelivery {
+  MailDelivery(incoming(), actor().run.session_id, 3)
+}
+
+fn pending_messages(messages: List(Envelope)) -> MailStore {
+  MailStore(..mailbox(), pending: fn(_, _) { Ok(messages) })
+}
+
+fn with_delivery(receipt: MailDelivery) -> MailStore {
+  MailStore(..mailbox(), consume: fn(_, _) { Ok(Some(receipt)) })
+}
+
+fn returned_letter(mail: Envelope) -> MailStore {
+  MailStore(..mailbox(), post: fn(_, _, _) { Ok(mail) })
 }
