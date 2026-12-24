@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports)
 
 <a id="usage"></a>
 
@@ -3478,3 +3478,42 @@ pub fn deliver(
 Persist the resolved `depth`, `concurrent_agents` and `agent_counting` in the root's limits. Write `count_unfinished` or `count_executing` from the effective setting. A missing counting field on a previous tree means `count_unfinished`. Preserve the budget and inherited controls in the same tree. A new child inherits its parent’s controls.
 
 Use `agent_resume_member` to change a ready or waiting run to running. A wake-up alone cannot reserve capacity. Starting and resuming use the same tree row. They update that row without changing ownership so an older transaction cannot reuse a slot that a competitor just acquired. Propagate a database conflict to the harness. The framework does not select a retry policy.
+
+<a id="background-reports"></a>
+
+## Background reports
+
+The harness decides when to delegate, park and consume a report. Use migration 17 for durable background work. A foreground helper continues to use migration 16’s start operation.
+
+### Park an idle parent and apply a report <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/background_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/subagent.{
+  type BackgroundStore, type Delivery, type Parent, type ReportTrigger,
+  apply_report, save_helper_wait,
+}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn park_if_idle(
+  parent: Parent,
+  commands: BackgroundStore(store),
+) -> Result(Parent, Error(AgentError)) {
+  save_helper_wait(parent, commands)
+}
+
+pub fn take_report(
+  parent: Parent,
+  commands: BackgroundStore(store),
+  trigger: ReportTrigger,
+) -> Result(Option(Delivery), Error(AgentError)) {
+  apply_report(parent, commands, trigger:)
+}
+```
+
+1. For a background helper, implement the start callback of `HelperStore` with `agent_start_background_helper`. Supply a fresh trigger UUID for the future delivery alongside the accepted child. Return the accepted child ID immediately after commit. The harness schedules the child.
+2. Once the running parent has no other work, use `save_helper_wait`. In the park callback lock and verify the run and call `agent_park_for_helpers`. Return `KeepRunning` when its status remains running. Otherwise read `agent_pending_helpers` in the same transaction. Return `Parked` with the committed version and pending children in spawn order. Rebuild a waiting snapshot with that same query.
+3. Deliver the result through `save_report`. Finishing a registered background report automatically inserts the parent's wake-up. Use the original work identity. Do not add a second target for that report. The existing listener scans committed work on reconnect or restored capacity.
+4. Select a trigger in the stored session order. Verify current access, eligibility and server capacity. Pass its `ReportTrigger` to `apply_report`. In the consume callback run `agent_take_helper_report` with a fresh parent version. Bind the child from `agent_helper_steps` to the returned session and step. Return `Some(ReportReceipt(...))` only after committing the parent transition and related work. A null step maps to `None`. Propagate failures, including a stale claim or unavailable tree capacity. Rollback leaves the report available.
+5. The delivery identifies the existing journal step. Read any content under current access and provenance checks. Treat it as untrusted data. A manual parent becomes ready and needs the next explicit advance. An automatic parent can resume once admitted. A duplicate hint cannot consume the report again.

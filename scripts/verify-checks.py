@@ -214,6 +214,16 @@ def main():
                           ["Type mismatch", "ToolRef", "Json"],
                           hook_imports + "\nimport dream_agent/access.{create_tool_ref}")
         helper_imports = "import dream_agent/subagent\nimport dream_agent/identity.{RunId}"
+        expect_type_error(copy, "a run used as a report trigger",
+                          'fn(parent, store) { subagent.apply_report(parent, store, '
+                          'trigger: RunId(nil)) }',
+                          ["Type mismatch", "ReportTrigger", "RunId"], helper_imports)
+        expect_type_error(copy, "a park without a pending child",
+                          'subagent.Parked(identity.RunVersion(nil), [], [])',
+                          ["Type mismatch", "RunId", "List"], helper_imports)
+        expect_type_error(copy, "a report trigger used as a parent version",
+                          'subagent.ReportReceipt(RunId(nil), 2, subagent.ReportTrigger(nil))',
+                          ["Type mismatch", "RunVersion", "ReportTrigger"], helper_imports)
         expect_type_error(copy, "an unaccepted run ID used as a helper",
                           'subagent.get_child(RunId(nil))',
                           ["Type mismatch", "RunId", "Helper"], helper_imports)

@@ -448,24 +448,58 @@ def check_helper_admission(psql, env, support):
           pg_temp.id(8202),ROW(pg_temp.id(8230),pg_temp.id(8231),pg_temp.id(8232),
             pg_temp.id(72),'research','v2','shared',pg_temp.id(8233))::agent_helper_start);
     """
+    attempt = """
+        SELECT pg_temp.reject($q$SELECT agent_resume_member('red',pg_temp.id(8210),
+          pg_temp.id(401),2,pg_temp.id(8216),pg_temp.id(8217))$q$,'40001');
+        ROLLBACK;
+    """
+    check_stale_snapshot(psql, env, setup, competing, attempt)
+    print("Verified helper admission against a competing resume on an older snapshot")
+
+
+def check_competing_park(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+    """
+    setup = connection + """
+        BEGIN ISOLATION LEVEL REPEATABLE READ;
+        SELECT count(*) FROM agent_steps WHERE organization='red'
+          AND run_id=pg_temp.id(8700) AND kind='agent_report' AND state='started';
+    """
+    competing = connection + """
+        SELECT FROM agent_finish_step('red',pg_temp.id(8700),pg_temp.id(401),2,
+          2,NULL,'{}','{}','{}','{}');
+    """
+    attempt = """
+        SELECT pg_temp.reject($q$SELECT agent_park_for_helpers('red',pg_temp.id(8700),
+          pg_temp.id(401),2,pg_temp.id(8702),pg_temp.id(8703))$q$,'40001');
+        ROLLBACK;
+    """
+    check_stale_snapshot(psql, env, setup, competing, attempt)
+    inspect = connection + """
+        SELECT pg_temp.verify(EXISTS(SELECT FROM agent_ready_wakeups() WHERE trigger_id=pg_temp.id(8720))
+          AND (SELECT status='running' FROM agent_runs WHERE id=pg_temp.id(8700)),
+          'a concurrent report remains available to the running parent');
+    """
+    subprocess.run(psql, input=inspect, text=True, env=env, check=True)
+    print("Verified a competing report prevents a stale parent from parking")
+
+
+def check_stale_snapshot(psql, env, setup, competing, attempt):
     with subprocess.Popen(psql, env=env, text=True, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as stale:
         try:
             stale.stdin.write(setup)
             stale.stdin.flush()
             if stale.stdout.readline().strip() != "1":
-                raise SystemExit("Expected a parked child and one occupied slot")
+                raise SystemExit("Unexpected initial state for helper race")
             subprocess.run(psql, input=competing, text=True, env=env, check=True)
-            stale.stdin.write("""
-                SELECT pg_temp.reject($q$SELECT agent_resume_member('red',pg_temp.id(8210),
-                   pg_temp.id(401),2,pg_temp.id(8216),pg_temp.id(8217))$q$,'40001');
-                ROLLBACK;
-            """)
+            stale.stdin.write(attempt)
         finally:
             stale.stdin.close()
         if stale.wait():
-            raise SystemExit("A stale snapshot could admit a second helper to the last slot")
-    print("Verified helper admission against a competing resume on an older snapshot")
+            raise SystemExit("Stale transaction did not reject the change")
 
 
 def check_schema(psql, env):
@@ -501,6 +535,8 @@ def check_schema(psql, env):
         if file.name == "15_exposure_terms.sql":
             execute(support + (ROOT / "test/sql/child_budget.sql").read_text())
             execute(support + (ROOT / "test/sql/reload_budget.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_report.sql").read_text())
+    check_competing_park(psql, env, support)
     check_helper_admission(psql, env, support)
     check_wakeup_listener(psql, env, support)
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
