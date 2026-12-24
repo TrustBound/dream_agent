@@ -124,6 +124,19 @@ def main():
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.start_run(execution.create_request(agent: helper), commands, by: Principal("lee", "lab", [])) }',
                           ["Type mismatch", "RunRequest", "RequestDraft"], command_imports)
+        expect_type_error(copy, "a caller session used to inject an MCP response",
+                          'fn(session: Session) { handle_packet(session, "{}") }',
+                          ["Type mismatch", "Transport", "Session"],
+                          "import dream_agent/mcp.{type Session, handle_packet}")
+        expect_type_error(copy, "a caller session used to close the MCP connection",
+                          'fn(session: Session) { stop_session(session) }',
+                          ["Type mismatch", "Transport", "Session"],
+                          "import dream_agent/mcp.{type Session, stop_session}")
+        expect_type_error(copy, "a run ID used as an MCP request ID",
+                          'Call(RunId(nil), "ping", None)',
+                          ["Type mismatch", "RpcId", "RunId"],
+                          "import dream_agent/mcp.{Call}\nimport dream_agent/identity.{RunId}\n"
+                          "import gleam/option.{None}")
         expect_type_error(copy, "an unbound agent used for workflow execution",
                           'fn(flow: Workflow(Nil), codecs: Definition(String, String)) { '
                           'run_agent_step(flow, key: "review", agent: definition, definition: codecs, input: "draft") }',

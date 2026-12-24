@@ -3,7 +3,7 @@
 
 import dream_access.{type AgentRef, type RuleFault}
 import dream_agent/failure.{
-  type ConfigFault, type IsolationFault, type MigrationFault,
+  type ConfigFault, type IsolationFault, type McpFailure, type MigrationFault,
   type ProviderFailure, type SchemaFault, type WorkflowFailure,
 }
 import dream_agent/identity.{type DecisionId, type RuleId, type RunId}
@@ -181,6 +181,8 @@ pub type Reason {
   ProviderTurnClosed
   /// The private adapter failure and the request it belongs to.
   ProviderFailed(reference: String, failure: ProviderFailure)
+  /// A connection, protocol or remote error from an MCP server.
+  McpFailed(server: String, failure: McpFailure)
   /// A workflow journal or replay failure.
   WorkflowFailed(WorkflowFailure)
   /// Invalid schema definition.

@@ -1,10 +1,37 @@
 //// Machine-readable causes of definition, input and provider errors.
 
 import dream_access.{type ReviewPolicyRef}
+import dream_agent/identity.{type RpcId}
 import dream_agent/replay.{type Access}
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{type DecodeError as TypeError}
 import gleam/json.{type DecodeError}
 import gleam/option.{type Option}
+
+/// Private MCP evidence. Remote messages and data may contain secrets.
+pub type McpFailure {
+  /// The transport owner or its connection process exited.
+  ConnectionLost
+  /// An outbound ID was already used by this client on this connection.
+  ReusedRequest(id: RpcId)
+  /// There is no outstanding local request for this exact ID.
+  UnmatchedResponse(id: RpcId)
+  /// The document was invalid JSON or contained trailing input.
+  InvalidDocument
+  /// Repeated JSON keys would make the message ambiguous.
+  RepeatedMember
+  /// This combination of JSON-RPC fields does not identify a message.
+  InvalidEnvelope
+  /// A field did not match the wire type.
+  InvalidPacket(errors: List(TypeError))
+  /// A server failure. A peer may omit an unreadable request ID.
+  RemoteFailure(
+    id: Option(RpcId),
+    code: Int,
+    message: String,
+    data: Option(Dynamic),
+  )
+}
 
 /// Workflow journal faults. A child's own error remains separate.
 pub type WorkflowFailure {
