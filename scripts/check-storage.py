@@ -846,6 +846,7 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_audience.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_rules.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_workflow.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_definition_history.sql").read_text())
     execute(support + (ROOT / "test/sql/helper_questions.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_helper_questions.sql").read_text())
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
