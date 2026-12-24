@@ -3354,3 +3354,40 @@ pub fn publication_access(topic: Topic(value)) -> Permission(Operation) {
 ```
 
 Named publication keys contain the topic name and codec version. Completion permission follows the producing reference. Neither identifies a particular recipient. Apply the appropriate reader checks separately. The operation values do not load grants, resolve a saved policy or execute any action.
+
+<a id="authorize-effective-input"></a>
+
+## Authorize the effective input
+
+Pass a trusted tool binding and an authenticated call. Resolve the target organization and owner from the resource. The harness supplies a `ToolPolicy` with the matching hooks in order, one function to load current Dream Access rules and another to assign revisions. The loader receives the proposed arguments each time. Check current actor authority there and return an error if the original authority has changed.
+
+### Check a proposed tool input <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/authorize_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/access.{type ToolBinding}
+import dream_agent/authorization.{
+  type ToolDecision, type ToolPolicy, authorize_tool,
+}
+import dream_agent/tool.{type ToolCall}
+import gleam/json.{type Json}
+
+pub fn authorize_input(
+  binding: ToolBinding(services),
+  policy: ToolPolicy(context),
+  context: context,
+  call: ToolCall,
+  arguments: Json,
+) -> ToolDecision {
+  authorize_tool(binding, policy, context, call:, arguments:)
+}
+```
+
+An initial denial stops the hooks. A hook can refuse the call, keep the current proposal, request review or return `RewriteCall(arguments: changed)`. Every replacement goes through the bound tool’s input schema. Only then does the harness receive the previous request and the new input in `revise`. Bind a fresh revision to the same intended action. Check persisted history for reuse, including across restarts. Dream Agent also detects reuse within this check.
+
+A new rule evaluation follows each continuing hook. A denial stops the sequence. Earlier requirements survive a later allow. An unchanged rule requirement is carried once across evaluations. For example, changing the refund amount cannot remove an earlier requirement to ask a reviewer. A failed hook denies the request. A schema, policy or revision error leaves the call unauthorized.
+
+### Use the checked proposal
+
+This check never executes a tool. A managed driver applies the remaining mode and review checks to the returned request. For a rewrite, prepare the returned arguments with that binding. Passing an allow verdict back to a batch that has already prepared the previous input would send the wrong arguments. Before dispatch, atomically verify current ownership, authority and approval for the exact revision.
+
+Record the run, action reference and ordered checks together with the disposition in the same transaction. Each rule check carries its revision, actor, operation, verdict and basis. Keep raw arguments, failures and exception details in protected diagnostics, separate from durable audit facts. Never expose a tool decision as a public update.

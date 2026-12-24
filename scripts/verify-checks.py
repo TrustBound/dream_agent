@@ -201,6 +201,18 @@ def main():
                           'use_driver(execution.run_agent_until) }',
                           ["Type mismatch", "ReturnWhen", "Principal"],
                           "import dream_agent/error.{type AgentError}\nimport dream_errors.{type Error}")
+        hook_imports = "import dream_agent/hook.{type BeforeTool, RewriteCall}\nimport gleam/json"
+        expect_type_error(copy, "a hook attempting to assign a revision",
+                          'RewriteCall(json.string("changed"), ActionRevision(nil))',
+                          ["Incorrect arity", "RewriteCall"],
+                          hook_imports + "\nimport dream_agent/action.{ActionRevision}")
+        expect_type_error(copy, "a permission verdict used to grant access from a hook",
+                          'fn() -> BeforeTool { dream_access.Allow }',
+                          ["Type mismatch", "Verdict", "BeforeTool"], hook_imports)
+        expect_type_error(copy, "a hook trying to substitute a tool for arguments",
+                          'RewriteCall(create_tool_ref(nil))',
+                          ["Type mismatch", "ToolRef", "Json"],
+                          hook_imports + "\nimport dream_agent/access.{create_tool_ref}")
         expect_type_error(copy, "a wait without the requested return behavior",
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.run_agent_until(execution.create_request(agent: helper) |> execution.set_input("hello"), '
