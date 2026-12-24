@@ -50,6 +50,7 @@ import dream_agent/scripted_loop_test
 import dream_agent/subagent_test
 import dream_agent/summary_test
 import dream_agent/suspension_test
+import dream_agent/timer_test
 import dream_agent/tool_test
 import dream_agent/topic_test
 import dream_agent/trace_test
@@ -113,6 +114,7 @@ pub fn main() {
     reading(),
     scripted_loop_test.tests(),
     suspension_test.tests(),
+    timer_test.tests(),
     tool_test.tests(),
     topic_test.tests(),
     trace_test.tests(),

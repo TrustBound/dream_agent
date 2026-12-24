@@ -8,6 +8,7 @@
 
 ### Added
 
+- Restore decision timers with a supplied clock and scheduler. Migration 22 checks the current version before reminders, escalation, denial or a configured question answer.
 - Recover a committed decision answer once after takeover with migration 21. Keep manual runs under caller control and check tree capacity before resuming automatic work.
 - Save a decision answer with its current authority check in migration 20. Preserve refusals and record the winning closure, audit, public event and wake-up together.
 - Open a durable review, question or plan with `agent_open_decision` in migration 19. Save the versioned reviewer binding, pending journal step, timers, audit and safe feed entry in one transaction.

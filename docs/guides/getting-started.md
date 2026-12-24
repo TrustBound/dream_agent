@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers)
 
 <a id="usage"></a>
 
@@ -3654,3 +3654,40 @@ Call `agent_take_decision_answer` with the organization, run ID, current worker 
 - A null result supplies no answer. Inspect the scoped journal and work row on an uncertain commit. A missing opening position on an older record needs reconciliation. Never guess a position from message text.
 - A successful transaction finishes the original step, advances the run version and consumes its wake-up together. A manual run becomes ready for an explicit advance. A waiting automatic run must regain tree capacity before it resumes. A separate wait keeps either driver parked. A failed admission rolls back the transaction.
 - Treat the returned decision as private. Persist any dependent local transition in the same transaction and use only committed results. Recheck audience and content before resolving removable bodies. Consumption grants no authority to dispatch. External effects still require the approved revision, current permission and destination safeguards.
+
+<a id="decision-timers"></a>
+
+## Decision timers
+
+Migration 22 adds decision timer recovery. The optional `dream_agent/timer` module coordinates the trusted store, clock and scheduling callbacks. It does not start a server. Supply each deadline through the configured timeline. A timeline with no entries schedules nothing.
+
+### Restore a decision timeline <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/decision_timers.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/timer.{
+  type DecisionTimer, type TimerKeeper, type TimerUpdate, handle_timer,
+  restore_timers,
+}
+
+pub fn recover(
+  keeper: TimerKeeper(key, problem),
+) -> Result(List(TimerUpdate(key, problem)), problem) {
+  restore_timers(keeper)
+}
+
+pub fn wake(
+  timer: DecisionTimer(key),
+  keeper: TimerKeeper(key, problem),
+) -> TimerUpdate(key, problem) {
+  handle_timer(timer, keeper)
+}
+```
+
+1. Bind `TimerKeeper.load` to `agent_pending_decision_timers` under the current scope. Preserve the tenant and timer identity in the key and the original instant in `fire_at`. On startup and reconnect register for changes before reading the snapshot. Register newly committed deadlines too, including replacement timelines after escalation.
+2. Supply the trusted clock as `now`. Implement `arm` with the host's one-shot scheduler, for example a BEAM delayed message. Preserve the deadline. Call `handle_timer` when the signal arrives. An early signal schedules the original deadline again.
+3. Implement `fire` by calling `agent_fire_decision_timer` with the organization, timer ID, clock sample, new event identity and escalation details when applicable. Keep the check, current policy bindings and writes together. Return `Fired` only after commit. A null row means `Inactive` for this delivery. A store failure keeps the original reason. On an uncertain commit inspect the timer and history before doing more work.
+4. Inspect all returned updates. Each scheduling or firing failure identifies the timer. Reload failure is returned separately. The harness controls error handling.
+
+For a role escalation the trusted adapter resolves the scheduled `detail_ref` into an `agent_timer_escalation` with the current policy's intended role, assignment, fresh decision version and explicit schedule. Use new timer IDs for deadlines applicable to that version. An empty array schedules none. The previous version's timers cannot act on the new version. Pass SQL null for other actions. A reminder leaves the decision open. A denial closes with `timed_out`. Only a question may use `answer_default` with an explicit answer reference.
+
+The transaction records the fired timer, scoped history, audit and a public event without the private detail. A closure also schedules [answer consumption](#consume-an-answer). Timers compete under the same run and decision locks as saved responses. A cancellation writer must acquire these locks before closing pending decisions. A pre-upgrade decision without an opening position needs explicit reconciliation.

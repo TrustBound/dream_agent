@@ -629,6 +629,56 @@ def check_competing_answers(psql, env, support):
     print("Verified competing answers, role revocation and one durable wake-up")
 
 
+def check_timer_races(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+    """
+    cancel = """
+        BEGIN;
+        SELECT FROM agent_lock_decision('red',pg_temp.id(9805));
+        UPDATE agent_decisions SET status='closed',outcome='cancelled',closed_by='lee',closed_at=now()
+          WHERE organization='red' AND id=pg_temp.id(9805) AND status='open';
+        COMMIT;
+    """
+    respond = """
+        BEGIN;
+        DO $answer$
+        DECLARE
+          person agent_respondent := ROW('red','lee',NULL,ARRAY[]::uuid[]);
+          reply agent_reviewed_answer := ROW(pg_temp.id(9905),pg_temp.id(9906),NULL,NULL,
+            'answered',pg_temp.id(9965),NULL);
+          basis agent_answer_authority := ROW(pg_current_xact_id(),person,ARRAY['reviewer'],pg_temp.id(9966),
+            pg_temp.id(9906),reply,NULL,NULL,NULL,NULL,'allow');
+        BEGIN
+          PERFORM pg_temp.verify((agent_save_answer(person,reply,basis,pg_temp.id(9967),pg_temp.id(9904))).action='closed',
+            'the competing answer was accepted');
+        END
+        $answer$;
+        COMMIT;
+    """
+    for timer, competing, outcome in [(9820, cancel, "cancelled"), (9920, respond, "answered")]:
+        setup = connection + f"""
+            BEGIN ISOLATION LEVEL READ COMMITTED;
+            SELECT count(*) FROM agent_pending_decision_timers('red') WHERE id=pg_temp.id({timer});
+        """
+        attempt = f"""
+            SELECT pg_temp.verify(agent_fire_decision_timer('red',pg_temp.id({timer}),
+              '2030-01-01 01:00+00',pg_temp.id({timer+40}),NULL) IS NULL,
+              'a previously selected deadline lost its eligibility');
+            SELECT pg_temp.verify((SELECT d.outcome='{outcome}' AND t.fired_at IS NULL
+                FROM agent_timers t JOIN agent_decisions d ON t.decision_id=d.id
+                WHERE t.id=pg_temp.id({timer}))
+              AND NOT EXISTS(SELECT FROM agent_pending_decision_timers('red') WHERE id=pg_temp.id({timer}))
+              AND NOT EXISTS(SELECT FROM agent_audit WHERE id=pg_temp.id({timer+40}))
+              AND NOT EXISTS(SELECT FROM agent_wakeups WHERE trigger_id=pg_temp.id({timer+40})),
+              'the stale timer cannot publish, enqueue or replace the winner');
+            COMMIT;
+        """
+        check_stale_snapshot(psql, env, setup, connection + competing, attempt)
+    print("Verified stale timer delivery after competing cancellation and answer")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -669,6 +719,8 @@ def check_schema(psql, env):
     check_competing_park(psql, env, support)
     check_helper_admission(psql, env, support)
     check_wakeup_listener(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_timers.sql").read_text())
+    check_timer_races(psql, env, support)
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
     check_protected_outputs(psql, env, support)
     check_model_step(psql, env, support)
