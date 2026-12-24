@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates)
 
 <a id="usage"></a>
 
@@ -3771,3 +3771,36 @@ In the store, check the reader's current grants, organization and visibility for
 For PostgreSQL, use the organization and decision ID to locate `agent_decision_records` and join `agent_audit` by organization, run and event identity. Load historical checks from the trusted source using the recorded authority reference and event identity. Each `RuleCheck` carries the saved snapshot identity and the Dream Access evaluation that includes the actor, path, operation, verdict and decisive basis. An original rule position belongs to that snapshot. Never evaluate the current rule list to infer a historical verdict. Keep the effective action on the event. For a refused submission, carry its separate requested action in `Refused` and match approval evidence to that submission. This preserves both revisions if they differ.
 
 Keep any removable detail in separately authorized storage. Use `None` for an event with no detail, `Some(Available(value))` for available content and `Some(Removed)` when the associated body was deleted. An absent body must not erase the event or disclose protected source data. See the [scoped read fixture](https://github.com/TrustBound/dream_agent/blob/1.0.0/test/sql/decision_audit.sql) for a transaction with application-owned reader grants and rule evidence.
+
+<a id="store-predicates"></a>
+
+## Store predicates
+
+Resolve the accountable actor and each reader through the harness under current authority. Keep their actor paths, sponsorship and grant evidence for audit. Use `authorize_audience` for the exact operation in the current organization, then project it with `audience_to_predicate`. Pass `None` for an unresolved reader so the query is denied. A caller-supplied projection cannot authorize work.
+
+### Bind the complete audience <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/memory_predicate.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Actor, type Rules, authorize_audience}
+import dream_agent/access.{
+  type MemoryRef, type Operation, type StorePredicate, ReadMemory,
+  audience_to_predicate,
+}
+import gleam/option.{type Option}
+
+pub fn memory_predicate(
+  collection: MemoryRef,
+  policy: Rules(Operation),
+  by actor: Actor,
+  readers readers: List(Option(Actor)),
+) -> StorePredicate {
+  authorize_audience(policy, ReadMemory(collection), by: actor, readers:)
+  |> audience_to_predicate
+}
+```
+
+With `NoRows`, return the refusal and skip the store operation. With `RequireAll`, keep the accountable reader and every additional reader together. Preserve each reader's own roles and ownership condition. A stand-in uses the represented person's identity after grant validation. An agent acting as itself borrows no sponsor identity or roles.
+
+For PostgreSQL, apply migration 25. Bind the complete set as an array of `agent_reader_columns` with the accountable reader first. Bind the organization, optional person ID, roles and ownership flag from each `ReaderColumns` value. Use `agent_visible_to_readers` in the same statement as the tenant and resource filters. Pass the array and the row's organization, owner ID, everyone flag, permitted roles and owner visibility flag. Keep the transaction's tenant policy in force.
+
+Apply this condition before ranking results, aggregating, paging or changing rows. Each reader must qualify for that row. Ownership restrictions still require a matching audience. A missing reader or an empty array cannot admit a row. Never combine roles across readers or load separate result sets to compare in memory. The [PostgreSQL fixture](https://github.com/TrustBound/dream_agent/blob/1.0.0/test/sql/25_store_predicates.sql) exercises a ranked read and a bulk change.
