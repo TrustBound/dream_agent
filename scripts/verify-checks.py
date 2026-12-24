@@ -90,6 +90,27 @@ def main():
                           "import dream_agent/accounting.{type Ledger, start_tool}\n"
                           "import dream_agent/action.{ActionRef}\n"
                           "import dream_agent/limit.{type ResolvedControls}")
+        command_imports = (
+            "import dream_agent/action.{ActionRef}\n"
+            "import dream_agent/tool.{type Tool}"
+        )
+        expect_type_error(copy, "a draft submitted without a typed input",
+                          'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
+                          'execution.start_run(execution.create_request(agent: helper), commands, by: Principal("lee", "lab", [])) }',
+                          ["Type mismatch", "RunRequest", "RequestDraft"], command_imports)
+        expect_type_error(copy, "a number supplied to a text request",
+                          'execution.create_request(agent: helper) |> execution.set_input(42)',
+                          ["Type mismatch", "String", "Int"], command_imports)
+        expect_type_error(copy, "a wait without the requested return behavior",
+                          'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
+                          'execution.run_until(execution.create_request(agent: helper) |> execution.set_input("hello"), '
+                          'commands, by: Principal("lee", "lab", [])) }',
+                          ["Incorrect arity", " - return_when"], command_imports)
+        expect_type_error(copy, "an action tool using incompatible run services",
+                          'fn(tool: Tool(Int)) { execution.create_request(agent: helper) |> execution.set_input("hello") '
+                          '|> execution.add_action(ActionRef(nil), tool:) }',
+                          ["Type mismatch", "Tool(Int)", "Tool(Nil)"], command_imports)
+
         expect_type_error(copy, "an amount-only cost cap",
                           'CostCap(amount: dollars(5))',
                           ["Incorrect arity", " - mode"],

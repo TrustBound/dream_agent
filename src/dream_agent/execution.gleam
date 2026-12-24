@@ -2,18 +2,36 @@
 //// authority. The runtime must resolve the current binding and check the principal before dispatch.
 
 import dream_access.{type Principal}
-import dream_agent/agent.{type AgentBinding}
+import dream_agent/action.{type ActionRef}
+import dream_agent/agent.{type AgentBinding, get_agent_ref}
+import dream_agent/config.{
+  type Controls, type Pin, type Registry, create_controls, find_active_pin,
+  find_tools, require_controls,
+}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/identity.{type SessionId}
+import dream_agent/goal.{type GoalRef}
+import dream_agent/identity.{
+  type DefinitionVersion, type RunId, type RunVersion, type SessionId,
+}
+import dream_agent/limit.{
+  type Budget, type InheritedBudget, type Limits, type ResolvedControls,
+}
 import dream_agent/message.{type ResultPart, type UserPart}
 import dream_agent/outcome.{
-  type Output, type StepKind, EditDoesNotFit, ModelCallStep, ToolCallStep,
-  UserMessageStep, WorkflowStep,
+  type Driver, type Output, type Reason, type RunStatus, type StepKind,
+  Automatic, EditDoesNotFit, Finished, Manual, ModelCallStep, Ready, RunChanged,
+  RunFinished, RunNotFound, Running, ToolBindingMismatch, ToolCallStep,
+  UserMessageStep, Waiting, WorkflowStep,
 }
+import dream_agent/provider.{type ToolDefinition}
+import dream_agent/tool.{type Tool, get_definition}
 import dream_errors.{type Error}
-import gleam/option.{type Option, None, Some}
+import dream_uuid.{type Uuid}
+import gleam/json.{type Json}
+import gleam/list.{append, contains, reverse, try_map}
+import gleam/option.{type Option, None, Some, unwrap}
 import gleam/result.{try}
 
 /// A request to start an agent with the authenticated principal of the harness.
@@ -24,6 +42,113 @@ pub type StartCommand(services, input, output) {
     agent: AgentBinding(services, input, output),
     input: input,
     by: Principal,
+  )
+}
+
+/// The caller chooses how long to observe an automatic run.
+pub type ReturnWhen {
+  /// Return the first pause or terminal state.
+  OnPauseOrFinish
+  /// Wait through pauses until a terminal execution state.
+  OnFinish
+}
+
+/// Accepted input order belongs to the session, including during handoffs.
+pub type SessionOrder {
+  /// All input sources share the session sequence.
+  SharedOrder
+  /// Each source has its own sequence.
+  PerSourceOrder
+}
+
+/// A fresh session has an effective order. An existing one keeps its own.
+pub type SessionTarget {
+  /// Persist the effective choice during acceptance.
+  NewSession(order: SessionOrder)
+  /// If supplied, check the expectation against the stored order.
+  ExistingSession(id: SessionId, expected: Option(SessionOrder))
+}
+
+/// A typed agent without the required input.
+pub opaque type RequestDraft(services, input, output) {
+  /// The definition determines the only input type accepted here.
+  RequestDraft(agent: AgentBinding(services, input, output))
+}
+
+/// A ready request, independent of how the caller intends to drive it.
+pub opaque type RunRequest(services, input, output) {
+  /// Preserve the action and attachment order supplied by the caller.
+  RunRequest(
+    agent: AgentBinding(services, input, output),
+    input: input,
+    controls: Controls,
+    session: Option(SessionId),
+    order: Option(SessionOrder),
+    goal: Option(GoalRef),
+    actions: List(#(ActionRef, Tool(services))),
+    parts: List(UserPart),
+    metadata: Option(Json),
+  )
+}
+
+/// Keep the stable intent with its declared tool. This grants no permission.
+pub type ActionBinding {
+  /// The store verifies the registration under the pinned definition.
+  ActionBinding(action: ActionRef, tool: ToolDefinition)
+}
+
+/// A committed snapshot for advancing or observing a run.
+pub type Run {
+  /// A version identifies a committed transition, not a lease or action.
+  Run(
+    id: RunId,
+    version: RunVersion,
+    driver: Driver,
+    session_id: SessionId,
+    order: SessionOrder,
+    pin: Pin,
+    organization: String,
+    status: RunStatus,
+    goal: Option(GoalRef),
+    actions: List(ActionBinding),
+  )
+}
+
+/// Acceptance data for a typed writer. Resolve authority and the original
+/// agent's codec from trusted registrations before storing any input.
+pub type Submission(services, input, output) {
+  /// A manual driver creates ready work. An automatic driver schedules it.
+  Submission(
+    command: StartCommand(services, input, output),
+    version: DefinitionVersion,
+    driver: Driver,
+    target: SessionTarget,
+    controls: ResolvedControls(Uuid),
+    goal: Option(GoalRef),
+    actions: List(ActionBinding),
+    parts: List(UserPart),
+    metadata: Option(Json),
+  )
+}
+
+/// The transactional adapter for a managed harness. Callback arguments
+/// always include the authenticated caller, directly or in the submission.
+pub type RunStore(store, services, input, output) {
+  /// Accept must atomically register the run, effective session order and
+  /// input. Read checks current access. Advance checks the committed snapshot
+  /// under lock with current ownership before doing one unit of work.
+  /// Await observes durable transitions from acceptance, even across hosts.
+  RunStore(
+    store: store,
+    registry: Registry(services),
+    inherited: fn(store, Principal, Pin) ->
+      Result(List(InheritedBudget(Uuid)), Error(AgentError)),
+    accept: fn(store, Submission(services, input, output)) ->
+      Result(Run, Error(AgentError)),
+    read: fn(store, RunId, Principal) -> Result(Option(Run), Error(AgentError)),
+    advance: fn(store, Run, Principal) -> Result(Run, Error(AgentError)),
+    await: fn(store, Run, ReturnWhen, Principal) ->
+      Result(Run, Error(AgentError)),
   )
 }
 
@@ -74,6 +199,579 @@ pub type ForkStore(store) {
       Result(ForkPoint, Error(AgentError)),
     save: fn(store, ForkWrite) -> Result(SessionId, Error(AgentError)),
   )
+}
+
+/// Begin with the binding for this input and output type.
+///
+/// ### Supply the required input and run settings <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/ready_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/execution.{
+///   type RunRequest, create_request, set_budget, set_input, set_limits,
+/// }
+/// import dream_agent/limit.{type Budget, type Limits}
+///
+/// pub fn ready_request(
+///   binding: AgentBinding(services, input, output),
+///   input: input,
+///   limits: Limits,
+///   budget: Budget,
+/// ) -> RunRequest(services, input, output) {
+///   create_request(agent: binding)
+///   |> set_input(input)
+///   |> set_limits(limits)
+///   |> set_budget(budget)
+/// }
+/// ```
+pub fn create_request(
+  agent agent: AgentBinding(services, input, output),
+) -> RequestDraft(services, input, output) {
+  RequestDraft(agent)
+}
+
+/// Supply the required input, including plain text for a text agent.
+///
+/// ### Supply the required input and run settings <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/ready_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/execution.{
+///   type RunRequest, create_request, set_budget, set_input, set_limits,
+/// }
+/// import dream_agent/limit.{type Budget, type Limits}
+///
+/// pub fn ready_request(
+///   binding: AgentBinding(services, input, output),
+///   input: input,
+///   limits: Limits,
+///   budget: Budget,
+/// ) -> RunRequest(services, input, output) {
+///   create_request(agent: binding)
+///   |> set_input(input)
+///   |> set_limits(limits)
+///   |> set_budget(budget)
+/// }
+/// ```
+pub fn set_input(
+  draft: RequestDraft(services, input, output),
+  value: input,
+) -> RunRequest(services, input, output) {
+  RunRequest(
+    draft.agent,
+    value,
+    create_controls(),
+    None,
+    None,
+    None,
+    [],
+    [],
+    None,
+  )
+}
+
+/// Select an existing session without resetting its accepted input order.
+///
+/// ### Bind a goal and an intended action to an existing session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bound_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/action.{type ActionRef}
+/// import dream_agent/execution.{
+///   type RunRequest, type SessionOrder, add_action, add_parts, set_goal,
+///   set_metadata, set_session, set_session_order,
+/// }
+/// import dream_agent/goal.{type GoalRef}
+/// import dream_agent/identity.{type SessionId}
+/// import dream_agent/message.{type UserPart}
+/// import dream_agent/tool.{type Tool}
+/// import gleam/json.{type Json}
+///
+/// pub fn bound_request(
+///   request: RunRequest(services, input, output),
+///   session: SessionId,
+///   order: SessionOrder,
+///   goal: GoalRef,
+///   action: ActionRef,
+///   tool: Tool(services),
+///   parts: List(UserPart),
+///   metadata: Json,
+/// ) -> RunRequest(services, input, output) {
+///   request
+///   |> set_session(session)
+///   |> set_session_order(order)
+///   |> set_goal(goal)
+///   |> add_action(action, tool:)
+///   |> add_parts(parts)
+///   |> set_metadata(metadata)
+/// }
+/// ```
+pub fn set_session(
+  request: RunRequest(services, input, output),
+  session: SessionId,
+) -> RunRequest(services, input, output) {
+  RunRequest(..request, session: Some(session))
+}
+
+/// Set the order for a new session or require the same stored order.
+///
+/// ### Bind a goal and an intended action to an existing session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bound_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/action.{type ActionRef}
+/// import dream_agent/execution.{
+///   type RunRequest, type SessionOrder, add_action, add_parts, set_goal,
+///   set_metadata, set_session, set_session_order,
+/// }
+/// import dream_agent/goal.{type GoalRef}
+/// import dream_agent/identity.{type SessionId}
+/// import dream_agent/message.{type UserPart}
+/// import dream_agent/tool.{type Tool}
+/// import gleam/json.{type Json}
+///
+/// pub fn bound_request(
+///   request: RunRequest(services, input, output),
+///   session: SessionId,
+///   order: SessionOrder,
+///   goal: GoalRef,
+///   action: ActionRef,
+///   tool: Tool(services),
+///   parts: List(UserPart),
+///   metadata: Json,
+/// ) -> RunRequest(services, input, output) {
+///   request
+///   |> set_session(session)
+///   |> set_session_order(order)
+///   |> set_goal(goal)
+///   |> add_action(action, tool:)
+///   |> add_parts(parts)
+///   |> set_metadata(metadata)
+/// }
+/// ```
+pub fn set_session_order(
+  request: RunRequest(services, input, output),
+  order: SessionOrder,
+) -> RunRequest(services, input, output) {
+  RunRequest(..request, order: Some(order))
+}
+
+/// Link independent work to the same goal without sharing its journal.
+///
+/// ### Bind a goal and an intended action to an existing session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bound_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/action.{type ActionRef}
+/// import dream_agent/execution.{
+///   type RunRequest, type SessionOrder, add_action, add_parts, set_goal,
+///   set_metadata, set_session, set_session_order,
+/// }
+/// import dream_agent/goal.{type GoalRef}
+/// import dream_agent/identity.{type SessionId}
+/// import dream_agent/message.{type UserPart}
+/// import dream_agent/tool.{type Tool}
+/// import gleam/json.{type Json}
+///
+/// pub fn bound_request(
+///   request: RunRequest(services, input, output),
+///   session: SessionId,
+///   order: SessionOrder,
+///   goal: GoalRef,
+///   action: ActionRef,
+///   tool: Tool(services),
+///   parts: List(UserPart),
+///   metadata: Json,
+/// ) -> RunRequest(services, input, output) {
+///   request
+///   |> set_session(session)
+///   |> set_session_order(order)
+///   |> set_goal(goal)
+///   |> add_action(action, tool:)
+///   |> add_parts(parts)
+///   |> set_metadata(metadata)
+/// }
+/// ```
+pub fn set_goal(
+  request: RunRequest(services, input, output),
+  goal: GoalRef,
+) -> RunRequest(services, input, output) {
+  RunRequest(..request, goal: Some(goal))
+}
+
+/// Bind an intended action separately from its eventual provider call.
+///
+/// ### Bind a goal and an intended action to an existing session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bound_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/action.{type ActionRef}
+/// import dream_agent/execution.{
+///   type RunRequest, type SessionOrder, add_action, add_parts, set_goal,
+///   set_metadata, set_session, set_session_order,
+/// }
+/// import dream_agent/goal.{type GoalRef}
+/// import dream_agent/identity.{type SessionId}
+/// import dream_agent/message.{type UserPart}
+/// import dream_agent/tool.{type Tool}
+/// import gleam/json.{type Json}
+///
+/// pub fn bound_request(
+///   request: RunRequest(services, input, output),
+///   session: SessionId,
+///   order: SessionOrder,
+///   goal: GoalRef,
+///   action: ActionRef,
+///   tool: Tool(services),
+///   parts: List(UserPart),
+///   metadata: Json,
+/// ) -> RunRequest(services, input, output) {
+///   request
+///   |> set_session(session)
+///   |> set_session_order(order)
+///   |> set_goal(goal)
+///   |> add_action(action, tool:)
+///   |> add_parts(parts)
+///   |> set_metadata(metadata)
+/// }
+/// ```
+pub fn add_action(
+  request: RunRequest(services, input, output),
+  action: ActionRef,
+  tool tool: Tool(services),
+) -> RunRequest(services, input, output) {
+  RunRequest(..request, actions: [#(action, tool), ..request.actions])
+}
+
+/// Append message parts after supplying the required typed input.
+///
+/// ### Bind a goal and an intended action to an existing session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bound_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/action.{type ActionRef}
+/// import dream_agent/execution.{
+///   type RunRequest, type SessionOrder, add_action, add_parts, set_goal,
+///   set_metadata, set_session, set_session_order,
+/// }
+/// import dream_agent/goal.{type GoalRef}
+/// import dream_agent/identity.{type SessionId}
+/// import dream_agent/message.{type UserPart}
+/// import dream_agent/tool.{type Tool}
+/// import gleam/json.{type Json}
+///
+/// pub fn bound_request(
+///   request: RunRequest(services, input, output),
+///   session: SessionId,
+///   order: SessionOrder,
+///   goal: GoalRef,
+///   action: ActionRef,
+///   tool: Tool(services),
+///   parts: List(UserPart),
+///   metadata: Json,
+/// ) -> RunRequest(services, input, output) {
+///   request
+///   |> set_session(session)
+///   |> set_session_order(order)
+///   |> set_goal(goal)
+///   |> add_action(action, tool:)
+///   |> add_parts(parts)
+///   |> set_metadata(metadata)
+/// }
+/// ```
+pub fn add_parts(
+  request: RunRequest(services, input, output),
+  parts: List(UserPart),
+) -> RunRequest(services, input, output) {
+  RunRequest(..request, parts: append(reverse(parts), request.parts))
+}
+
+/// Supply private application metadata for acceptance.
+///
+/// ### Bind a goal and an intended action to an existing session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bound_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/action.{type ActionRef}
+/// import dream_agent/execution.{
+///   type RunRequest, type SessionOrder, add_action, add_parts, set_goal,
+///   set_metadata, set_session, set_session_order,
+/// }
+/// import dream_agent/goal.{type GoalRef}
+/// import dream_agent/identity.{type SessionId}
+/// import dream_agent/message.{type UserPart}
+/// import dream_agent/tool.{type Tool}
+/// import gleam/json.{type Json}
+///
+/// pub fn bound_request(
+///   request: RunRequest(services, input, output),
+///   session: SessionId,
+///   order: SessionOrder,
+///   goal: GoalRef,
+///   action: ActionRef,
+///   tool: Tool(services),
+///   parts: List(UserPart),
+///   metadata: Json,
+/// ) -> RunRequest(services, input, output) {
+///   request
+///   |> set_session(session)
+///   |> set_session_order(order)
+///   |> set_goal(goal)
+///   |> add_action(action, tool:)
+///   |> add_parts(parts)
+///   |> set_metadata(metadata)
+/// }
+/// ```
+pub fn set_metadata(
+  request: RunRequest(services, input, output),
+  metadata: Json,
+) -> RunRequest(services, input, output) {
+  RunRequest(..request, metadata: Some(metadata))
+}
+
+/// Override selected shape settings for this run.
+///
+/// ### Supply the required input and run settings <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/ready_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/execution.{
+///   type RunRequest, create_request, set_budget, set_input, set_limits,
+/// }
+/// import dream_agent/limit.{type Budget, type Limits}
+///
+/// pub fn ready_request(
+///   binding: AgentBinding(services, input, output),
+///   input: input,
+///   limits: Limits,
+///   budget: Budget,
+/// ) -> RunRequest(services, input, output) {
+///   create_request(agent: binding)
+///   |> set_input(input)
+///   |> set_limits(limits)
+///   |> set_budget(budget)
+/// }
+/// ```
+pub fn set_limits(
+  request: RunRequest(services, input, output),
+  limits: Limits,
+) -> RunRequest(services, input, output) {
+  RunRequest(..request, controls: config.set_limits(request.controls, limits))
+}
+
+/// Set the tree budget for this run independently of inherited budgets.
+///
+/// ### Supply the required input and run settings <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/ready_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/execution.{
+///   type RunRequest, create_request, set_budget, set_input, set_limits,
+/// }
+/// import dream_agent/limit.{type Budget, type Limits}
+///
+/// pub fn ready_request(
+///   binding: AgentBinding(services, input, output),
+///   input: input,
+///   limits: Limits,
+///   budget: Budget,
+/// ) -> RunRequest(services, input, output) {
+///   create_request(agent: binding)
+///   |> set_input(input)
+///   |> set_limits(limits)
+///   |> set_budget(budget)
+/// }
+/// ```
+pub fn set_budget(
+  request: RunRequest(services, input, output),
+  budget: Budget,
+) -> RunRequest(services, input, output) {
+  RunRequest(..request, controls: config.set_budget(request.controls, budget))
+}
+
+/// Accept automatic work and return the committed identity immediately.
+///
+/// ### Return the accepted automatic run ID <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/automatic_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{type RunRequest, type RunStore, start_run}
+/// import dream_agent/identity.{type RunId}
+/// import dream_errors.{type Error}
+///
+/// pub fn automatic_run(
+///   request: RunRequest(services, input, output),
+///   commands: RunStore(store, services, input, output),
+///   by person: Principal,
+/// ) -> Result(RunId, Error(AgentError)) {
+///   start_run(request, commands, by: person)
+/// }
+/// ```
+pub fn start_run(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  by person: Principal,
+) -> Result(RunId, Error(AgentError)) {
+  use run <- try(start(request, commands, person, Automatic))
+  Ok(run.id)
+}
+
+/// Accept manual work without authorizing a first step.
+///
+/// ### Create and advance one manual unit <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/manual_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{
+///   type Run, type RunRequest, type RunStore, create_run, run_next_step,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn manual_run(
+///   request: RunRequest(services, input, output),
+///   commands: RunStore(store, services, input, output),
+///   by person: Principal,
+/// ) -> Result(Run, Error(AgentError)) {
+///   use ready <- try(create_run(request, commands, by: person))
+///   run_next_step(ready, commands, by: person)
+/// }
+/// ```
+pub fn create_run(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  by person: Principal,
+) -> Result(Run, Error(AgentError)) {
+  start(request, commands, person, Manual)
+}
+
+/// Observe the first pause or finish using the same automatic command.
+///
+/// ### Observe the first pause or finish <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/pause_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{
+///   type Run, type RunRequest, type RunStore, run_agent,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn pause_run(
+///   request: RunRequest(services, input, output),
+///   commands: RunStore(store, services, input, output),
+///   by person: Principal,
+/// ) -> Result(Run, Error(AgentError)) {
+///   run_agent(request, commands, by: person)
+/// }
+/// ```
+pub fn run_agent(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  by person: Principal,
+) -> Result(Run, Error(AgentError)) {
+  run_until(request, commands, by: person, return_when: OnPauseOrFinish)
+}
+
+/// Wait for the requested committed transition from the acceptance point.
+///
+/// ### Wait for the selected transition <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/observe_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{
+///   type ReturnWhen, type Run, type RunRequest, type RunStore, run_until,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn observe_run(
+///   request: RunRequest(services, input, output),
+///   commands: RunStore(store, services, input, output),
+///   by person: Principal,
+///   return_when choice: ReturnWhen,
+/// ) -> Result(Run, Error(AgentError)) {
+///   run_until(request, commands, by: person, return_when: choice)
+/// }
+/// ```
+pub fn run_until(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  by person: Principal,
+  return_when choice: ReturnWhen,
+) -> Result(Run, Error(AgentError)) {
+  use first <- try(start(request, commands, person, Automatic))
+  case is_observed(first.status, choice) {
+    True -> Ok(first)
+    False -> handle_wait(commands, first, person, choice)
+  }
+}
+
+/// Return a scoped lookup miss separately from a storage or policy failure.
+///
+/// ### Distinguish an absent run from a failed read <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/read_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{type Run, type RunStore, load_run}
+/// import dream_agent/identity.{type RunId}
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn read_run(
+///   id: RunId,
+///   commands: RunStore(store, services, input, output),
+///   by person: Principal,
+/// ) -> Result(Option(Run), Error(AgentError)) {
+///   load_run(id, commands, by: person)
+/// }
+/// ```
+pub fn load_run(
+  id: RunId,
+  commands: RunStore(store, services, input, output),
+  by person: Principal,
+) -> Result(Option(Run), Error(AgentError)) {
+  use found <- try(commands.read(commands.store, id, person))
+  case found {
+    None -> Ok(None)
+    Some(run) -> validate_lookup(run, id, person)
+  }
+}
+
+/// Request one unit from a manual snapshot. The store must compare the
+/// current version and ownership again under lock before dispatch.
+///
+/// ### Create and advance one manual unit <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/manual_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{
+///   type Run, type RunRequest, type RunStore, create_run, run_next_step,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn manual_run(
+///   request: RunRequest(services, input, output),
+///   commands: RunStore(store, services, input, output),
+///   by person: Principal,
+/// ) -> Result(Run, Error(AgentError)) {
+///   use ready <- try(create_run(request, commands, by: person))
+///   run_next_step(ready, commands, by: person)
+/// }
+/// ```
+pub fn run_next_step(
+  run: Run,
+  commands: RunStore(store, services, input, output),
+  by person: Principal,
+) -> Result(Run, Error(AgentError)) {
+  use found <- try(load_run(run.id, commands, by: person))
+  use current <- try(require_current(found, run))
+  use Nil <- try(validate_manual(current))
+  use next <- try(commands.advance(commands.store, current, person))
+  use Nil <- try(validate_transition(current, next))
+  case next.status {
+    Ready -> Error(create_run_error(current.id, RunChanged))
+    _ -> Ok(next)
+  }
 }
 
 /// Select an inclusive cut. Without an edit this creates a plain branch.
@@ -221,4 +919,187 @@ fn create_edit_error(
       EditDoesNotFit(sequence, kind),
     )),
   )
+}
+
+fn start(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  person: Principal,
+  driver: Driver,
+) -> Result(Run, Error(AgentError)) {
+  let registry = commands.registry
+  use pin <- try(find_active_pin(get_agent_ref(request.agent), registry))
+  use tools <- try(find_tools(pin, registry))
+  use actions <- try(
+    try_map(reverse(request.actions), require_action(_, tools)),
+  )
+  use inherited <- try(commands.inherited(commands.store, person, pin))
+  use controls <- try(require_controls(request.controls, registry, inherited:))
+  let submission =
+    Submission(
+      StartCommand(request.agent, request.input, person),
+      pin.version,
+      driver,
+      create_target(request.session, request.order),
+      controls,
+      request.goal,
+      actions,
+      reverse(request.parts),
+      request.metadata,
+    )
+  use accepted <- try(commands.accept(commands.store, submission))
+  validate_submission(accepted, submission, pin)
+}
+
+fn require_action(
+  pair: #(ActionRef, Tool(services)),
+  tools: List(Tool(services)),
+) -> Result(ActionBinding, Error(AgentError)) {
+  case contains(tools, pair.1) {
+    False ->
+      Error(
+        agent_error_to_dream_error(AgentError(None, None, ToolBindingMismatch)),
+      )
+    True -> {
+      use definition <- try(get_definition(pair.1))
+      Ok(ActionBinding(pair.0, definition))
+    }
+  }
+}
+
+fn create_target(
+  session: Option(SessionId),
+  order: Option(SessionOrder),
+) -> SessionTarget {
+  case session {
+    Some(id) -> ExistingSession(id, order)
+    None -> NewSession(unwrap(order, SharedOrder))
+  }
+}
+
+fn validate_submission(
+  run: Run,
+  submission: Submission(services, input, output),
+  pin: Pin,
+) -> Result(Run, Error(AgentError)) {
+  let expected = #(
+    submission.command.by.organization,
+    pin,
+    submission.driver,
+    submission.goal,
+    submission.actions,
+  )
+  let actual = #(run.organization, run.pin, run.driver, run.goal, run.actions)
+  case
+    actual == expected,
+    match_target(run, submission.target),
+    is_initial(run.driver, run.status)
+  {
+    True, True, True -> Ok(run)
+    _, _, _ ->
+      Error(agent_error_to_dream_error(AgentError(None, None, RunChanged)))
+  }
+}
+
+fn match_target(run: Run, target: SessionTarget) -> Bool {
+  case target {
+    NewSession(order) -> run.order == order
+    ExistingSession(id, None) -> run.session_id == id
+    ExistingSession(id, Some(order)) ->
+      #(run.session_id, run.order) == #(id, order)
+  }
+}
+
+fn is_initial(driver: Driver, status: RunStatus) -> Bool {
+  case driver, status {
+    Manual, Ready -> True
+    Manual, _ -> False
+    Automatic, Ready -> False
+    Automatic, _ -> True
+  }
+}
+
+fn is_observed(status: RunStatus, choice: ReturnWhen) -> Bool {
+  case status, choice {
+    Finished(_), _ -> True
+    Waiting(_), OnPauseOrFinish -> True
+    _, _ -> False
+  }
+}
+
+fn handle_wait(
+  commands: RunStore(store, services, input, output),
+  first: Run,
+  person: Principal,
+  choice: ReturnWhen,
+) -> Result(Run, Error(AgentError)) {
+  use next <- try(commands.await(commands.store, first, choice, person))
+  use Nil <- try(validate_transition(first, next))
+  case is_observed(next.status, choice) {
+    True -> Ok(next)
+    False -> Error(create_run_error(first.id, RunChanged))
+  }
+}
+
+fn validate_lookup(
+  run: Run,
+  id: RunId,
+  person: Principal,
+) -> Result(Option(Run), Error(AgentError)) {
+  case #(run.id, run.organization) == #(id, person.organization) {
+    True -> Ok(Some(run))
+    False -> Error(create_run_error(id, RunChanged))
+  }
+}
+
+fn require_current(
+  found: Option(Run),
+  expected: Run,
+) -> Result(Run, Error(AgentError)) {
+  case found {
+    None -> Error(create_run_error(expected.id, RunNotFound))
+    Some(current) if current == expected -> Ok(current)
+    Some(_) -> Error(create_run_error(expected.id, RunChanged))
+  }
+}
+
+fn validate_manual(run: Run) -> Result(Nil, Error(AgentError)) {
+  case run.driver, run.status {
+    _, Finished(outcome) ->
+      Error(create_run_error(run.id, RunFinished(outcome)))
+    Manual, Ready | Manual, Running -> Ok(Nil)
+    _, _ -> Error(create_run_error(run.id, RunChanged))
+  }
+}
+
+fn validate_transition(
+  first: Run,
+  next: Run,
+) -> Result(Nil, Error(AgentError)) {
+  let original = #(
+    first.id,
+    first.organization,
+    first.session_id,
+    first.order,
+    first.driver,
+    first.goal,
+    first.actions,
+  )
+  let updated = #(
+    next.id,
+    next.organization,
+    next.session_id,
+    next.order,
+    next.driver,
+    next.goal,
+    next.actions,
+  )
+  case original == updated, first.version != next.version {
+    True, True -> Ok(Nil)
+    _, _ -> Error(create_run_error(first.id, RunChanged))
+  }
+}
+
+fn create_run_error(id: RunId, reason: Reason) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(Some(id), None, reason))
 }

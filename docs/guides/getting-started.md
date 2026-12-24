@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run)
 
 <a id="usage"></a>
 
@@ -2899,5 +2899,170 @@ import dream_agent/limit.{
 
 pub fn token_budget(tokens: Int, mode mode: SpendMode) -> Budget {
   create_budget(TokenCap(mode:, kind: TotalTokens, tokens:))
+}
+```
+
+<a id="drive-a-managed-run"></a>
+
+## Drive a managed run
+
+A request draft becomes ready only with a correctly typed input. Use `set_input` for text as well as structured input. The registered binding determines services, input and output. Only a ready request can carry settings, metadata and attachments. Goal and action references describe intent and confer no authority.
+
+Use the same `RunStore` for automatic and manual commands. Supply the trusted registry and a scoped adapter. Resolve all inherited budgets for the current principal and active pin. In the acceptance transaction recheck authority and the exact registered definition and input codec, enforce the session target, persist the input, bindings and driver, and schedule only automatic work. A new session uses shared order when omitted. An existing session keeps its stored order. Reject an explicit mismatch before writing.
+
+The automatic start returns an ID. The observation commands return the first qualifying pause or finish. The adapter must observe committed transitions from acceptance even if the owner has moved or already resumed. Load an authorized snapshot to distinguish absence from a failed read.
+
+Manual advance checks the current snapshot before calling the transactional adapter. Under lock the adapter must verify current permissions, expected version, definition and ownership again and claim one unit before any dispatch. Return a new committed version. A stale snapshot never authorizes another step. The command interface does not start a scheduler or provide a backing store.
+
+### Supply the required input and run settings <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/ready_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/execution.{
+  type RunRequest, create_request, set_budget, set_input, set_limits,
+}
+import dream_agent/limit.{type Budget, type Limits}
+
+pub fn ready_request(
+  binding: AgentBinding(services, input, output),
+  input: input,
+  limits: Limits,
+  budget: Budget,
+) -> RunRequest(services, input, output) {
+  create_request(agent: binding)
+  |> set_input(input)
+  |> set_limits(limits)
+  |> set_budget(budget)
+}
+```
+
+### Bind a goal and an intended action to an existing session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bound_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/action.{type ActionRef}
+import dream_agent/execution.{
+  type RunRequest, type SessionOrder, add_action, add_parts, set_goal,
+  set_metadata, set_session, set_session_order,
+}
+import dream_agent/goal.{type GoalRef}
+import dream_agent/identity.{type SessionId}
+import dream_agent/message.{type UserPart}
+import dream_agent/tool.{type Tool}
+import gleam/json.{type Json}
+
+pub fn bound_request(
+  request: RunRequest(services, input, output),
+  session: SessionId,
+  order: SessionOrder,
+  goal: GoalRef,
+  action: ActionRef,
+  tool: Tool(services),
+  parts: List(UserPart),
+  metadata: Json,
+) -> RunRequest(services, input, output) {
+  request
+  |> set_session(session)
+  |> set_session_order(order)
+  |> set_goal(goal)
+  |> add_action(action, tool:)
+  |> add_parts(parts)
+  |> set_metadata(metadata)
+}
+```
+
+### Return the accepted automatic run ID <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/automatic_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{type RunRequest, type RunStore, start_run}
+import dream_agent/identity.{type RunId}
+import dream_errors.{type Error}
+
+pub fn automatic_run(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  by person: Principal,
+) -> Result(RunId, Error(AgentError)) {
+  start_run(request, commands, by: person)
+}
+```
+
+### Observe the first pause or finish <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/pause_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{
+  type Run, type RunRequest, type RunStore, run_agent,
+}
+import dream_errors.{type Error}
+
+pub fn pause_run(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  by person: Principal,
+) -> Result(Run, Error(AgentError)) {
+  run_agent(request, commands, by: person)
+}
+```
+
+### Wait for the selected transition <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/observe_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{
+  type ReturnWhen, type Run, type RunRequest, type RunStore, run_until,
+}
+import dream_errors.{type Error}
+
+pub fn observe_run(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  by person: Principal,
+  return_when choice: ReturnWhen,
+) -> Result(Run, Error(AgentError)) {
+  run_until(request, commands, by: person, return_when: choice)
+}
+```
+
+### Distinguish an absent run from a failed read <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/read_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{type Run, type RunStore, load_run}
+import dream_agent/identity.{type RunId}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn read_run(
+  id: RunId,
+  commands: RunStore(store, services, input, output),
+  by person: Principal,
+) -> Result(Option(Run), Error(AgentError)) {
+  load_run(id, commands, by: person)
+}
+```
+
+### Create and advance one manual unit <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/manual_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{
+  type Run, type RunRequest, type RunStore, create_run, run_next_step,
+}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn manual_run(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  by person: Principal,
+) -> Result(Run, Error(AgentError)) {
+  use ready <- try(create_run(request, commands, by: person))
+  run_next_step(ready, commands, by: person)
 }
 ```
