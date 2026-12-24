@@ -3244,3 +3244,43 @@ pub fn completion_channel(
   get_completion_topic(binding)
 }
 ```
+
+<a id="compare-dataset-results"></a>
+
+## Compare dataset results
+
+Provide an observation function for your typed inputs. It can return a deterministic fixture or read an authorized run snapshot and its recorded evaluator. Resolve the assessment for that run version, even when another run shares the same goal. The harness controls execution, authorization and any external effects.
+
+### Compare execution and a refund assessment <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/evaluate_refunds.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/evaluation.{
+  type Observation, type Report, Expectation, add_case, dataset, run_evaluation,
+}
+import dream_agent/goal.{Achieved, Unmet}
+import dream_agent/outcome.{ExecutionCompleted, ExecutionFailed}
+import dream_errors.{type Error}
+import gleam/option.{None, Some}
+
+pub fn evaluate_refunds(
+  observe: fn(String) -> Result(Observation(evaluator), Error(AgentError)),
+) -> Report(evaluator) {
+  dataset(name: "refunds")
+  |> add_case(
+    name: "declined",
+    input: "order A",
+    expect: Expectation(ExecutionCompleted, Unmet, Some("refund")),
+  )
+  |> add_case(
+    name: "confirmed before failure",
+    input: "order B",
+    expect: Expectation(ExecutionFailed, Achieved, None),
+  )
+  |> run_evaluation(observe)
+}
+```
+
+Each report entry retains the expected values, source run, version, producing pin, evaluator, assessment and evidence references. Restrict the report to authorized readers. An observation error belongs to its case and is distinct from a run whose execution failed.
+
+Read the execution match and goal match separately. A checked reply saying “No refund issued” contains “refund” and can correctly accompany an unmet goal. Conversely, a receipt can prove achievement even if execution later fails. A pending snapshot has no terminal summary. A requested text assertion matches only checked text. Omitting the assertion leaves its result absent. These comparisons never write a new assessment.
