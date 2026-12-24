@@ -494,6 +494,7 @@ fn validate_child(
     child.run.pin,
     child.controls,
     child.run.driver,
+    child.run.audience,
   )
   let expected = #(
     parent.run.id,
@@ -502,6 +503,7 @@ fn validate_child(
     pin,
     parent.controls,
     parent.run.driver,
+    parent.run.audience,
   )
   case
     actual == expected,
@@ -528,6 +530,7 @@ fn validate_result(
     saved.organization,
     saved.order,
     saved.driver,
+    saved.audience,
   )
   let current = #(
     completed.id,
@@ -536,6 +539,7 @@ fn validate_result(
     completed.organization,
     completed.order,
     completed.driver,
+    completed.audience,
   )
   case
     current == expected,

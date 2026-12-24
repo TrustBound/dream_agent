@@ -7,7 +7,7 @@ import dream_agent/evaluation.{
   type Comparison, type Observation, CaseResult, Expectation, Observation,
   Report, add_case, dataset, run_evaluation,
 }
-import dream_agent/execution.{Run, SharedOrder}
+import dream_agent/execution.{ReaderId, Run, RunAudience, SharedOrder}
 import dream_agent/goal.{
   type Assessment, type GoalResult, Achieved, Assessment, EvidenceRef, GoalRef,
   NotAssessed, PartiallyAchieved, RequirementRef, RequirementResult, Unknown,
@@ -326,6 +326,7 @@ fn record(
       Some(GoalRef(max)),
       assessment,
       [],
+      RunAudience(ReaderId("lab", "lee"), []),
     )
   Observation(run, create_agent_ref(id))
 }

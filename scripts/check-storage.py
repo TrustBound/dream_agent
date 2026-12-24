@@ -799,6 +799,7 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_assignment.sql").read_text())
     execute(support + (ROOT / "test/sql/decision_audit.sql").read_text())
     execute(support + (ROOT / "test/sql/conversation_view.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_audience.sql").read_text())
     execute(support + (ROOT / "test/sql/helper_questions.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_helper_questions.sql").read_text())
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())

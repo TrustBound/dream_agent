@@ -21,7 +21,8 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/execution.{
-  type InputSource, type Run, InputSource, PerSourceOrder, Run, SharedOrder,
+  type InputSource, type Run, InputSource, PerSourceOrder, ReaderId, Run,
+  RunAudience, SharedOrder,
 }
 import dream_agent/goal.{Assessment, GoalRef, NotAssessed}
 import dream_agent/handoff.{
@@ -81,6 +82,34 @@ type ResultValue =
 
 pub fn tests() -> TestSuite {
   describe("Session handoff", [
+    it(
+      "block a handoff missing a required recipient before reading any history",
+      fn() {
+        // Arrange
+        let shared =
+          RunAudience(ReaderId("team", "Lee"), [ReaderId("team", "Pat")])
+        let before = Run(..request().run, audience: shared)
+        let proposed = HandoffRequest(..request(), run: before)
+        let environment =
+          HandoffStore(
+            ..store(permitted(), HandoffScope(..scope(), current: before)),
+            read: fn(_, _) { panic as "incomplete read" },
+          )
+
+        // Act
+        let actual = execute(proposed, environment)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(unbound(HistoryDenied("Missing starter or required reader"))),
+        )
+        |> or_fail_with(
+          "Expected the operation to block a handoff missing a required recipient before reading any history",
+        )
+      },
+    ),
     it("retain the matching route and its description", fn() {
       // Arrange
       let source = agent(name: "one")
@@ -519,6 +548,7 @@ fn request() -> HandoffRequest {
       Some(GoalRef(nil)),
       Assessment(NotAssessed, [], []),
       [],
+      RunAudience(ReaderId("team", "Lee"), []),
     )
   HandoffRequest(
     run,

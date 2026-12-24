@@ -253,7 +253,8 @@ pub fn require_organization(
   }
 }
 
-fn create_denial(reason: String) -> Error(AgentError) {
+@internal
+pub fn create_denial(reason: String) -> Error(AgentError) {
   agent_error_to_dream_error(AgentError(None, None, HistoryDenied(reason)))
 }
 

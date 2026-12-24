@@ -124,6 +124,14 @@ def main():
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.start_run(execution.create_request(agent: helper), commands, by: Principal("lee", "lab", [])) }',
                           ["Type mismatch", "RunRequest", "RequestDraft"], command_imports)
+        expect_type_error(copy, "recipient names substituted for principals",
+                          'execution.create_request(agent: helper) |> execution.set_input("hello") '
+                          '|> execution.set_readers(["lee"])',
+                          ["Type mismatch", "Principal", "String"])
+        expect_type_error(copy, "readers on an unfinished request",
+                          'execution.create_request(agent: helper) '
+                          '|> execution.set_readers([Principal("lee", "team", [])])',
+                          ["Type mismatch", "RunRequest", "RequestDraft"])
         expect_type_error(copy, "a display name used as a handoff destination",
                           'agent.add_handoff(definition, to: "worker", description: "Invoices")',
                           ["Type mismatch", "Agent", "String"])

@@ -17,8 +17,8 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/execution.{
-  type Run, type RunStore, type Submission, Run, RunStore, SharedOrder,
-  create_request, set_input, start_run,
+  type Run, type RunStore, type Submission, ReaderId, Run, RunAudience, RunStore,
+  SharedOrder, create_request, set_input, start_run,
 }
 import dream_agent/goal.{Assessment, NotAssessed}
 import dream_agent/identity.{
@@ -419,21 +419,20 @@ fn store_start(
   submission: Submission(Nil, String, String),
 ) -> Result(Run, Error(AgentError)) {
   send(starts, submission.controls)
-  Ok(
-    Run(
-      RunId(nil),
-      RunVersion(max),
-      Automatic,
-      SessionId(nil),
-      SharedOrder,
-      Pin(create_agent_ref(nil), submission.version),
-      submission.command.by.organization,
-      Running,
-      None,
-      Assessment(NotAssessed, [], []),
-      [],
-    ),
-  )
+  Ok(Run(
+    RunId(nil),
+    RunVersion(max),
+    Automatic,
+    SessionId(nil),
+    SharedOrder,
+    Pin(create_agent_ref(nil), submission.version),
+    submission.command.by.organization,
+    Running,
+    None,
+    Assessment(NotAssessed, [], []),
+    [],
+    RunAudience(ReaderId("studio", "lee"), []),
+  ))
 }
 
 fn apply_admission(
