@@ -1449,6 +1449,7 @@ fn validate_transition(
   }
 }
 
-fn create_run_error(id: RunId, reason: Reason) -> Error(AgentError) {
+@internal
+pub fn create_run_error(id: RunId, reason: Reason) -> Error(AgentError) {
   agent_error_to_dream_error(AgentError(Some(id), None, reason))
 }

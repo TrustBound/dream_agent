@@ -9,6 +9,7 @@ import dream_agent/agent.{
 import dream_agent/error.{type AgentError}
 import dream_agent/failure.{DuplicateAgentName, DuplicateProvider}
 import dream_agent/identity.{type DefinitionVersion}
+import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/limit.{
   type Budget, type InheritedBudget, type Limits, type ResolvedControls,
@@ -119,9 +120,6 @@ type Candidate(services) {
     entry: Entry(services),
   )
 }
-
-// Existential pair for local equality only. Never decode or persist it.
-type LocalContract
 
 type Entry(services) {
   Entry(
@@ -953,14 +951,6 @@ fn create_candidate(
     create_entry(binding, definition),
   )
 }
-
-// Keep the exact typed pair for local comparison. Inlining can produce
-// distinct callback wrappers at separate sites even for identical inputs.
-@external(erlang, "dream_agent_config_ffi", "local_contract")
-fn create_contract(
-  binding: AgentBinding(services, input, output),
-  definition: Definition(input, output),
-) -> LocalContract
 
 fn create_entry(
   binding: AgentBinding(services, input, output),

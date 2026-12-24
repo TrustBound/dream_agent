@@ -8,6 +8,7 @@
 
 ### Added
 
+- Declare handoffs by agent value. Transfer a managed run under current authority with a fresh history view for the receiving audience. Preserve the session, speakers and pending order.
 - Continue a session or fork from typed, authorized input and recognize a repeated delivery by its source. Add `recording` and `receipt` callbacks to `RunStore` and delivery and prior source fields to `Submission`.
 - Allow a direct owner to reopen their conversation without a matching rule. Preserve explicit denial and review requirements. Check journal access separately.
 - Document and verify that each delegated managed operation preserves earlier refusals and outstanding review requirements.

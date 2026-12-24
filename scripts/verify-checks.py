@@ -124,6 +124,13 @@ def main():
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.start_run(execution.create_request(agent: helper), commands, by: Principal("lee", "lab", [])) }',
                           ["Type mismatch", "RunRequest", "RequestDraft"], command_imports)
+        expect_type_error(copy, "a display name used as a handoff destination",
+                          'agent.add_handoff(definition, to: "worker", description: "Invoices")',
+                          ["Type mismatch", "Agent", "String"])
+        expect_type_error(copy, "a handoff target with incompatible services",
+                          'fn(other: Agent(Int, String, String)) { agent.add_handoff(definition, '
+                          'to: other, description: "Invoices") }',
+                          ["Type mismatch", "Agent", "Nil", "Int"])
         expect_type_error(copy, "a fresh value that replaces a recorded input",
                           'execution.create_continuation(SessionId(nil), agent: helper) '
                           '|> execution.set_input("replacement")',

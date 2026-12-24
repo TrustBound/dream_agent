@@ -6,6 +6,7 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{MissingExecution}
+import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/outcome.{AmbiguousAgent, ConfigInvalid, UnknownAgent}
 import dream_agent/provider.{type Model, type ToolDefinition}
 import dream_agent/schema.{type Schema, parse_input, schema_to_json}
@@ -14,7 +15,7 @@ import dream_agent/topic.{type Topic, create_completion}
 import dream_errors.{type Error}
 import gleam/function.{identity}
 import gleam/json.{type Json}
-import gleam/list.{filter, reverse, try_map}
+import gleam/list.{any, filter, reverse, try_map}
 import gleam/option.{type Option, None, Some, unwrap}
 import gleam/result.{map, try}
 
@@ -27,9 +28,21 @@ pub opaque type Agent(services, input, output) {
     instructions: List(String),
     tools: List(Tool(services)),
     compactions: List(Compaction),
+    handoffs: List(Route),
     describe: Option(fn(input) -> String),
     reader: Option(Reader(output)),
   )
+}
+
+/// A description for a routing menu. Bind the selected target by value
+/// and authorize its current managed identity separately.
+pub type Destination {
+  /// A name is a display label. It cannot grant access.
+  Destination(name: String, description: String)
+}
+
+type Route {
+  Route(destination: Destination, target: LocalContract)
 }
 
 /// Inspect the model-facing data without exposing executable callbacks.
@@ -71,7 +84,7 @@ pub opaque type AgentBinding(services, input, output) {
 /// }
 /// ```
 pub fn agent(name name: String) -> Agent(services, input, input) {
-  Agent(name, None, [], [], [], None, None)
+  Agent(name, None, [], [], [], [], None, None)
 }
 
 /// Add a model-input transformation. The driver applies these rules in order.
@@ -451,6 +464,86 @@ pub fn add_tool(
   Agent(..agent, tools: [tool, ..agent.tools])
 }
 
+/// Offer another typed agent to a model or a harness. Keep the exact
+/// local definition to distinguish destinations with the same display name.
+///
+/// ### Declare and match a handoff by agent value <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/destinations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{
+///   type Agent, type Destination, add_handoff, get_handoffs, has_handoff,
+/// }
+///
+/// pub fn destinations(
+///   source: Agent(services, input, output),
+///   to target: Agent(services, next_input, next_output),
+///   description description: String,
+/// ) -> #(List(Destination), Bool) {
+///   let declared = source |> add_handoff(to: target, description:)
+///   #(get_handoffs(declared), has_handoff(declared, to: target))
+/// }
+/// ```
+pub fn add_handoff(
+  agent: Agent(services, input, output),
+  to target: Agent(services, next_input, next_output),
+  description description: String,
+) -> Agent(services, input, output) {
+  let route =
+    Route(Destination(target.name, description), create_contract(target, Nil))
+  Agent(..agent, handoffs: [route, ..agent.handoffs])
+}
+
+/// Present the handoff choices in declaration order.
+///
+/// ### Declare and match a handoff by agent value <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/destinations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{
+///   type Agent, type Destination, add_handoff, get_handoffs, has_handoff,
+/// }
+///
+/// pub fn destinations(
+///   source: Agent(services, input, output),
+///   to target: Agent(services, next_input, next_output),
+///   description description: String,
+/// ) -> #(List(Destination), Bool) {
+///   let declared = source |> add_handoff(to: target, description:)
+///   #(get_handoffs(declared), has_handoff(declared, to: target))
+/// }
+/// ```
+pub fn get_handoffs(
+  agent: Agent(services, input, output),
+) -> List(Destination) {
+  list.map(reverse(agent.handoffs), get_destination)
+}
+
+/// Check a proposed model route against the declared agent value.
+/// A match alone cannot authorize a managed transition.
+///
+/// ### Declare and match a handoff by agent value <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/destinations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{
+///   type Agent, type Destination, add_handoff, get_handoffs, has_handoff,
+/// }
+///
+/// pub fn destinations(
+///   source: Agent(services, input, output),
+///   to target: Agent(services, next_input, next_output),
+///   description description: String,
+/// ) -> #(List(Destination), Bool) {
+///   let declared = source |> add_handoff(to: target, description:)
+///   #(get_handoffs(declared), has_handoff(declared, to: target))
+/// }
+/// ```
+pub fn has_handoff(
+  agent: Agent(services, input, output),
+  to target: Agent(services, next_input, next_output),
+) -> Bool {
+  let contract = create_contract(target, Nil)
+  any(agent.handoffs, is_target(_, contract))
+}
+
 /// Return the tools in declaration order for dispatch by an authorized harness.
 ///
 /// ### Inspect tools with the same service type <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/equipped.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
@@ -557,6 +650,14 @@ pub fn parse_output(
 ) -> Result(output, Error(AgentError)) {
   use reader <- try(require_reader(agent))
   reader.parse(answer)
+}
+
+fn get_destination(route: Route) -> Destination {
+  route.destination
+}
+
+fn is_target(route: Route, contract: LocalContract) -> Bool {
+  route.target == contract
 }
 
 fn require_model(

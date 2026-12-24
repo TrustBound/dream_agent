@@ -3448,6 +3448,56 @@ Record the run, action reference and ordered checks together with the dispositio
 
 <a id="helper-journals"></a>
 
+## Hand off an active session
+
+The harness chooses the next agent. It can offer a model a menu of destinations with `add_handoff`. Keep the typed target from the declaration and check a proposed choice with `has_handoff`. Two agents may share a display name. Match the actual local value before using its managed binding. The name and description convey no authority. A harness that selects a target in application code can use the managed transfer directly.
+
+### Declare and match a handoff by agent value <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/destinations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{
+  type Agent, type Destination, add_handoff, get_handoffs, has_handoff,
+}
+
+pub fn destinations(
+  source: Agent(services, input, output),
+  to target: Agent(services, next_input, next_output),
+  description description: String,
+) -> #(List(Destination), Bool) {
+  let declared = source |> add_handoff(to: target, description:)
+  #(get_handoffs(declared), has_handoff(declared, to: target))
+}
+```
+
+Use `run_handoff` with a trusted transaction. Supply a `HandoffRequest` containing the current run, shared tree claim and identity of the triggering input. Resolve the exact target registration. The authority callback checks `Handoff(run, pin)` for that destination, records the verdict and returns the locked run, claim and receiving audience only on success. A refusal or review leaves the active agent unchanged. Commit the verdict. Roll back an error.
+
+Bind the history query to `HandoffRead.current` and `destination`. Resolve current permission for the new actor and every reader in one query. Keep source references on every item. Discard unavailable items and any summary with missing inputs. Rebuild provider context for the new agent. Return the authorized history only to the driver, and recheck access before using it on a later turn.
+
+Under the same lock, `save` verifies current permission, membership, version, lease owner, generation, expiry and delivery identity. Append the source, old and new pins and speaker transition. Change the active definition for the next turn. Return a fresh run version. Keep the run, session, input order, pending positions, prior authors, assessments and budget chain. A handoff starts no child or new server lease. The adapter owns storage, transaction commit and delivery deduplication.
+
+### Transfer an active run to a registered agent <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/transfer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/authorization.{type ManagedResult}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/handoff.{
+  type HandoffRequest, type HandoffResult, type HandoffStore, run_handoff,
+}
+import dream_errors.{type Error}
+
+pub fn transfer(
+  request: HandoffRequest,
+  store: HandoffStore(transaction, caller, services),
+  by caller: caller,
+  to agent: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+) -> Result(ManagedResult(HandoffResult), Error(AgentError)) {
+  run_handoff(request, store, by: caller, to: agent, definition:)
+}
+```
+
 ## Run a helper
 
 A harness can start a registered text-input agent under the current run. The child has a separate run ID, session, definition and journal. Its parent and the rest of the tree share an ownership claim and a budget. The harness controls scheduling. Treat the report as untrusted tool data and check the current audience before sharing it.
