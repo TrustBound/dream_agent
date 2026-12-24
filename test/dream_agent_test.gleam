@@ -32,6 +32,7 @@ import dream_agent/openai_stream_test
 import dream_agent/openai_test
 import dream_agent/outcome_test
 import dream_agent/permission_test
+import dream_agent/preflight_test
 import dream_agent/protection_test
 import dream_agent/provider_test
 import dream_agent/question_test
@@ -72,6 +73,7 @@ pub fn main() {
     driver_test.tests(),
     batch_test.tests(),
     event_test.tests(),
+    preflight_test.tests(),
     protection_test.tests(),
     provider_test.tests(),
     event_stream_test.tests(),

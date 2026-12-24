@@ -38,8 +38,8 @@ import dream_agent/usage.{type Usage, Usage, prices, usage_to_cost}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid, max, namespace_oid, namespace_url, nil}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
-import gleam/list.{reverse}
 import gleam/option.{None, Some}
+import script_support.{load_script_events}
 import snippets/adapter.{capabilities}
 import snippets/check_usage.{check_usage}
 import snippets/finish_fixture.{finish_fixture}
@@ -1601,17 +1601,7 @@ fn exchange(
     )
   let result = run_attempt(attempt, provider, gate, events: new_subject())
   finish_fixture(script)
-  #(result, receive_forever(stored), get_events(events, []))
-}
-
-fn get_events(
-  events: Subject(ScriptEvent),
-  seen: List(ScriptEvent),
-) -> List(ScriptEvent) {
-  case receive_forever(events) {
-    Closed(remaining) -> reverse([Closed(remaining), ..seen])
-    Received(input) -> get_events(events, [Received(input), ..seen])
-  }
+  #(result, receive_forever(stored), load_script_events(events))
 }
 
 fn apply_admission(

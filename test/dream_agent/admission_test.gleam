@@ -35,6 +35,7 @@ import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/list.{map, reverse}
 import gleam/option.{None, Some}
 import gleam/time/timestamp.{from_unix_seconds}
+import script_support.{load_script_events}
 import snippets/adapter.{capabilities}
 import snippets/admitted_request.{admitted_request}
 import snippets/finish_fixture.{finish_fixture}
@@ -905,22 +906,12 @@ fn observe(
     })
   finish_fixture(script)
   send(steps, End)
-  Observation(results, get_steps(steps, []), get_events(events, []))
+  Observation(results, get_steps(steps, []), load_script_events(events))
 }
 
 fn get_steps(steps: Subject(Step), seen: List(Step)) -> List(Step) {
   case receive_forever(steps) {
     End -> reverse(seen)
     step -> get_steps(steps, [step, ..seen])
-  }
-}
-
-fn get_events(
-  events: Subject(ScriptEvent),
-  seen: List(ScriptEvent),
-) -> List(ScriptEvent) {
-  case receive_forever(events) {
-    Closed(pending) -> reverse([Closed(pending), ..seen])
-    Received(request) -> get_events(events, [Received(request), ..seen])
   }
 }

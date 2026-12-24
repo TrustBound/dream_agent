@@ -2797,6 +2797,11 @@ pub fn tool_batch(
 
 Start one ledger for a new tree. Pass the latest committed value to each later transition along with the complete controls for that caller. Include the helper and its ancestors where applicable. Keep the same budget identities and terms. The tree ledger tracks this tree’s share of an organization budget. A shared budget needs an additional transaction spanning all affected trees.
 
+Check the error at the stage that refused the work.
+
+- At run acceptance, `start_run` returns an error with `BudgetNotSet` when neither the request nor the application supplies a tree budget. A helper or organization cap alone cannot fill that role.
+- At model admission, `start_model` checks every applicable monetary cap, including converted amounts and inherited caps. A missing catalog entry returns `PriceNotSet(provider, model)`. The provider driver records the refusal as `BudgetRefused` without sending a request or consuming a dispatch. A request, token or tool cap on its own needs no model price.
+
 In the provider admission callback, call `start_model` after acquiring the turn. An error refuses the dispatch. Commit the new ledger, attempt and journal start atomically before returning the budget entries. Apply the same rule to `start_tool` inside the final authorization transaction. A request or tool cap counts a committed start once, even when its reply is lost. A denied proposal consumes no tool slot. Reported requests and proposed tool counts remain on the receipt for audit.
 
 For each token and cost cap specify `ReportedSpend` or `Reservation`. A reported cap can overshoot during overlapping work. Each pending report increments the unknown count. Reservation requires a trustworthy bound for the exact category or monetary unit, including rounding and conversion. Return `None` for an unproven bound. Only reserve work whose charges can be established. This ledger prices the four disjoint token categories using the supplied catalog. Integrations must account for other provider fees separately.
