@@ -831,19 +831,27 @@ fn add_candidate(
   selection: Selection,
 ) -> Config(services) {
   let agent = get_agent(binding)
-  // Only this stored callback owns the heterogeneous binding and its codecs.
-  let entry =
-    Entry(get_tools(agent), fn(body, reference) {
-      restore_turn(body, reference, binding, definition)
-    })
   let candidate =
     Candidate(
       selection,
       Pin(get_agent_ref(binding), definition.version),
       validate_agent(agent),
-      entry,
+      create_entry(binding, definition),
     )
   Config(..config, candidates: [candidate, ..config.candidates])
+}
+
+// Build the same closed entry at registration and at a typed read. The
+// BEAM compares the function and its captures locally. Never persist a
+// callback or compare it with a callback from a previous deployment.
+fn create_entry(
+  binding: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+) -> Entry(services) {
+  // The registry stores the heterogeneous binding and its codecs.
+  Entry(get_tools(get_agent(binding)), fn(body, reference) {
+    restore_turn(body, reference, binding, definition)
+  })
 }
 
 fn restore_turn(
@@ -950,6 +958,22 @@ fn add_active(
           active: insert(index.registry.active, pin.agent, pin),
         ),
       ))
+  }
+}
+
+// Only the opaque registry knows whether the exact pin is still installed.
+// Execution checks it before invoking the trusted typed result decoder.
+@internal
+pub fn require_definition(
+  pin: Pin,
+  registry: Registry(services),
+  of binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+) -> Result(Nil, Error(AgentError)) {
+  use registered <- try(find_entry(pin, registry))
+  case registered == create_entry(binding, definition) {
+    True -> Ok(Nil)
+    False -> Error(create_error(DefinitionUnavailable))
   }
 }
 

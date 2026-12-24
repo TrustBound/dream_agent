@@ -3053,6 +3053,29 @@ pub fn read_run(
 }
 ```
 
+Read output from a snapshot the caller is authorized to see. Pass its scoped registry and the trusted binding and definition used at registration. `get_output` checks that the producing pin is installed and matches the binding and version. Keep the exact locally registered binding and definition. The BEAM checks the registered callback and captured values before decoding. A replacement codec with the same version is refused. On restart register the proper version locally and resolve its pin again. Keep historical registrations available when a fork or a handoff still refers to them.
+
+A text result is a string even if its contents look like JSON. A structured result retains its JSON type. A pending run returns `OutputPending`. A terminal run without output returns `RunFinished` with its outcome. Neither case invokes a decoder. An unavailable registration returns `DefinitionUnavailable` and a malformed value retains its `StoredOutputInvalid` decoding error.
+
+### Decode a completed result with its producing definition <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/read_typed_output.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition, type Registry}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{type Run, get_output}
+import dream_errors.{type Error}
+
+pub fn read_typed_output(
+  run: Run,
+  registry: Registry(services),
+  binding: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+) -> Result(output, Error(AgentError)) {
+  get_output(run, registry, of: binding, definition:)
+}
+```
+
 The store supplies the assessment for that run version. Use `Assessment(NotAssessed, [], [])` before any findings are available. A missing goal has `None` in the goal field. A supplied goal can also be unchecked. Use `Unknown` when an evaluator actually checked and the evidence was inconclusive.
 
 Keep each requirement's finding and evidence separate. For example, a confirmed refund and a failed confirmation email can yield `PartiallyAchieved` even when execution completed. A run can also fail after an effect achieved the entire goal. The evaluator decides what the evidence means. Never compute the result from the terminal status or copy it from another run sharing the goal.

@@ -18,14 +18,14 @@ import dream_agent/outcome.{
   DecisionNotFound, DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded,
   FeedMismatch, HistoryDenied, InvalidAllowance, InvalidRateHeader,
   InvalidStepReply, InvalidUsage, LimitReached, MessageInvalid,
-  MigrationConflict, ModelStepMismatch, ModelStepUnavailable, OwnershipLost,
-  PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped, PriceNotSet,
-  ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
-  RealModelCallRefused, ReceiptConflict, RecordingMismatch, RepeatedRateHeader,
-  RunChanged, RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
-  RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
-  SubscriberUnavailable, ToolBindingMismatch, ToolRunnerFailed, UnknownAgent,
-  UnknownProvider,
+  MigrationConflict, ModelStepMismatch, ModelStepUnavailable, OutputPending,
+  OwnershipLost, PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped,
+  PriceNotSet, ProviderFailed, ProviderGateMissing, ProviderGateStopped,
+  ProviderTurnClosed, RealModelCallRefused, ReceiptConflict, RecordingMismatch,
+  RepeatedRateHeader, RunChanged, RunFinished, RunNotFound, RuntimeNotFound,
+  RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid,
+  StoredOutputInvalid, SubscriberUnavailable, ToolBindingMismatch,
+  ToolRunnerFailed, UnknownAgent, UnknownProvider,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
@@ -96,6 +96,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     MessageInvalid(_) -> Invalid("Invalid journal message", error)
     RunNotFound -> NotFound("Run not found", error)
     DecisionNotFound -> NotFound("Decision not found", error)
+    OutputPending -> Conflict("Run output pending", error)
     RunFinished(_) -> Conflict("Run already finished", error)
     RunChanged -> Conflict("Run state changed", error)
     DecisionClosed(_) -> Conflict("Decision already closed", error)

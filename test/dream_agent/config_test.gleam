@@ -1,25 +1,32 @@
 //// Exercise the actual typed storage and turn paths in independent registries.
 
-import dream_access.{create_agent_ref}
+import dream_access.{Principal, create_agent_ref}
 import dream_agent/agent.{
   type AgentBinding, add_tool, agent, create_binding, model,
 }
 import dream_agent/config.{
-  type Definition, type Registry, Codec, Definition, Pin, StoredInput,
+  type Definition, type Pin, type Registry, Codec, Definition, Pin, StoredInput,
   StoredOutput, add_agent, add_historical_agent, add_provider, create_config,
   deserialize_output, find_active_pin, restore_state, serialize_input,
   validate_config,
 }
 import dream_agent/error.{AgentError}
+import dream_agent/execution.{
+  type Run, FinishedStep, ForkStore, ForkWrite, Run, SharedOrder, create_fork,
+  fork_request,
+}
 import dream_agent/failure.{
   DuplicateAgentName, DuplicateProvider, MissingExecution,
 }
-import dream_agent/identity.{DefinitionVersion}
+import dream_agent/goal.{Assessment, NotAssessed}
+import dream_agent/identity.{DefinitionVersion, RunId, RunVersion, SessionId}
 import dream_agent/message.{UserMessage, UserText}
 import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
-  AmbiguousAgent, ConfigInvalid, DefinitionUnavailable, StoredInputInvalid,
-  StoredOutputInvalid, UnknownAgent, UnknownProvider,
+  type RunStatus, AmbiguousAgent, Automatic, Cancelled, Completed, ConfigInvalid,
+  DefinitionUnavailable, Finished, JsonOutput, OutputPending, ProviderTurn,
+  Ready, RunFinished, Running, StoredInputInvalid, StoredOutputInvalid,
+  TextOutput, UnknownAgent, UnknownProvider, UserMessageStep, Waiting,
 }
 import dream_agent/provider.{type Model, Model, ModelOptions}
 import dream_agent/turn.{
@@ -32,9 +39,11 @@ import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{type Uuid, max, nil}
-import gleam/dynamic/decode
-import gleam/json.{UnexpectedEndOfInput}
+import gleam/dynamic/decode.{DecodeError, success}
+import gleam/int.{to_string}
+import gleam/json.{UnableToDecode, UnexpectedEndOfInput}
 import gleam/option.{None, Some}
+import gleam/result
 import snippets/adapter.{adapter}
 import snippets/calculator.{calculator}
 import snippets/current_pin.{current_pin}
@@ -43,6 +52,7 @@ import snippets/mapped_turn.{mapped_turn}
 import snippets/persist_text.{persist_text}
 import snippets/pinned_tools.{pinned_tools}
 import snippets/read_text.{read_text}
+import snippets/read_typed_output.{read_typed_output}
 import snippets/recover_turn.{recover_turn}
 import snippets/registered.{registered, text_definition}
 import snippets/registered_provider.{registered_provider}
@@ -434,6 +444,375 @@ pub fn tests() -> TestSuite {
         "Expected the operation to use the current text codec on the same reference",
       )
     }),
+    it("read a structured result with the historical output codec", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let run =
+        snapshot(
+          Pin(create_agent_ref(nil), DefinitionVersion("one")),
+          Finished(Completed(JsonOutput(json.int(42)))),
+        )
+
+      // Act
+      let actual = read_typed_output(run, registry, numbers(), digits())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(42))
+      |> or_fail_with(
+        "Expected the historical integer even while the active agent produces text",
+      )
+    }),
+    it("preserve JSON-looking text through the active string codec", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let run =
+        snapshot(
+          Pin(create_agent_ref(nil), DefinitionVersion("two")),
+          Finished(Completed(TextOutput("42"))),
+        )
+
+      // Act
+      let actual =
+        read_typed_output(
+          run,
+          registry,
+          binding("double", nil),
+          text_definition(DefinitionVersion("two")),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("42"))
+      |> or_fail_with("Text must remain a string when it looks like a number")
+    }),
+    it("preserve quotes and newlines when decoding checked text", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let run =
+        snapshot(
+          Pin(create_agent_ref(nil), DefinitionVersion("two")),
+          Finished(Completed(TextOutput("a\\n\\\"b\\\""))),
+        )
+
+      // Act
+      let actual =
+        read_typed_output(
+          run,
+          registry,
+          binding("double", nil),
+          text_definition(DefinitionVersion("two")),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("a\\n\\\"b\\\""))
+      |> or_fail_with("The text must be encoded exactly once")
+    }),
+    it("reject a substituted decoder under the correct agent and version", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let run =
+        snapshot(
+          Pin(create_agent_ref(nil), DefinitionVersion("one")),
+          Finished(Completed(JsonOutput(json.int(42)))),
+        )
+      let registered = digits()
+      let changed =
+        Definition(..registered, output: Codec(json.int, success(999)))
+
+      // Act
+      let actual = read_typed_output(run, registry, numbers(), changed)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(unavailable())
+      |> or_fail_with(
+        "Matching a version string alone cannot authorize a substituted output decoder",
+      )
+    }),
+    it(
+      "reject the active binding on an older result with the same agent identity",
+      fn() {
+        // Arrange
+        let registry = mixed_registry()
+        let run =
+          snapshot(
+            Pin(create_agent_ref(nil), DefinitionVersion("one")),
+            Finished(Completed(TextOutput("private"))),
+          )
+
+        // Act
+        let actual =
+          read_typed_output(
+            run,
+            registry,
+            binding("double", nil),
+            text_definition(DefinitionVersion("two")),
+          )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(unavailable())
+        |> or_fail_with("Expected a definition mismatch before decoding")
+      },
+    ),
+    it("reject a different agent with the same registered version", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let run =
+        snapshot(
+          Pin(create_agent_ref(nil), DefinitionVersion("two")),
+          Finished(Completed(TextOutput("private"))),
+        )
+
+      // Act
+      let actual =
+        read_typed_output(
+          run,
+          registry,
+          binding("double", max),
+          text_definition(DefinitionVersion("two")),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(unavailable())
+      |> or_fail_with("A matching display name and version are insufficient")
+    }),
+    it(
+      "refuse an unregistered pin even when the caller supplies matching metadata",
+      fn() {
+        // Arrange
+        let registry = mixed_registry()
+        let run =
+          snapshot(
+            Pin(create_agent_ref(max), DefinitionVersion("two")),
+            Finished(Completed(TextOutput("private"))),
+          )
+
+        // Act
+        let actual =
+          read_typed_output(
+            run,
+            registry,
+            binding("double", max),
+            text_definition(DefinitionVersion("two")),
+          )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(unavailable())
+        |> or_fail_with(
+          "A supplied binding cannot install an unknown registration",
+        )
+      },
+    ),
+    it(
+      "retain the exact typed output error for a mismatched storage representation",
+      fn() {
+        // Arrange
+        let registry = mixed_registry()
+        let run =
+          snapshot(
+            Pin(create_agent_ref(nil), DefinitionVersion("one")),
+            Finished(Completed(TextOutput("42"))),
+          )
+        let failure = UnableToDecode([DecodeError("Int", "String", [])])
+        let expected =
+          Error(Invalid(
+            "Invalid stored output",
+            AgentError(None, None, StoredOutputInvalid(failure)),
+          ))
+
+        // Act
+        let actual = read_typed_output(run, registry, numbers(), digits())
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(expected)
+        |> or_fail_with(
+          "A text value is not a stored integer and its decoding failure must be preserved",
+        )
+      },
+    ),
+    it("report pending output on a ready run", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let run =
+        snapshot(Pin(create_agent_ref(nil), DefinitionVersion("one")), Ready)
+
+      // Act
+      let actual = read_typed_output(run, registry, numbers(), digits())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Run output pending",
+          AgentError(Some(run.id), None, OutputPending),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the pending status to be distinct from a decoding failure",
+      )
+    }),
+    it("report pending output on a running run", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let run =
+        snapshot(Pin(create_agent_ref(nil), DefinitionVersion("one")), Running)
+
+      // Act
+      let actual = read_typed_output(run, registry, numbers(), digits())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Run output pending",
+          AgentError(Some(run.id), None, OutputPending),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the pending status to be distinct from a decoding failure",
+      )
+    }),
+    it("report pending output on a parked run", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let run =
+        snapshot(
+          Pin(create_agent_ref(nil), DefinitionVersion("one")),
+          Waiting([ProviderTurn]),
+        )
+
+      // Act
+      let actual = read_typed_output(run, registry, numbers(), digits())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Run output pending",
+          AgentError(Some(run.id), None, OutputPending),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the pending status to be distinct from a decoding failure",
+      )
+    }),
+    it("preserve the terminal cause when no output was produced", fn() {
+      // Arrange
+      let cause = Cancelled("lee", "withdrawn")
+      let registry = mixed_registry()
+      let run =
+        snapshot(
+          Pin(create_agent_ref(nil), DefinitionVersion("two")),
+          Finished(cause),
+        )
+
+      // Act
+      let actual =
+        read_typed_output(
+          run,
+          registry,
+          binding("double", nil),
+          text_definition(DefinitionVersion("two")),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Run already finished",
+          AgentError(Some(run.id), None, RunFinished(cause)),
+        )),
+      )
+      |> or_fail_with("The cancellation must survive inspection")
+    }),
+    it("retain the original numeric contract for an inherited fork input", fn() {
+      // Arrange
+      let registry = mixed_registry()
+      let stored = serialize_input(21, numbers(), definition: digits())
+      let session = SessionId(nil)
+      let person = Principal("lee", "studio", [])
+      let store =
+        ForkStore(
+          stored,
+          fn(_, _, _, _) { Ok(FinishedStep(UserMessageStep)) },
+          fn(original, write) {
+            let assert ForkWrite(_, 1, _, None) = write
+            use state <- result.try(restore_state(
+              original,
+              registry,
+              reference: "branch",
+            ))
+            let assert Ok(NeedModel(call)) = get_plan(state)
+            let assert [UserMessage([UserText("Double 21")])] =
+              get_request_input(call).messages
+            Ok(SessionId(max))
+          },
+        )
+
+      // Act
+      let actual =
+        fork_request(session: session, at: 1) |> create_fork(store, by: person)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(SessionId(max)))
+      |> or_fail_with(
+        "A plain fork must restore the stored input through its original codec",
+      )
+    }),
+    it(
+      "resolve a handoff input through the new binding while keeping the source result typed",
+      fn() {
+        // Arrange
+        let registry = mixed_registry()
+        let source = serialize_input(21, numbers(), definition: digits())
+        let assert Ok(first) =
+          restore_state(source, registry, reference: "source")
+        let assert Ok(Produced(stored)) = get_plan(finish(first, "42"))
+        let assert Ok(number) =
+          deserialize_output(stored, numbers(), definition: digits())
+        let target = binding("double", nil)
+        let next =
+          serialize_input(
+            "Answer " <> to_string(number),
+            target,
+            definition: text_definition(DefinitionVersion("two")),
+          )
+        let assert Ok(second) =
+          restore_state(next, registry, reference: "destination")
+        let assert Ok(NeedModel(call)) = get_plan(second)
+
+        // Act
+        let actual = get_request_input(call).messages
+
+        // Assert
+        actual
+        |> should
+        |> be_equal([UserMessage([UserText("Answer 42")])])
+        |> or_fail_with(
+          "The handoff must describe the separately serialized text input",
+        )
+      },
+    ),
     it("return a typed result to a recovered caller", fn() {
       // Arrange
       let registry = mixed_registry()
@@ -649,4 +1028,27 @@ fn finish(
   let assert Ok(done) =
     apply_reply(state, create_reply(request, result: Ok(answer)))
   done
+}
+
+fn snapshot(pin: Pin, status: RunStatus) -> Run {
+  Run(
+    RunId(nil),
+    RunVersion(max),
+    Automatic,
+    SessionId(nil),
+    SharedOrder,
+    pin,
+    "studio",
+    status,
+    None,
+    Assessment(NotAssessed, [], []),
+    [],
+  )
+}
+
+fn unavailable() {
+  Error(Failed(
+    "Definition unavailable",
+    AgentError(None, None, DefinitionUnavailable),
+  ))
 }
