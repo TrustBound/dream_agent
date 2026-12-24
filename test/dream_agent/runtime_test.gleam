@@ -11,20 +11,22 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{
-  DuplicateAgentName, DuplicateProvider, InvalidRegistryShutdown,
-  InvalidRestartCount, InvalidRestartPeriod,
+  DuplicateAgentName, DuplicateProvider, ExposedProbe, HiddenProbe,
+  InactivePolicy, InvalidRegistryShutdown, InvalidRestartCount,
+  InvalidRestartPeriod,
 }
 import dream_agent/identity.{DefinitionVersion}
 import dream_agent/migration.{schema_version}
 import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
-  type Reason, ConfigInvalid, OwnershipLost, RuntimeNotFound, RuntimeStartFailed,
-  RuntimeStopFailed, SchemaOutOfDate,
+  type Reason, ConfigInvalid, IsolationFailed, OwnershipLost, RuntimeNotFound,
+  RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate,
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/runtime.{
-  type RegistryShutdown, type RestartPolicy, type Runtime, type RuntimeConfig,
-  type RuntimeName, RegistryShutdown, RestartPolicy, RuntimeConfig,
+  type Isolation, type RegistryShutdown, type RestartPolicy, type Runtime,
+  type RuntimeConfig, type RuntimeName, Isolated, RegistryShutdown,
+  RestartPolicy, RuntimeConfig, Unsafe,
 }
 import dream_agent/turn.{
   type Plan, NeedModel, Produced, apply_reply, create_reply, get_plan,
@@ -134,6 +136,7 @@ pub fn tests() -> TestSuite {
             agents,
             Nil,
             unexpected,
+            unexpected_probe,
             original.restart,
             original.registry_shutdown,
           )
@@ -158,6 +161,7 @@ pub fn tests() -> TestSuite {
           invalid_config,
           Nil,
           unexpected,
+          unexpected_probe,
           RestartPolicy(1, 6),
           RegistryShutdown(20),
         )
@@ -180,6 +184,7 @@ pub fn tests() -> TestSuite {
           create_config(),
           reason,
           fn(error) { Error(error) },
+          unexpected_probe,
           RestartPolicy(1, 7),
           RegistryShutdown(4),
         )
@@ -191,6 +196,109 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "Expected the operation to preserve a typed schema read failure",
       )
+    }),
+    it("stop before probing an outdated schema", fn() {
+      // Arrange
+      let config =
+        RuntimeConfig(
+          ..settings("one", stale),
+          run_isolation_probe: unexpected_probe,
+        )
+      let assert Ok(name) = named_definition(config)
+
+      // Act
+      let actual = local_runtime(name)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem(SchemaOutOfDate(schema_version - 1, schema_version))),
+      )
+      |> or_fail_with("An old schema cannot run the new isolation probe")
+    }),
+    it("refuse to start when another tenant can see the test row", fn() {
+      // Arrange
+      let config =
+        RuntimeConfig(
+          ..settings("one", current_schema),
+          run_isolation_probe: exposed,
+        )
+      let assert Ok(name) = named_definition(config)
+
+      // Act
+      let actual = local_runtime(name)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(IsolationFailed(ExposedProbe))))
+      |> or_fail_with("A cross-tenant read must prevent startup")
+    }),
+    it("leave the name unregistered on a failed isolation probe", fn() {
+      // Arrange
+      let config =
+        RuntimeConfig(
+          ..settings("one", current_schema),
+          run_isolation_probe: exposed,
+        )
+      let assert Ok(name) = named_definition(config)
+      let assert Error(_) = local_runtime(name)
+
+      // Act
+      let actual = locate_runtime(name)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RuntimeNotFound)))
+      |> or_fail_with("A failed isolation check cannot leave a visible runtime")
+    }),
+    it("report that a tenant cannot read its own test row", fn() {
+      // Act
+      let actual = preflight(Ok(Unsafe(HiddenProbe)))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(IsolationFailed(HiddenProbe))))
+      |> or_fail_with("A hidden probe cannot establish isolation")
+    }),
+    it("refuse an inactive owner policy", fn() {
+      // Act
+      let actual = preflight(Ok(Unsafe(InactivePolicy)))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(IsolationFailed(InactivePolicy))))
+      |> or_fail_with("The owner must also be subject to the tenant policy")
+    }),
+    it("preserve an isolation adapter failure", fn() {
+      // Arrange
+      let failure = problem(OwnershipLost)
+
+      // Act
+      let actual = preflight(Error(failure))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure))
+      |> or_fail_with("A failed probe cannot be treated as success")
+    }),
+    it("repeat the isolation check on a hosted restart", fn() {
+      // Act
+      let actual = restart_after_exposure()
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        "Another tenant could read the probe",
+        Error(problem(RuntimeNotFound)),
+      ))
+      |> or_fail_with("Old probe success cannot authorize a new supervisor")
     }),
     it("reject a stale installed schema", fn() {
       // Act
@@ -287,6 +395,7 @@ pub fn tests() -> TestSuite {
           agents,
           Nil,
           unexpected,
+          unexpected_probe,
           RestartPolicy(1, 3),
           RegistryShutdown(7),
         )
@@ -608,7 +717,39 @@ fn invalid(
   restart: RestartPolicy,
   shutdown: RegistryShutdown,
 ) -> Result(Registry(Nil), Error(AgentError)) {
-  runtime_preflight(create_config(), Nil, unexpected, restart, shutdown)
+  runtime_preflight(
+    create_config(),
+    Nil,
+    unexpected,
+    unexpected_probe,
+    restart,
+    shutdown,
+  )
+}
+
+fn healthy(_: services) -> Result(Isolation, Error(AgentError)) {
+  Ok(Isolated)
+}
+
+fn exposed(_: Nil) -> Result(Isolation, Error(AgentError)) {
+  Ok(Unsafe(ExposedProbe))
+}
+
+fn unexpected_probe(_: services) -> Result(Isolation, Error(AgentError)) {
+  panic as "Settings, registration and schema checks must run before the isolation probe"
+}
+
+fn preflight(
+  observation: Result(Isolation, Error(AgentError)),
+) -> Result(Registry(Nil), Error(AgentError)) {
+  runtime_preflight(
+    create_config(),
+    Nil,
+    current_schema,
+    fn(_) { observation },
+    RestartPolicy(1, 3),
+    RegistryShutdown(7),
+  )
 }
 
 fn unexpected(_services: Nil) -> Result(Int, Error(AgentError)) {
@@ -620,6 +761,7 @@ fn check_schema(version: Int) -> Result(Registry(Int), Error(AgentError)) {
     create_config(),
     version,
     Ok,
+    healthy,
     RestartPolicy(0, 1),
     RegistryShutdown(0),
   )
@@ -642,7 +784,14 @@ fn settings(
       definition: text_definition(DefinitionVersion(version)),
     )
     |> add_provider(adapter())
-  RuntimeConfig(agents, Nil, reader, RestartPolicy(1, 3), RegistryShutdown(7))
+  RuntimeConfig(
+    agents,
+    Nil,
+    reader,
+    healthy,
+    RestartPolicy(1, 3),
+    RegistryShutdown(7),
+  )
 }
 
 fn single(version: String) -> Registry(Nil) {
@@ -652,6 +801,7 @@ fn single(version: String) -> Registry(Nil) {
       config.agents,
       config.services,
       config.load_schema_version,
+      config.run_isolation_probe,
       config.restart,
       config.registry_shutdown,
     )
@@ -772,6 +922,33 @@ fn host_restart() -> #(String, Result(Runtime(Nil), Error(AgentError))) {
   let reader = schema_reader(schema_version)
   let assert Ok(name) =
     named_definition(settings("one", fn(_) { Ok(read_version(reader)) }))
+  restart_host(name, reader)
+}
+
+fn restart_after_exposure() -> #(
+  String,
+  Result(Runtime(Nil), Error(AgentError)),
+) {
+  let reader = schema_reader(schema_version)
+  let config =
+    RuntimeConfig(..settings("one", current_schema), run_isolation_probe: fn(_) {
+      observe_policy(reader)
+    })
+  let assert Ok(name) = named_definition(config)
+  restart_host(name, reader)
+}
+
+fn observe_policy(reader: Reference) -> Result(Isolation, Error(AgentError)) {
+  case read_version(reader) == schema_version {
+    True -> Ok(Isolated)
+    False -> Ok(Unsafe(ExposedProbe))
+  }
+}
+
+fn restart_host(
+  name: RuntimeName(Nil),
+  reader: Reference,
+) -> #(String, Result(Runtime(Nil), Error(AgentError))) {
   let assert Ok(outer) =
     new(strategy: OneForOne)
     |> restart_tolerance(intensity: 1, period: 3)

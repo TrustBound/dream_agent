@@ -954,13 +954,20 @@ Supply both supervision settings. The restart count and period in seconds contro
 
 Give the schema reader read access to `agent_schema_version`. Read the committed `version` on every start, including after a restart. Return a typed error if the read fails. The startup check never applies migrations.
 
+After validating the schema, the managed runtime calls `run_isolation_probe` before registration on each start. Use migration 27 and call `agent_probe_isolation` with a fresh UUID on a clean connection under the actual scoped role. The role needs permission to insert and read sessions. If protected queries use multiple roles or pools, check each one before reporting success. Keep this check out of standalone agent steps.
+
+The invoker function writes a synthetic session, verifies that its own organization can read it and then switches to a different organization. It deliberately reads by ID alone. It also checks forced row security on the session table. An inner rollback removes the test row and restores both settings. Keep the role and search path identical to ordinary operation. The probe checks the live session policy. Migration tests inspect all tenant tables.
+
+Map the database result `isolated` to `Isolated`, `hidden` to `Unsafe(HiddenProbe)`, `exposed` to `Unsafe(ExposedProbe)` and `inactive` to `Unsafe(InactivePolicy)`. Preserve database errors, missing results or decoding failures as typed errors. Never reuse an earlier success. A failure prevents registration and preserves its cause. Stop callers of the probe before rolling back migration 27.
+
 ### Validate managed startup before starting processes <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/runtime_preflight.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
 import dream_agent/config.{type Config, type Registry}
 import dream_agent/error.{type AgentError}
 import dream_agent/runtime.{
-  type RegistryShutdown, type RestartPolicy, RuntimeConfig, validate_runtime,
+  type Isolation, type RegistryShutdown, type RestartPolicy, RuntimeConfig,
+  validate_runtime,
 }
 import dream_errors.{type Error}
 
@@ -968,6 +975,7 @@ pub fn runtime_preflight(
   agents: Config(services),
   services: services,
   load_schema_version: fn(services) -> Result(Int, Error(AgentError)),
+  run_isolation_probe: fn(services) -> Result(Isolation, Error(AgentError)),
   restart: RestartPolicy,
   registry_shutdown: RegistryShutdown,
 ) -> Result(Registry(services), Error(AgentError)) {
@@ -975,6 +983,7 @@ pub fn runtime_preflight(
     agents:,
     services:,
     load_schema_version:,
+    run_isolation_probe:,
     restart:,
     registry_shutdown:,
   )

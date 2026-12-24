@@ -516,38 +516,49 @@ def main():
                           "fn request() -> ModelRequest { panic }")
         runtime_imports = (
             "import dream_agent/config.{create_config}\n"
-            "import dream_agent/runtime.{RuntimeConfig, RestartPolicy, RegistryShutdown}"
+            "import dream_agent/runtime.{Isolated, RuntimeConfig, RestartPolicy, RegistryShutdown}"
         )
+        expect_type_error(copy, "a runtime without an isolation probe",
+                          'RuntimeConfig(agents: create_config(), services: Nil, '
+                          'load_schema_version: fn(_) { Ok(1) }, '
+                          'restart: RestartPolicy(1, 2), registry_shutdown: RegistryShutdown(3))',
+                          ["Incorrect arity", " - run_isolation_probe"], runtime_imports)
         expect_type_error(copy, "a runtime missing its restart policy",
                           'RuntimeConfig(agents: create_config(), services: Nil, '
                           'load_schema_version: fn(_) { Ok(1) }, '
+                          'run_isolation_probe: fn(_) { Ok(Isolated) }, '
                           'registry_shutdown: RegistryShutdown(3))',
                           ["Incorrect arity", " - restart"], runtime_imports)
         expect_type_error(copy, "a runtime missing its registry shutdown policy",
                           'RuntimeConfig(agents: create_config(), services: Nil, '
                           'load_schema_version: fn(_) { Ok(1) }, '
+                          'run_isolation_probe: fn(_) { Ok(Isolated) }, '
                           'restart: RestartPolicy(1, 2))',
                           ["Incorrect arity", " - registry_shutdown"], runtime_imports)
         expect_type_error(copy, "a runtime with services incompatible with its agents",
                           'let agents: config.Config(Int) = create_config()\n'
                           '  RuntimeConfig(agents:, services: Nil, '
                           'load_schema_version: fn(_) { Ok(1) }, '
+                          'run_isolation_probe: fn(_) { Ok(Isolated) }, '
                           'restart: RestartPolicy(1, 2), registry_shutdown: RegistryShutdown(3))',
                           ["Type mismatch", "Int", "Nil"], runtime_imports)
         expect_type_error(copy, "a schema reader for the wrong application services",
                           'RuntimeConfig(agents: create_config(), services: Nil, '
                           'load_schema_version: fn(_services: Int) { Ok(1) }, '
+                          'run_isolation_probe: fn(_) { Ok(Isolated) }, '
                           'restart: RestartPolicy(1, 2), registry_shutdown: RegistryShutdown(3))',
                           ["Type mismatch", "Int", "Nil"], runtime_imports)
         expect_type_error(copy, "an untyped schema read failure",
                           'RuntimeConfig(agents: create_config(), services: Nil, '
                           'load_schema_version: fn(_) { Error("unavailable") }, '
+                          'run_isolation_probe: fn(_) { Ok(Isolated) }, '
                           'restart: RestartPolicy(1, 2), registry_shutdown: RegistryShutdown(3))',
                           ["Type mismatch", "AgentError", "String"], runtime_imports)
         expect_type_error(copy, "a restart policy passed as a registry shutdown policy",
                           'let restart = RestartPolicy(1, 2)\n'
                           '  RuntimeConfig(agents: create_config(), services: Nil, '
                           'load_schema_version: fn(_) { Ok(1) }, '
+                          'run_isolation_probe: fn(_) { Ok(Isolated) }, '
                           'restart:, registry_shutdown: restart)',
                           ["Type mismatch", "RestartPolicy", "RegistryShutdown"], runtime_imports)
         expect_type_error(copy, "a runtime name for incompatible services",

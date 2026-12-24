@@ -4,12 +4,14 @@
 import dream_agent/config.{type Config, type Registry, validate_config}
 import dream_agent/error.{type AgentError, format_error}
 import dream_agent/failure.{
-  InvalidRegistryShutdown, InvalidRestartCount, InvalidRestartPeriod,
+  type IsolationFault, InvalidRegistryShutdown, InvalidRestartCount,
+  InvalidRestartPeriod,
 }
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/migration.{validate_schema}
 import dream_agent/outcome.{
-  ConfigInvalid, RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed,
+  ConfigInvalid, IsolationFailed, RuntimeNotFound, RuntimeStartFailed,
+  RuntimeStopFailed,
 }
 import dream_errors.{type Error, get_cause}
 import gleam/dynamic.{type Dynamic}
@@ -43,7 +45,16 @@ pub type RegistryShutdown {
   RegistryShutdown(milliseconds: Int)
 }
 
-/// The harness supplies its services, schema reader and both policies.
+/// The trusted adapter runs the database probe with the effective role
+/// used by protected queries. A database error remains a typed error.
+pub type Isolation {
+  /// The first tenant saw the test row and the second could not.
+  Isolated
+  /// The database could not demonstrate the required separation.
+  Unsafe(fault: IsolationFault)
+}
+
+/// The harness supplies its services, storage checks and supervisor policies.
 /// The reader must check the installed schema without applying migrations.
 pub type RuntimeConfig(services) {
   /// Keep the services and the agent tools on the same application type.
@@ -51,6 +62,7 @@ pub type RuntimeConfig(services) {
     agents: Config(services),
     services: services,
     load_schema_version: fn(services) -> Result(Int, Error(AgentError)),
+    run_isolation_probe: fn(services) -> Result(Isolation, Error(AgentError)),
     restart: RestartPolicy,
     registry_shutdown: RegistryShutdown,
   )
@@ -76,7 +88,8 @@ type Startup(services) =
   Result(Runtime(services), Error(AgentError))
 
 /// Preflight the supervisor settings and agent registrations before reading
-/// the schema. Recheck on each supervisor start. No processes start here.
+/// the schema and exercising tenant isolation. Recheck on each runtime
+/// start. No processes start here.
 ///
 /// ### Validate managed startup before starting processes <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/runtime_preflight.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
@@ -84,7 +97,8 @@ type Startup(services) =
 /// import dream_agent/config.{type Config, type Registry}
 /// import dream_agent/error.{type AgentError}
 /// import dream_agent/runtime.{
-///   type RegistryShutdown, type RestartPolicy, RuntimeConfig, validate_runtime,
+///   type Isolation, type RegistryShutdown, type RestartPolicy, RuntimeConfig,
+///   validate_runtime,
 /// }
 /// import dream_errors.{type Error}
 ///
@@ -92,6 +106,7 @@ type Startup(services) =
 ///   agents: Config(services),
 ///   services: services,
 ///   load_schema_version: fn(services) -> Result(Int, Error(AgentError)),
+///   run_isolation_probe: fn(services) -> Result(Isolation, Error(AgentError)),
 ///   restart: RestartPolicy,
 ///   registry_shutdown: RegistryShutdown,
 /// ) -> Result(Registry(services), Error(AgentError)) {
@@ -99,6 +114,7 @@ type Startup(services) =
 ///     agents:,
 ///     services:,
 ///     load_schema_version:,
+///     run_isolation_probe:,
 ///     restart:,
 ///     registry_shutdown:,
 ///   )
@@ -279,7 +295,12 @@ fn validate_installation(
   config: RuntimeConfig(services),
 ) -> Result(Nil, Error(AgentError)) {
   use installed <- try(config.load_schema_version(config.services))
-  validate_schema(installed)
+  use Nil <- try(validate_schema(installed))
+  use isolation <- try(config.run_isolation_probe(config.services))
+  case isolation {
+    Isolated -> Ok(Nil)
+    Unsafe(fault) -> Error(create_error(IsolationFailed(fault)))
+  }
 }
 
 fn validate_restart(policy: RestartPolicy) -> Result(Nil, Error(AgentError)) {

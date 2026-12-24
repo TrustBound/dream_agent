@@ -2,13 +2,14 @@
 
 import dream_agent/failure.{
   type ProviderFailure, ConnectionFailed, DestinationNotWritten,
-  DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, FolderNotRead,
-  FutureMigration, InvalidCopyCommand, InvalidCrashThreshold,
-  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
-  InvalidRequest, InvalidRestartCount, InvalidRestartPeriod,
-  InvalidTokenMeasurement, InvalidTokenThreshold, MissingExecution, Overloaded,
-  PackageNotFound, ProviderMismatch, ScriptExhausted, ScriptStopped,
-  SourceNotRead, StateMismatch, TimestampInUse, UnexpectedRequest,
+  DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, ExposedProbe,
+  FolderNotRead, FutureMigration, HiddenProbe, InactivePolicy,
+  InvalidCopyCommand, InvalidCrashThreshold, InvalidReadCapacity,
+  InvalidRecentCount, InvalidRegistryShutdown, InvalidRequest,
+  InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
+  InvalidTokenThreshold, MissingExecution, Overloaded, PackageNotFound,
+  ProviderMismatch, ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch,
+  TimestampInUse, UnexpectedRequest,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -18,10 +19,10 @@ import dream_agent/outcome.{
   DecisionChanged, DecisionClosed, DecisionNotFound, DefinitionUnavailable,
   EditDoesNotFit, ExposureUnbounded, FeedMismatch, HistoryDenied,
   InvalidAllowance, InvalidRateHeader, InvalidStepReply, InvalidUsage,
-  LimitReached, MessageInvalid, MigrationConflict, ModelStepMismatch,
-  ModelStepUnavailable, OutputPending, OwnershipLost, PlaybackExhausted,
-  PlaybackKeyConflict, PlaybackStopped, PriceNotSet, ProviderFailed,
-  ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
+  IsolationFailed, LimitReached, MessageInvalid, MigrationConflict,
+  ModelStepMismatch, ModelStepUnavailable, OutputPending, OwnershipLost,
+  PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped, PriceNotSet,
+  ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
   RealModelCallRefused, ReceiptConflict, RecordingMismatch, RepeatedRateHeader,
   RunChanged, RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
   RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
@@ -135,6 +136,12 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Failed("Cannot read a packaged migration", error)
     CopyFailed(DestinationNotWritten(_, _)) ->
       Failed("Cannot create the application migration", error)
+    IsolationFailed(HiddenProbe) ->
+      Failed("Tenant could not read its own probe", error)
+    IsolationFailed(ExposedProbe) ->
+      Failed("Another tenant could read the probe", error)
+    IsolationFailed(InactivePolicy) ->
+      Failed("Tenant row security is not enforced", error)
     SchemaOutOfDate(_, _) -> Failed("Storage schema is out of date", error)
     DefinitionUnavailable -> Failed("Definition unavailable", error)
     HistoryDenied(_) -> Failed("History access denied", error)
