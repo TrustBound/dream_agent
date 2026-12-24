@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Initialize legacy MCP connections and send reviewed responses on the originating connection. Handle new protocol states and incoming elicitation requests in exhaustive matches.
 - Install migration 41 to default new sessions to shared input ordering and preserve the session choice across agent handoffs.
 - Install migration 40 for transactional cancellation, explicit resume and correlated tool evidence. Grant journal writers read access to `agent_run_controls` in the migration transaction before writers resume.
 - Install migration 39 for scoped stand-in grant storage. Use `agent_apply_stand_in` for audited consent changes and `agent_require_stand_in` to check the exact grant in the current transaction.

@@ -184,6 +184,19 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a wire ID substituted for an elicitation handle",
+                          'save_legacy_answer(TextId("request"), Decline)',
+                          ["Type mismatch", "Elicitation", "RpcId"],
+                          "import dream_agent/mcp.{Decline, save_legacy_answer}\n"
+                          "import dream_agent/identity.{TextId}")
+        expect_type_error(copy, "a model reply substituted for a reviewed MCP decision",
+                          'fn(request: Elicitation) { save_legacy_answer(request, "yes") }',
+                          ["Type mismatch", "LegacyAnswer", "String"],
+                          "import dream_agent/mcp.{type Elicitation, save_legacy_answer}")
+        expect_type_error(copy, "a transport substituted for a legacy client session",
+                          'fn(transport: Transport, probe: Discovery) { start_initialization(transport, probe) }',
+                          ["Type mismatch", "Session", "Transport"],
+                          "import dream_agent/mcp.{type Discovery, type Transport, start_initialization}")
         expect_type_error(copy, "a raw call substituted for MCP discovery",
                           'fn(session: Session, raw: Call) { start_discovery(session, raw) }',
                           ["Type mismatch", "Discovery", "Call"],

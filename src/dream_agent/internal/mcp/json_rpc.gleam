@@ -59,6 +59,13 @@ pub fn serialize_request(
 @external(erlang, "dream_agent_rpc_ffi", "parse_document")
 pub fn parse_document(document: String) -> Result(Dynamic, McpFailure)
 
+pub fn id_to_json(id: RpcId) -> Json {
+  case id {
+    IntegerId(number) -> json_int(number)
+    TextId(text) -> json_string(text)
+  }
+}
+
 fn validate_field(
   value: Dynamic,
   decoder: Decoder(a),
@@ -140,12 +147,5 @@ fn parse_remote_failure(value: Dynamic) -> Result(Packet, McpFailure) {
   case fault.id {
     None -> Error(reason)
     Some(id) -> Ok(Response(id, Error(reason)))
-  }
-}
-
-fn id_to_json(id: RpcId) -> Json {
-  case id {
-    IntegerId(number) -> json_int(number)
-    TextId(text) -> json_string(text)
   }
 }
