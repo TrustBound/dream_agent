@@ -6,25 +6,28 @@ import dream_agent/agent.{
   type AgentBinding, add_tool, agent, create_binding, model,
 }
 import dream_agent/config.{
-  type Pin, Codec, Definition, Pin, add_agent, add_provider, create_config,
-  validate_config,
+  type Pin, Codec, Definition, Pin, StoredInput, add_agent, add_provider,
+  create_config, validate_config,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/execution.{
-  type ActionBinding, type ReturnWhen, type Run, type RunRequest, type RunStore,
-  type Submission, ActionBinding, ExistingSession, NewSession, OnFinish,
-  OnPauseOrFinish, PerSourceOrder, Run, RunStore, SharedOrder, StartCommand,
-  Submission, add_action, add_parts, create_request, create_run, run_next_step,
-  set_goal, set_input, set_session, set_session_order,
+  type Acceptance, type ActionBinding, type InputKey, type InputSource,
+  type RecordedInput, type ReturnWhen, type Run, type RunRequest, type RunStore,
+  type Submission, Acceptance, ActionBinding, ExistingSession, InputKey,
+  InputSource, NewSession, OnFinish, OnPauseOrFinish, PerSourceOrder,
+  RecordedInput, Run, RunStore, SharedOrder, StartCommand, Submission,
+  add_action, add_parts, create_continuation, create_request, create_run,
+  run_next_step, set_budget, set_goal, set_input, set_limits, set_session,
+  set_session_order, set_source,
 }
 import dream_agent/goal.{
   Achieved, Assessment, EvidenceRef, GoalRef, NotAssessed, PartiallyAchieved,
   RequirementRef, RequirementResult, Unknown, Unmet,
 }
 import dream_agent/identity.{
-  type RunId, DefinitionVersion, RunId, RunVersion, SessionId,
+  type RunId, type SessionId, DefinitionVersion, RunId, RunVersion, SessionId,
 }
 import dream_agent/limit.{
   CountUnfinished, HelperBudget, RequestCap, ResolvedControls, Shape,
@@ -33,22 +36,25 @@ import dream_agent/limit.{
 import dream_agent/message.{UserText}
 import dream_agent/outcome.{
   type Driver, type Reason, type RunStatus, Automatic, BudgetNotSet, Cancelled,
-  Completed, Failed, Finished, HistoryDenied, Manual, OwnershipLost,
-  ProviderTurn, Ready, RunChanged, RunFinished, RunNotFound, Running, TextOutput,
-  ToolBindingMismatch, UnknownAgent, Waiting,
+  Completed, DefinitionUnavailable, Failed, Finished, HistoryDenied, Manual,
+  OwnershipLost, ProviderTurn, Ready, RunChanged, RunFinished, RunNotFound,
+  Running, StoredInputInvalid, TextOutput, ToolBindingMismatch, UnknownAgent,
+  Waiting,
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/tool.{get_definition, set_strict_input}
 import dream_errors.{type Error}
 import dream_uuid.{max, namespace_dns, namespace_oid, namespace_url, nil}
-import gleam/dynamic/decode
-import gleam/json.{string}
+import gleam/dynamic/decode.{success}
+import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
+import gleam/json.{UnexpectedEndOfInput, string}
 import gleam/option.{type Option, None, Some}
-import gleam/result
+import gleam/result.{try}
 import snippets/adapter.{adapter}
 import snippets/automatic_run.{automatic_run}
 import snippets/bound_request.{bound_request}
 import snippets/calculator.{calculator}
+import snippets/continued_session.{continued_session}
 import snippets/echo_tool.{echo_tool}
 import snippets/manual_run.{manual_run}
 import snippets/observe_run.{observe_run}
@@ -56,14 +62,692 @@ import snippets/pause_run.{pause_run}
 import snippets/read_assessment.{read_assessment}
 import snippets/read_run.{read_run}
 import snippets/ready_request.{ready_request}
-import snippets/registered.{text_definition}
+import snippets/registered.{registered, text_definition}
 
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 
+type Transcript {
+  Transcript(
+    history: List(#(InputSource, String, RunId)),
+    receipt: Option(Acceptance),
+  )
+}
+
 pub fn tests() -> TestSuite {
   describe("Managed run commands", [
+    it("continue the authorized input without replacing its source", fn() {
+      // Arrange
+      let stored = Run(..manual(), order: PerSourceOrder)
+      let store = RunStore(..commands(stored), accept: accept_continuation)
+
+      // Act
+      let actual = create_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(stored))
+      |> or_fail_with(
+        "Expected the operation to continue the authorized input without replacing its source",
+      )
+    }),
+    it("select the final target before looking up a stored input", fn() {
+      // Arrange
+      let stored = Run(..manual(), order: PerSourceOrder)
+      let store = RunStore(..commands(stored), accept: accept_continuation)
+      let selected =
+        create_continuation(SessionId(nil), agent: binding())
+        |> set_session(SessionId(max))
+        |> set_source(key().source)
+        |> set_limits(create_limits() |> set_max_turns(10))
+        |> set_budget(create_budget(RequestCap(4)))
+
+      // Act
+      let actual = create_run(selected, store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(stored))
+      |> or_fail_with(
+        "Expected the operation to select the final target before looking up a stored input",
+      )
+    }),
+    it(
+      "use a registered historical version on a fork after a new version becomes active",
+      fn() {
+        // Arrange
+        let assert Ok(registry) =
+          registered(
+            binding(),
+            binding(),
+            adapter(),
+            current: DefinitionVersion("two"),
+            prior: pin().version,
+          )
+        let snapshot = Run(..automatic(), order: PerSourceOrder)
+        let store =
+          RunStore(..commands(snapshot), registry:, accept: accept_continuation)
+
+        // Act
+        let actual = automatic_run(continuation(), store, by: caller())
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(RunId(nil)))
+        |> or_fail_with(
+          "Expected the operation to use a registered historical version on a fork after a new version becomes active",
+        )
+      },
+    ),
+    it("decode a numeric continuation without a text placeholder", fn() {
+      // Arrange
+      let codec = Codec(json.int, decode.int)
+      let saved =
+        RecordedInput(
+          key(),
+          SharedOrder,
+          StoredInput(pin(), "42"),
+          Definition(pin().version, codec, codec),
+        )
+      let store =
+        RunStore(..number_commands(), recording: fn(_, _, _) { Ok(saved) })
+      let selected =
+        create_continuation(SessionId(max), agent: numeric())
+        |> set_limits(create_limits() |> set_max_turns(10))
+        |> set_budget(create_budget(RequestCap(4)))
+
+      // Act
+      let actual = create_run(selected, store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(manual()))
+      |> or_fail_with(
+        "Expected the operation to decode a numeric continuation without a text placeholder",
+      )
+    }),
+    it("check permission again before rereading an earlier input", fn() {
+      // Arrange
+      let store = commands(manual())
+
+      // Act
+      let actual =
+        create_run(continuation(), store, by: Principal("pat", "studio", []))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(HistoryDenied("private"))))
+      |> or_fail_with(
+        "Expected the operation to check permission again before rereading an earlier input",
+      )
+    }),
+    it("preserve a refusal when the recorded body is no longer available", fn() {
+      // Arrange
+      let store =
+        RunStore(..commands(manual()), recording: fn(_, _, _) {
+          Error(problem_without_run(HistoryDenied("removed")))
+        })
+
+      // Act
+      let actual = create_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(HistoryDenied("removed"))))
+      |> or_fail_with(
+        "Expected the operation to preserve a refusal when the recorded body is no longer available",
+      )
+    }),
+    it("reject a recorded input from another organization", fn() {
+      // Arrange
+      let saved =
+        RecordedInput(
+          ..original(),
+          key: InputKey(..original().key, organization: "elsewhere"),
+        )
+      let store = continue_store(manual(), saved)
+
+      // Act
+      let actual = create_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to reject a recorded input from another organization",
+      )
+    }),
+    it("reject a recorded input from another session", fn() {
+      // Arrange
+      let saved =
+        RecordedInput(
+          ..original(),
+          key: InputKey(..original().key, session: SessionId(nil)),
+        )
+      let store = continue_store(manual(), saved)
+
+      // Act
+      let actual = create_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to reject a recorded input from another session",
+      )
+    }),
+    it("refuse the wrong stored agent before interpreting its input", fn() {
+      // Arrange
+      let saved =
+        RecordedInput(
+          ..original(),
+          value: StoredInput(Pin(create_agent_ref(max), pin().version), ""),
+        )
+      let store = continue_store(manual(), saved)
+
+      // Act
+      let actual = create_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(DefinitionUnavailable)))
+      |> or_fail_with(
+        "Expected the operation to refuse the wrong stored agent before interpreting its input",
+      )
+    }),
+    it("refuse the wrong decoder even at a registered version", fn() {
+      // Arrange
+      let saved =
+        RecordedInput(
+          ..original(),
+          definition: Definition(
+            ..original().definition,
+            input: Codec(json.string, success("false")),
+          ),
+        )
+      let store = continue_store(manual(), saved)
+
+      // Act
+      let actual = create_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(DefinitionUnavailable)))
+      |> or_fail_with(
+        "Expected the operation to refuse the wrong decoder even at a registered version",
+      )
+    }),
+    it("return the stored decoding error before admission", fn() {
+      // Arrange
+      let saved = RecordedInput(..original(), value: StoredInput(pin(), ""))
+      let store = continue_store(manual(), saved)
+
+      // Act
+      let actual = create_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem_without_run(StoredInputInvalid(UnexpectedEndOfInput))),
+      )
+      |> or_fail_with(
+        "Expected the operation to return the stored decoding error before admission",
+      )
+    }),
+    it("refuse to continue an unavailable version", fn() {
+      // Arrange
+      let saved =
+        RecordedInput(
+          ..original(),
+          value: StoredInput(Pin(pin().agent, DefinitionVersion("gone")), ""),
+        )
+      let store = continue_store(manual(), saved)
+
+      // Act
+      let actual = create_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(DefinitionUnavailable)))
+      |> or_fail_with(
+        "Expected the operation to refuse to continue an unavailable version",
+      )
+    }),
+    it(
+      "reject a change to a continuing session's effective order before admission",
+      fn() {
+        // Arrange
+        let store = commands(manual())
+
+        // Act
+        let actual =
+          create_run(
+            set_session_order(continuation(), SharedOrder),
+            store,
+            by: caller(),
+          )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem_without_run(RunChanged)))
+        |> or_fail_with(
+          "Expected the operation to reject a change to a continuing session's effective order before admission",
+        )
+      },
+    ),
+    it("reject a store that changes the recorded order during acceptance", fn() {
+      // Arrange
+      let store = continue_store(manual(), original())
+
+      // Act
+      let actual = create_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to reject a store that changes the recorded order during acceptance",
+      )
+    }),
+    it("preserve a revocation at the final acceptance check", fn() {
+      // Arrange
+      let store =
+        RunStore(..commands(manual()), accept: fn(_, _) {
+          Error(problem_without_run(HistoryDenied("revoked")))
+        })
+
+      // Act
+      let actual = create_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(HistoryDenied("revoked"))))
+      |> or_fail_with(
+        "Expected the operation to preserve a revocation at the final acceptance check",
+      )
+    }),
+    it("recognize redelivery before reading the original input again", fn() {
+      // Arrange
+      let store = with_receipt(accepted())
+
+      // Act
+      let actual = automatic_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RunId(nil)))
+      |> or_fail_with(
+        "Expected the operation to recognize redelivery before reading the original input again",
+      )
+    }),
+    it("return the same acceptance for a repeated follow-up", fn() {
+      // Arrange
+      let store = with_receipt(accepted())
+
+      // Act
+      let actual = automatic_run(follow_up(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RunId(nil)))
+      |> or_fail_with(
+        "Expected the operation to return the same acceptance for a repeated follow-up",
+      )
+    }),
+    it("trace a repeated delivery through its original run after handoff", fn() {
+      // Arrange
+      let next =
+        Run(
+          ..changed(automatic(), finished()),
+          pin: Pin(create_agent_ref(max), DefinitionVersion("two")),
+        )
+      let store =
+        RunStore(..with_receipt(accepted()), await: fn(_, _, _, _) { Ok(next) })
+
+      // Act
+      let actual =
+        observe_run(follow_up(), store, by: caller(), return_when: OnFinish)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(next))
+      |> or_fail_with(
+        "Expected the operation to trace a repeated delivery through its original run after handoff",
+      )
+    }),
+    it("deny an earlier receipt when the caller loses access", fn() {
+      // Arrange
+      let store =
+        RunStore(..commands(automatic()), receipt: fn(_, _, _) {
+          Error(problem_without_run(HistoryDenied("revoked")))
+        })
+
+      // Act
+      let actual = automatic_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(HistoryDenied("revoked"))))
+      |> or_fail_with(
+        "Expected the operation to deny an earlier receipt when the caller loses access",
+      )
+    }),
+    it("reject a receipt for a different source with the same identifier", fn() {
+      // Arrange
+      let store =
+        with_receipt(
+          Acceptance(
+            ..accepted(),
+            key: InputKey(..key(), source: InputSource("other", "delivery")),
+          ),
+        )
+
+      // Act
+      let actual = automatic_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to reject a receipt for a different source with the same identifier",
+      )
+    }),
+    it(
+      "reject a receipt for a second intentional input from the same source",
+      fn() {
+        // Arrange
+        let store =
+          with_receipt(
+            Acceptance(
+              ..accepted(),
+              key: InputKey(..key(), source: InputSource("topic", "second")),
+            ),
+          )
+
+        // Act
+        let actual = automatic_run(continuation(), store, by: caller())
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem_without_run(RunChanged)))
+        |> or_fail_with(
+          "Expected the operation to reject a receipt for a second intentional input from the same source",
+        )
+      },
+    ),
+    it("refuse a receipt issued to a different agent", fn() {
+      // Arrange
+      let store =
+        with_receipt(
+          Acceptance(
+            ..accepted(),
+            initial: Run(
+              ..automatic(),
+              pin: Pin(create_agent_ref(max), pin().version),
+            ),
+          ),
+        )
+
+      // Act
+      let actual = automatic_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to refuse a receipt issued to a different agent",
+      )
+    }),
+    it("refuse a receipt for a different goal", fn() {
+      // Arrange
+      let store =
+        with_receipt(
+          Acceptance(
+            ..accepted(),
+            initial: Run(..automatic(), goal: Some(GoalRef(max))),
+          ),
+        )
+
+      // Act
+      let actual = automatic_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to refuse a receipt for a different goal",
+      )
+    }),
+    it("refuse a receipt that names different actions", fn() {
+      // Arrange
+      let store =
+        with_receipt(
+          Acceptance(
+            ..accepted(),
+            initial: Run(..automatic(), actions: actions()),
+          ),
+        )
+
+      // Act
+      let actual = automatic_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to refuse a receipt that names different actions",
+      )
+    }),
+    it("reject a receipt for another principal", fn() {
+      // Arrange
+      let store = with_receipt(Acceptance(..accepted(), person: "pat"))
+
+      // Act
+      let actual = automatic_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to reject a receipt for another principal",
+      )
+    }),
+    it("reject a receipt from a different tenant", fn() {
+      // Arrange
+      let store =
+        with_receipt(
+          Acceptance(
+            ..accepted(),
+            initial: Run(..automatic(), organization: "other"),
+          ),
+        )
+
+      // Act
+      let actual = automatic_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to reject a receipt from a different tenant",
+      )
+    }),
+    it("reject a receipt from a different session", fn() {
+      // Arrange
+      let store =
+        with_receipt(
+          Acceptance(
+            ..accepted(),
+            initial: Run(..automatic(), session_id: SessionId(nil)),
+          ),
+        )
+
+      // Act
+      let actual = automatic_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to reject a receipt from a different session",
+      )
+    }),
+    it("preserve the original driver's identity on redelivery", fn() {
+      // Arrange
+      let store = with_receipt(Acceptance(..accepted(), initial: manual()))
+
+      // Act
+      let actual = automatic_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to preserve the original driver's identity on redelivery",
+      )
+    }),
+    it("require an acceptance snapshot that fits its driver", fn() {
+      // Arrange
+      let store =
+        with_receipt(
+          Acceptance(..accepted(), initial: Run(..automatic(), status: Ready)),
+        )
+
+      // Act
+      let actual = automatic_run(continuation(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to require an acceptance snapshot that fits its driver",
+      )
+    }),
+    it("verify the expected order before replaying an acceptance", fn() {
+      // Arrange
+      let store = with_receipt(accepted())
+
+      // Act
+      let actual =
+        automatic_run(
+          set_session_order(follow_up(), PerSourceOrder),
+          store,
+          by: caller(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to verify the expected order before replaying an acceptance",
+      )
+    }),
+    it("trace a new follow-up to its session and authenticated principal", fn() {
+      // Arrange
+      let store =
+        RunStore(
+          ..commands(automatic()),
+          receipt: fn(_, incoming, person) { check_source(incoming, person) },
+          accept: accept_follow_up,
+        )
+
+      // Act
+      let actual = automatic_run(follow_up(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RunId(nil)))
+      |> or_fail_with(
+        "Expected the operation to trace a new follow-up to its session and authenticated principal",
+      )
+    }),
+    it("preserve the intended action order in a matching acceptance", fn() {
+      // Arrange
+      let store =
+        with_receipt(
+          Acceptance(
+            ..accepted(),
+            initial: Run(..automatic(), actions: actions()),
+          ),
+        )
+      let selected =
+        follow_up()
+        |> add_action(ActionRef(namespace_dns), tool: echo_tool())
+        |> add_action(ActionRef(namespace_oid), tool: echo_tool())
+
+      // Act
+      let actual = automatic_run(selected, store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RunId(nil)))
+      |> or_fail_with(
+        "Expected the operation to preserve the intended action order in a matching acceptance",
+      )
+    }),
+    it(
+      "preserve the transcript and append one attributed follow-up across redelivery",
+      fn() {
+        // Arrange
+        let expected =
+          Transcript(
+            [
+              #(key().source, "hello", RunId(nil)),
+              #(original().key.source, "earlier", RunId(max)),
+            ],
+            Some(accepted()),
+          )
+        let after =
+          Run(
+            ..changed(automatic(), finished()),
+            pin: Pin(create_agent_ref(max), DefinitionVersion("two")),
+          )
+
+        // Act
+        let actual = trace_delivery()
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(Ok(RunId(nil)), Ok(after), expected))
+        |> or_fail_with(
+          "Expected the operation to preserve the transcript and append one attributed follow-up across redelivery",
+        )
+      },
+    ),
     it("return a completed run with no goal and no assessment", fn() {
       // Arrange
       let store = commands(automatic())
@@ -1188,6 +1872,193 @@ pub fn tests() -> TestSuite {
   ])
 }
 
+fn key() -> InputKey {
+  InputKey("studio", SessionId(max), InputSource("topic", "delivery"))
+}
+
+fn continuation() -> RunRequest(String, String, String) {
+  continued_session(SessionId(max), agent: binding(), source: key().source)
+  |> set_limits(create_limits() |> set_max_turns(10))
+  |> set_budget(create_budget(RequestCap(4)))
+}
+
+fn original() -> RecordedInput(String, String) {
+  RecordedInput(
+    InputKey("studio", SessionId(max), InputSource("chat", "original")),
+    PerSourceOrder,
+    StoredInput(pin(), "\"hello\""),
+    text_definition(pin().version),
+  )
+}
+
+fn recording(
+  _snapshot: Run,
+  session: SessionId,
+  person: Principal,
+) -> Result(RecordedInput(String, String), Error(AgentError)) {
+  case #(session, person) == #(SessionId(max), caller()) {
+    True -> Ok(original())
+    False -> Error(problem_without_run(HistoryDenied("private")))
+  }
+}
+
+fn continue_store(
+  snapshot: Run,
+  record: RecordedInput(String, String),
+) -> RunStore(Run, String, String, String) {
+  RunStore(
+    ..commands(snapshot),
+    recording: fn(_, _, _) { Ok(record) },
+    accept: accept_continuation,
+  )
+}
+
+fn accept_continuation(
+  snapshot: Run,
+  submission: Submission(String, String, String),
+) -> Result(Run, Error(AgentError)) {
+  let expected = #(
+    StartCommand(binding(), "hello", caller()),
+    snapshot.pin.version,
+    ExistingSession(SessionId(max), Some(PerSourceOrder)),
+    Some(key().source),
+    Some(original().key.source),
+  )
+  let actual = #(
+    submission.command,
+    submission.version,
+    submission.target,
+    submission.source,
+    submission.previous,
+  )
+  case actual == expected {
+    True -> Ok(snapshot)
+    False -> Error(problem(OwnershipLost))
+  }
+}
+
+fn accepted() -> Acceptance {
+  Acceptance(key(), "lee", automatic())
+}
+
+fn with_receipt(record: Acceptance) -> RunStore(Run, String, String, String) {
+  RunStore(
+    ..commands(record.initial),
+    recording: fn(_, _, _) { panic as "Reopened an accepted input" },
+    receipt: fn(_, _, _) { Ok(Some(record)) },
+    accept: fn(_, _) { panic as "Repeated an accepted input" },
+  )
+}
+
+fn follow_up() -> RunRequest(String, String, String) {
+  request()
+  |> set_session(SessionId(max))
+  |> set_source(key().source)
+}
+
+fn check_source(
+  incoming: InputKey,
+  person: Principal,
+) -> Result(Option(Acceptance), Error(AgentError)) {
+  case #(incoming, person) == #(key(), caller()) {
+    True -> Ok(None)
+    False -> Error(problem(OwnershipLost))
+  }
+}
+
+fn accept_follow_up(
+  snapshot: Run,
+  submission: Submission(String, String, String),
+) -> Result(Run, Error(AgentError)) {
+  let expected = #(
+    StartCommand(binding(), "hello", caller()),
+    ExistingSession(SessionId(max), None),
+    Some(key().source),
+    None,
+  )
+  case
+    #(
+      submission.command,
+      submission.target,
+      submission.source,
+      submission.previous,
+    )
+    == expected
+  {
+    True -> Ok(snapshot)
+    False -> Error(problem(OwnershipLost))
+  }
+}
+
+fn trace_delivery() -> #(
+  Result(RunId, Error(AgentError)),
+  Result(Run, Error(AgentError)),
+  Transcript,
+) {
+  let journal = new_subject()
+  send(
+    journal,
+    Transcript([#(original().key.source, "earlier", RunId(max))], None),
+  )
+  let next =
+    Run(
+      ..changed(automatic(), finished()),
+      pin: Pin(create_agent_ref(max), DefinitionVersion("two")),
+    )
+  let store =
+    RunStore(
+      ..commands(automatic()),
+      receipt: fn(_, incoming, person) {
+        read_delivery(journal, incoming, person)
+      },
+      accept: fn(snapshot, submission) {
+        save_delivery(journal, snapshot, submission)
+      },
+      await: fn(_, first, _, _) { finish_delivery(first, next) },
+    )
+  let initial = automatic_run(follow_up(), store, by: caller())
+  let repeated =
+    observe_run(follow_up(), store, by: caller(), return_when: OnFinish)
+  #(initial, repeated, receive_forever(journal))
+}
+
+fn read_delivery(
+  journal: Subject(Transcript),
+  incoming: InputKey,
+  person: Principal,
+) -> Result(Option(Acceptance), Error(AgentError)) {
+  use _ <- try(check_source(incoming, person))
+  let log = receive_forever(journal)
+  send(journal, log)
+  Ok(log.receipt)
+}
+
+fn save_delivery(
+  journal: Subject(Transcript),
+  snapshot: Run,
+  submission: Submission(String, String, String),
+) -> Result(Run, Error(AgentError)) {
+  use run <- try(accept_follow_up(snapshot, submission))
+  let log = receive_forever(journal)
+  let assert Some(source) = submission.source
+  let record =
+    Acceptance(
+      InputKey(run.organization, run.session_id, source),
+      submission.command.by.id,
+      run,
+    )
+  let row = #(source, submission.command.input, run.id)
+  send(journal, Transcript([row, ..log.history], Some(record)))
+  Ok(run)
+}
+
+fn finish_delivery(first: Run, next: Run) -> Result(Run, Error(AgentError)) {
+  case first == accepted().initial {
+    True -> Ok(next)
+    False -> Error(problem(OwnershipLost))
+  }
+}
+
 fn caller() -> Principal {
   Principal("lee", "studio", ["reader"])
 }
@@ -1264,6 +2135,8 @@ fn commands(snapshot: Run) -> RunStore(Run, String, String, String) {
   RunStore(
     store: snapshot,
     registry:,
+    recording: recording,
+    receipt: fn(_, _, _) { Ok(None) },
     inherited: fn(_, _, _) {
       Ok([HelperBudget(max, create_budget(RequestCap(3)))])
     },
@@ -1294,6 +2167,8 @@ fn accept(
       None,
       [],
       [],
+      None,
+      None,
       None,
     )
   case submission == expected {
@@ -1375,6 +2250,8 @@ fn accept_bound(
       actions(),
       [UserText("first"), UserText("second"), UserText("last")],
       Some(string("private")),
+      None,
+      None,
     )
   case submission == expected {
     True -> Ok(snapshot)
@@ -1408,6 +2285,8 @@ fn number_commands() -> RunStore(Run, Nil, Int, Int) {
   RunStore(
     store: manual(),
     registry:,
+    recording: fn(_, _, _) { panic as "Unexpected stored input" },
+    receipt: fn(_, _, _) { panic as "Unexpected redelivery" },
     inherited: fn(_, _, _) { Ok([]) },
     accept: fn(snapshot, submission: Submission(Nil, Int, Int)) {
       case submission.command.input {

@@ -5,9 +5,9 @@ import dream_access.{type Principal}
 import dream_agent/action.{type ActionRef}
 import dream_agent/agent.{type AgentBinding, get_agent_ref}
 import dream_agent/config.{
-  type Controls, type Definition, type Pin, type Registry, StoredOutput,
-  create_controls, deserialize_output, find_active_pin, find_tools,
-  require_controls, require_definition,
+  type Controls, type Definition, type Pin, type Registry, type StoredInput,
+  StoredOutput, create_controls, deserialize_input, deserialize_output,
+  find_active_pin, find_tools, require_controls, require_definition,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
@@ -82,9 +82,9 @@ pub opaque type RunRequest(services, input, output) {
   /// Preserve the action and attachment order supplied by the caller.
   RunRequest(
     agent: AgentBinding(services, input, output),
-    input: input,
+    input: InputSelection(input),
     controls: Controls,
-    session: Option(SessionId),
+    source: Option(InputSource),
     order: Option(SessionOrder),
     goal: Option(GoalRef),
     actions: List(#(ActionRef, Tool(services))),
@@ -119,6 +119,50 @@ pub type Run {
   )
 }
 
+/// A trusted delivery identity. Equal bodies can have different identities.
+pub type InputSource {
+  /// Keep the source namespace separate from the identifier it assigned.
+  InputSource(source: String, id: String)
+}
+
+/// A delivery belongs to a session even when the active agent changes.
+pub type InputKey {
+  /// Resolve the organization from the authenticated caller.
+  InputKey(organization: String, session: SessionId, source: InputSource)
+}
+
+/// A store must recheck access to this receipt on every redelivery.
+pub type Acceptance {
+  /// The original snapshot links the input to its run and later transitions.
+  Acceptance(key: InputKey, person: String, initial: Run)
+}
+
+/// An authorized input in the selected session or fork. Read its effective
+/// content and exact registered codec after checking the original sources.
+pub type RecordedInput(input, output) {
+  /// For a fork, key identifies the input in the fork's view.
+  RecordedInput(
+    key: InputKey,
+    order: SessionOrder,
+    value: StoredInput,
+    definition: Definition(input, output),
+  )
+}
+
+type InputSelection(input) {
+  Supplied(value: input, target: Option(SessionId))
+  Continued(session: SessionId)
+}
+
+type SelectedInput(input) {
+  SelectedInput(
+    value: input,
+    pin: Pin,
+    target: SessionTarget,
+    previous: Option(InputSource),
+  )
+}
+
 /// Acceptance data for a typed writer. Resolve authority and the original
 /// agent's codec from trusted registrations before storing any input.
 pub type Submission(services, input, output) {
@@ -133,6 +177,8 @@ pub type Submission(services, input, output) {
     actions: List(ActionBinding),
     parts: List(UserPart),
     metadata: Option(Json),
+    source: Option(InputSource),
+    previous: Option(InputSource),
   )
 }
 
@@ -143,9 +189,17 @@ pub type RunStore(store, services, input, output) {
   /// input. Read checks current access. Advance checks the committed snapshot
   /// under lock with current ownership before doing one unit of work.
   /// Await observes durable transitions from acceptance, even across hosts.
+  /// Recording checks the current audience before it returns stored input.
+  /// Receipt checks current access before revealing a prior acceptance.
+  /// Under lock, accept must repeat those checks, compare the original
+  /// source, pin, value and order, and resolve concurrent redelivery once.
   RunStore(
     store: store,
     registry: Registry(services),
+    recording: fn(store, SessionId, Principal) ->
+      Result(RecordedInput(input, output), Error(AgentError)),
+    receipt: fn(store, InputKey, Principal) ->
+      Result(Option(Acceptance), Error(AgentError)),
     inherited: fn(store, Principal, Pin) ->
       Result(List(InheritedBudget(Uuid)), Error(AgentError)),
     accept: fn(store, Submission(services, input, output)) ->
@@ -262,17 +316,66 @@ pub fn set_input(
   draft: RequestDraft(services, input, output),
   value: input,
 ) -> RunRequest(services, input, output) {
-  RunRequest(
-    draft.agent,
-    value,
-    create_controls(),
-    None,
-    None,
-    None,
-    [],
-    [],
-    None,
-  )
+  build_request(draft.agent, Supplied(value, None))
+}
+
+/// Use the authorized stored input at the selected session or fork.
+/// The caller supplies a typed binding. The original version must still be registered.
+///
+///
+/// ### Continue from a recorded input with a distinct delivery identity <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/continued_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/execution.{
+///   type InputSource, type RunRequest, create_continuation, set_source,
+/// }
+/// import dream_agent/identity.{type SessionId}
+///
+/// pub fn continued_session(
+///   session: SessionId,
+///   agent agent: AgentBinding(services, input, output),
+///   source source: InputSource,
+/// ) -> RunRequest(services, input, output) {
+///   create_continuation(session, agent:)
+///   |> set_source(source)
+/// }
+/// ```
+pub fn create_continuation(
+  session: SessionId,
+  agent agent: AgentBinding(services, input, output),
+) -> RunRequest(services, input, output) {
+  build_request(agent, Continued(session))
+}
+
+/// Identify this delivery separately from the input it may continue.
+/// Reuse the identity for redelivery in the same session. Allocate a new
+/// one for an intentional repeat. The adapter attributes unkeyed input.
+///
+///
+/// ### Continue from a recorded input with a distinct delivery identity <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/continued_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/execution.{
+///   type InputSource, type RunRequest, create_continuation, set_source,
+/// }
+/// import dream_agent/identity.{type SessionId}
+///
+/// pub fn continued_session(
+///   session: SessionId,
+///   agent agent: AgentBinding(services, input, output),
+///   source source: InputSource,
+/// ) -> RunRequest(services, input, output) {
+///   create_continuation(session, agent:)
+///   |> set_source(source)
+/// }
+/// ```
+pub fn set_source(
+  request: RunRequest(services, input, output),
+  source: InputSource,
+) -> RunRequest(services, input, output) {
+  RunRequest(..request, source: Some(source))
 }
 
 /// Select an existing session without resetting its accepted input order.
@@ -314,7 +417,11 @@ pub fn set_session(
   request: RunRequest(services, input, output),
   session: SessionId,
 ) -> RunRequest(services, input, output) {
-  RunRequest(..request, session: Some(session))
+  let selection = case request.input {
+    Supplied(value, _) -> Supplied(value, Some(session))
+    Continued(_) -> Continued(session)
+  }
+  RunRequest(..request, input: selection)
 }
 
 /// Set the order for a new session or require the same stored order.
@@ -928,6 +1035,23 @@ pub fn create_fork(
   )
 }
 
+fn build_request(
+  agent: AgentBinding(services, input, output),
+  selection: InputSelection(input),
+) -> RunRequest(services, input, output) {
+  RunRequest(
+    agent,
+    selection,
+    create_controls(),
+    None,
+    None,
+    None,
+    [],
+    [],
+    None,
+  )
+}
+
 fn require_output(run: Run) -> Result(Output, Error(AgentError)) {
   case run.status {
     Finished(Completed(value)) -> Ok(value)
@@ -983,14 +1107,171 @@ fn create_edit_error(
   )
 }
 
+fn get_session(input: InputSelection(value)) -> Option(SessionId) {
+  case input {
+    Supplied(_, target) -> target
+    Continued(session) -> Some(session)
+  }
+}
+
+fn load_acceptance(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  person: Principal,
+  driver: Driver,
+) -> Result(Option(Run), Error(AgentError)) {
+  case get_session(request.input), request.source {
+    Some(session), Some(source) ->
+      find_delivery(
+        InputKey(person.organization, session, source),
+        commands,
+        person,
+        driver,
+        request,
+      )
+    _, _ -> Ok(None)
+  }
+}
+
+fn find_delivery(
+  key: InputKey,
+  commands: RunStore(store, services, input, output),
+  person: Principal,
+  driver: Driver,
+  request: RunRequest(services, input, output),
+) -> Result(Option(Run), Error(AgentError)) {
+  use receipt <- try(commands.receipt(commands.store, key, person))
+  case receipt {
+    None -> Ok(None)
+    Some(record) -> validate_delivery(record, key, person, driver, request)
+  }
+}
+
+fn validate_delivery(
+  receipt: Acceptance,
+  key: InputKey,
+  person: Principal,
+  driver: Driver,
+  request: RunRequest(services, input, output),
+) -> Result(Option(Run), Error(AgentError)) {
+  use actions <- try(try_map(reverse(request.actions), build_binding))
+  let run = receipt.initial
+  let actual = #(
+    receipt.key,
+    receipt.person,
+    run.organization,
+    run.driver,
+    run.pin.agent,
+    run.goal,
+    run.actions,
+  )
+  let expected = #(
+    key,
+    person.id,
+    person.organization,
+    driver,
+    get_agent_ref(request.agent),
+    request.goal,
+    actions,
+  )
+  case
+    actual == expected,
+    match_target(run, ExistingSession(key.session, request.order)),
+    is_initial(driver, run.status)
+  {
+    True, True, True -> Ok(Some(run))
+    _, _, _ ->
+      Error(agent_error_to_dream_error(AgentError(None, None, RunChanged)))
+  }
+}
+
+fn load_selection(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  person: Principal,
+) -> Result(SelectedInput(input), Error(AgentError)) {
+  case request.input {
+    Supplied(value, target) ->
+      find_input(value, target, request, commands.registry)
+    Continued(session) -> load_recording(session, commands, request, person)
+  }
+}
+
+fn find_input(
+  value: input,
+  session: Option(SessionId),
+  request: RunRequest(services, input, output),
+  registry: Registry(services),
+) -> Result(SelectedInput(input), Error(AgentError)) {
+  use pin <- try(find_active_pin(get_agent_ref(request.agent), registry))
+  Ok(SelectedInput(value, pin, create_target(session, request.order), None))
+}
+
+fn load_recording(
+  session: SessionId,
+  commands: RunStore(store, services, input, output),
+  request: RunRequest(services, input, output),
+  person: Principal,
+) -> Result(SelectedInput(input), Error(AgentError)) {
+  use recorded <- try(commands.recording(commands.store, session, person))
+  let expected = #(
+    person.organization,
+    session,
+    unwrap(request.order, recorded.order),
+  )
+  let actual = #(
+    recorded.key.organization,
+    recorded.key.session,
+    recorded.order,
+  )
+  case actual == expected {
+    True -> deserialize_recording(recorded, commands.registry, request.agent)
+    False ->
+      Error(agent_error_to_dream_error(AgentError(None, None, RunChanged)))
+  }
+}
+
+fn deserialize_recording(
+  recorded: RecordedInput(input, output),
+  registry: Registry(services),
+  agent: AgentBinding(services, input, output),
+) -> Result(SelectedInput(input), Error(AgentError)) {
+  use value <- try(deserialize_input(
+    recorded.value,
+    registry,
+    of: agent,
+    definition: recorded.definition,
+  ))
+  Ok(SelectedInput(
+    value,
+    recorded.value.pin,
+    ExistingSession(recorded.key.session, Some(recorded.order)),
+    Some(recorded.key.source),
+  ))
+}
+
 fn start(
   request: RunRequest(services, input, output),
   commands: RunStore(store, services, input, output),
   person: Principal,
   driver: Driver,
 ) -> Result(Run, Error(AgentError)) {
+  use found <- try(load_acceptance(request, commands, person, driver))
+  case found {
+    Some(run) -> Ok(run)
+    None -> submit(request, commands, person, driver)
+  }
+}
+
+fn submit(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  person: Principal,
+  driver: Driver,
+) -> Result(Run, Error(AgentError)) {
   let registry = commands.registry
-  use pin <- try(find_active_pin(get_agent_ref(request.agent), registry))
+  use selection <- try(load_selection(request, commands, person))
+  let pin = selection.pin
   use tools <- try(find_tools(pin, registry))
   use actions <- try(
     try_map(reverse(request.actions), require_action(_, tools)),
@@ -999,15 +1280,17 @@ fn start(
   use controls <- try(require_controls(request.controls, registry, inherited:))
   let submission =
     Submission(
-      StartCommand(request.agent, request.input, person),
+      StartCommand(request.agent, selection.value, person),
       pin.version,
       driver,
-      create_target(request.session, request.order),
+      selection.target,
       controls,
       request.goal,
       actions,
       reverse(request.parts),
       request.metadata,
+      request.source,
+      selection.previous,
     )
   use accepted <- try(commands.accept(commands.store, submission))
   validate_submission(accepted, submission, pin)
@@ -1022,11 +1305,15 @@ fn require_action(
       Error(
         agent_error_to_dream_error(AgentError(None, None, ToolBindingMismatch)),
       )
-    True -> {
-      use definition <- try(get_definition(pair.1))
-      Ok(ActionBinding(pair.0, definition))
-    }
+    True -> build_binding(pair)
   }
+}
+
+fn build_binding(
+  pair: #(ActionRef, Tool(services)),
+) -> Result(ActionBinding, Error(AgentError)) {
+  use definition <- try(get_definition(pair.1))
+  Ok(ActionBinding(pair.0, definition))
 }
 
 fn create_target(

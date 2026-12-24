@@ -980,9 +980,7 @@ fn restore_turn(
   binding: AgentBinding(services, input, output),
   definition: Definition(input, output),
 ) -> Result(State(services, StoredOutput), Error(AgentError)) {
-  use value <- try(
-    parse(body, definition.input.decode) |> map_error(input_failure_to_error),
-  )
+  use value <- try(parse_input(body, definition.input))
   // The turn stores the output conversion until a typed result exists.
   Ok(
     create_mapped_state(
@@ -1105,6 +1103,31 @@ fn find_entry(
     Ok(entry) -> Ok(entry)
     Error(Nil) -> Error(create_error(DefinitionUnavailable))
   }
+}
+
+// Check the exact registered binding and both codecs before parsing any
+// authorized historical input. A matching agent reference alone is insufficient.
+@internal
+pub fn deserialize_input(
+  value: StoredInput,
+  registry: Registry(services),
+  of binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+) -> Result(input, Error(AgentError)) {
+  use Nil <- try(require_definition(
+    value.pin,
+    registry,
+    of: binding,
+    definition:,
+  ))
+  parse_input(value.body, definition.input)
+}
+
+fn parse_input(
+  body: String,
+  codec: Codec(input),
+) -> Result(input, Error(AgentError)) {
+  parse(body, codec.decode) |> map_error(input_failure_to_error)
 }
 
 fn input_failure_to_error(failure: DecodeError) -> Error(AgentError) {
