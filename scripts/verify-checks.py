@@ -72,6 +72,19 @@ def main():
         expect_failure(copy, "a stale example", "README.md:")
         readme.write_text(original)
 
+        expect_type_error(copy, "a completed execution used as a goal result",
+                          'Assessment(Completed(TextOutput("done")), [], [])',
+                          ["Type mismatch", "GoalResult", "Outcome"],
+                          "import dream_agent/goal.{Assessment}\n"
+                          "import dream_agent/outcome.{Completed, TextOutput}")
+        expect_type_error(copy, "a goal used to identify a requirement",
+                          'RequirementResult(GoalRef(nil), NotAssessed, [])',
+                          ["Type mismatch", "GoalRef", "RequirementRef"],
+                          "import dream_agent/goal.{GoalRef, NotAssessed, RequirementResult}")
+        expect_type_error(copy, "a requirement used as supporting evidence",
+                          'Assessment(Achieved, [], [RequirementRef(nil)])',
+                          ["Type mismatch", "RequirementRef", "EvidenceRef"],
+                          "import dream_agent/goal.{Achieved, Assessment, RequirementRef}")
         expect_type_error(copy, "a token cap without its own accounting mode",
                           'TokenCap(kind: TotalTokens, tokens: 200_000)',
                           ["Incorrect arity", " - mode"],

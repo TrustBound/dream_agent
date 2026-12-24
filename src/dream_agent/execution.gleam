@@ -11,7 +11,7 @@ import dream_agent/config.{
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/goal.{type GoalRef}
+import dream_agent/goal.{type Assessment, type GoalRef}
 import dream_agent/identity.{
   type DefinitionVersion, type RunId, type RunVersion, type SessionId,
 }
@@ -97,7 +97,9 @@ pub type ActionBinding {
   ActionBinding(action: ActionRef, tool: ToolDefinition)
 }
 
-/// A committed snapshot for advancing or observing a run.
+/// A committed snapshot for advancing or observing a run. Keep the
+/// assessment as of this version even when a shared goal changes later.
+/// Without an evaluation, use NotAssessed independently of execution status.
 pub type Run {
   /// A version identifies a committed transition, not a lease or action.
   Run(
@@ -110,6 +112,7 @@ pub type Run {
     organization: String,
     status: RunStatus,
     goal: Option(GoalRef),
+    assessment: Assessment,
     actions: List(ActionBinding),
   )
 }
