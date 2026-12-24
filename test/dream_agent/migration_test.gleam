@@ -10,10 +10,11 @@ import dream_errors.{Conflict, Failed, Invalid}
 import dream_test/file.{read, write}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
-import dream_test/unit.{describe, it}
+import dream_test/types.{Test}
+import dream_test/unit.{type UnitNode, describe, it}
 import dream_test/vm.{Halted, Returned, VmOutcome, arguments, new, run}
 import dream_uuid.{to_string, v7}
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import gleam/time/timestamp.{parse_rfc3339}
 import snippets/command_copy.{command_copy}
 import snippets/copied.{copied}
@@ -539,7 +540,8 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "Expected the operation to print exactly the names copied in package order",
       )
-    }),
+    })
+      |> with_cli_timeout,
     it("identify a missing package on the command line", fn() {
       // Arrange
       let folder = "build/migration-case-" <> to_string(v7())
@@ -558,7 +560,8 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "Expected the operation to identify a missing package on the command line",
       )
-    }),
+    })
+      |> with_cli_timeout,
     it("identify an incomplete package on the command line", fn() {
       // Arrange
       let folder = "build/migration-case-" <> to_string(v7())
@@ -577,7 +580,8 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "Expected the operation to identify an incomplete package on the command line",
       )
-    }),
+    })
+      |> with_cli_timeout,
     it("reject a future migration without printing new paths", fn() {
       // Arrange
       let folder = "build/migration-case-" <> to_string(v7())
@@ -598,7 +602,8 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "Expected the operation to reject a future migration without printing new paths",
       )
-    }),
+    })
+      |> with_cli_timeout,
     it("report a failed destination write", fn() {
       // Arrange
       let folder = "build/migration-case-" <> to_string(v7())
@@ -619,8 +624,16 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "Expected the operation to report a failed destination write",
       )
-    }),
+    })
+      |> with_cli_timeout,
   ])
+}
+
+// Dream Test starts the outer clock before preparing child coverage.
+// Keep the VM's own 30-second deadline and allow time for setup and reporting.
+fn with_cli_timeout(node: UnitNode) -> UnitNode {
+  let assert Test(..) = node
+  Test(..node, timeout_ms: Some(60_000))
 }
 
 @external(erlang, "dream_agent_migration_fixture", "prepare_package")
