@@ -24,6 +24,7 @@ import dream_agent/schema.{enum_schema, integer_schema, string_schema}
 import dream_agent/tool.{
   type ToolCall, type ToolFailure, type ToolOutput, get_definition, tool,
 }
+import dream_agent/topic.{Completion, get_source}
 import dream_errors.{Conflict, Failed, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
@@ -36,6 +37,7 @@ import gleam/result.{map}
 import snippets/answer.{answer}
 import snippets/assistant.{assistant}
 import snippets/calculator.{calculator}
+import snippets/completion_channel.{completion_channel}
 import snippets/equipped.{equipped}
 import snippets/inspect_definition.{inspect_definition}
 import snippets/question.{question}
@@ -49,6 +51,47 @@ type Operation {
 
 pub fn tests() -> TestSuite {
   describe("Pure agent definitions and managed inputs", [
+    it("follow the original reference after an agent rename", fn() {
+      // Arrange
+      let subject: Agent(Nil, String, String) = agent(name: "incidents")
+      let producer = create_binding(subject, reference: create_agent_ref(nil))
+      let previous =
+        agent(name: "triage")
+        |> create_binding(reference: create_agent_ref(nil))
+
+      // Act
+      let actual = get_source(completion_channel(producer))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(get_source(completion_channel(previous)))
+      |> or_fail_with(
+        "Renaming an agent must retain its completion subscription",
+      )
+    }),
+    it("separate different producers using the same display name", fn() {
+      // Arrange
+      let subject: Agent(Nil, String, String) = agent(name: "incidents")
+      let producer = create_binding(subject, reference: create_agent_ref(nil))
+      let replacement =
+        create_binding(subject, reference: create_agent_ref(max))
+
+      // Act
+      let actual = #(
+        get_source(completion_channel(producer)),
+        get_source(completion_channel(replacement)),
+      )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Completion(create_agent_ref(nil)),
+        Completion(create_agent_ref(max)),
+      ))
+      |> or_fail_with("Name reuse must not substitute the producer")
+    }),
     it("name a standalone agent without a principal", fn() {
       // Act
       let actual = standalone()

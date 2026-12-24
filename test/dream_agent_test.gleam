@@ -45,6 +45,7 @@ import dream_agent/scripted_loop_test
 import dream_agent/summary_test
 import dream_agent/suspension_test
 import dream_agent/tool_test
+import dream_agent/topic_test
 import dream_agent/trace_test
 import dream_agent/turn_test
 import dream_agent/usage_test
@@ -101,6 +102,7 @@ pub fn main() {
     scripted_loop_test.tests(),
     suspension_test.tests(),
     tool_test.tests(),
+    topic_test.tests(),
     trace_test.tests(),
     turn_test.tests(),
     usage_test.tests(),
