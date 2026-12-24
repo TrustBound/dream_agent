@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Read scoped decision audit records with historical rule evidence and an explicit indication of removed content. Reject mismatched decision, organization or approval evidence.
 - Renew a shared tree lease with an explicit duration in whole microseconds. Migration 24 checks ownership and expiry after acquiring the tree lock and preserves the current generation.
 - Load a typed decision snapshot for a reviewer. Migration 23 records authorized transfers, the previous assignment, the new version and the explicit replacement schedule.
 - Restore decision timers with a supplied clock and scheduler. Migration 22 checks the current version before reminders, escalation, denial or a configured question answer.
