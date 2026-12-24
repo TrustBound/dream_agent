@@ -1,6 +1,8 @@
 //// Optional shared task list for a registered group of managed runs.
 //// The application owns enrollment and policy. A task ID conveys no rights.
 
+import dream_agent/agent.{type Agent}
+import dream_agent/config.{add_team_member, create_team}
 import dream_agent/error.{type AgentError}
 import dream_agent/execution.{create_run_error}
 import dream_agent/identity.{type RunId}
@@ -12,6 +14,10 @@ import gleam/list.{all}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 import gleam/set.{contains, from_list, insert}
+
+/// Compose agent values with one common type of application services.
+pub type Team(services) =
+  config.Team(services)
 
 /// A particular registered team, independent of its name.
 pub type TeamId {
@@ -87,6 +93,56 @@ pub type TaskStore {
       Result(Option(Task), Error(AgentError)),
     load: fn(Parent, TeamId) -> Result(List(Task), Error(AgentError)),
   )
+}
+
+/// Declare an optional team with a concrete lead. The name is for display.
+///
+/// ### Compose a typed team <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/compose_team.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent}
+/// import dream_agent/team.{type Team, add_member, team}
+///
+/// pub fn compose_team(
+///   lead: Agent(services, input, output),
+///   writer: Agent(services, String, String),
+///   reviewer: Agent(services, String, Int),
+/// ) -> Team(services) {
+///   team(name: "launch", lead:)
+///   |> add_member(writer)
+///   |> add_member(reviewer)
+/// }
+/// ```
+pub fn team(
+  name name: String,
+  lead lead: Agent(services, input, output),
+) -> Team(services) {
+  create_team(name, lead)
+}
+
+/// Add a member with its own input and output types.
+///
+/// ### Compose a typed team <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/compose_team.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent}
+/// import dream_agent/team.{type Team, add_member, team}
+///
+/// pub fn compose_team(
+///   lead: Agent(services, input, output),
+///   writer: Agent(services, String, String),
+///   reviewer: Agent(services, String, Int),
+/// ) -> Team(services) {
+///   team(name: "launch", lead:)
+///   |> add_member(writer)
+///   |> add_member(reviewer)
+/// }
+/// ```
+pub fn add_member(
+  team: Team(services),
+  member: Agent(services, input, output),
+) -> Team(services) {
+  add_team_member(team, member)
 }
 
 /// Enroll the acting lead and the specified member runs in one transaction.

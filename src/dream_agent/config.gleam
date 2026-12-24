@@ -101,6 +101,22 @@ pub opaque type Controls {
   Controls(limits: Limits, budget: Option(Budget))
 }
 
+/// A local group of agents sharing one service type.
+/// Use the builders in dream_agent/team before registering this value.
+pub opaque type Team(services) {
+  Team(name: String, lead: LocalContract, members: List(LocalContract))
+}
+
+/// Registered definitions for a lead and its members in declaration order.
+pub type TeamPlan {
+  /// Resolve the references in this registry before admitting any member.
+  TeamPlan(name: String, lead: Pin, members: List(Pin))
+}
+
+type TeamIndex(services) {
+  TeamIndex(values: Dict(LocalContract, Pin), registry: Registry(services))
+}
+
 /// A builder can compose agents with different input and output types.
 pub opaque type Config(services) {
   /// Service types must agree across all registered tools.
@@ -108,6 +124,7 @@ pub opaque type Config(services) {
     providers: List(Provider),
     offline: Bool,
     candidates: List(Candidate(services)),
+    teams: List(Team(services)),
     secrets: Secrets,
     defaults: Controls,
   )
@@ -128,6 +145,7 @@ pub opaque type Registry(services) {
   Registry(
     providers: Dict(String, Provider),
     active: Dict(AgentRef, Pin),
+    teams: Dict(Pin, List(TeamPlan)),
     definitions: Dict(Pin, Entry(services)),
     secrets: Secrets,
     defaults: Controls,
@@ -142,6 +160,7 @@ type Selection {
 type Candidate(services) {
   Candidate(
     selection: Selection,
+    value: LocalContract,
     pin: Pin,
     name: String,
     model: Result(Option(Model), Error(AgentError)),
@@ -287,7 +306,7 @@ pub fn add_stage(
 /// }
 /// ```
 pub fn create_config() -> Config(services) {
-  Config([], False, [], create_secrets(), create_controls())
+  Config([], False, [], [], create_secrets(), create_controls())
 }
 
 /// Start with the offline guard enabled. Add local fixtures with add_provider.
@@ -558,6 +577,88 @@ pub fn add_registration(
   Config(..config, candidates: walk_registrations([tree], config.candidates))
 }
 
+/// Keep a local definition for exact comparison with the active registry.
+@internal
+pub fn create_team(
+  name: String,
+  lead: Agent(services, input, output),
+) -> Team(services) {
+  Team(name, create_contract(lead, Nil), [])
+}
+
+/// Add one heterogeneous member under the same service type as its lead.
+@internal
+pub fn add_team_member(
+  team: Team(services),
+  member: Agent(services, input, output),
+) -> Team(services) {
+  Team(..team, members: [create_contract(member, Nil), ..team.members])
+}
+
+/// Register a team assembled from concrete agent definitions.
+/// Register the same values with their managed bindings and codecs.
+///
+/// ### Activate registered teams <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/activate_team.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   type Config, type Pin, type Registry, type TeamPlan, add_team, get_teams,
+///   validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/team.{type Team}
+/// import dream_errors.{type Error}
+///
+/// pub fn activate_team(
+///   config: Config(services),
+///   team: Team(services),
+/// ) -> Result(Registry(services), Error(AgentError)) {
+///   config |> add_team(team) |> validate_config
+/// }
+///
+/// pub fn for_lead(lead: Pin, registry: Registry(services)) -> List(TeamPlan) {
+///   get_teams(lead, registry)
+/// }
+/// ```
+pub fn add_team(
+  config: Config(services),
+  team: Team(services),
+) -> Config(services) {
+  Config(..config, teams: [team, ..config.teams])
+}
+
+/// Look up optional teams at the exact lead version for new work.
+/// No match leaves a standalone agent independent of team machinery.
+///
+/// ### Activate registered teams <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/activate_team.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   type Config, type Pin, type Registry, type TeamPlan, add_team, get_teams,
+///   validate_config,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/team.{type Team}
+/// import dream_errors.{type Error}
+///
+/// pub fn activate_team(
+///   config: Config(services),
+///   team: Team(services),
+/// ) -> Result(Registry(services), Error(AgentError)) {
+///   config |> add_team(team) |> validate_config
+/// }
+///
+/// pub fn for_lead(lead: Pin, registry: Registry(services)) -> List(TeamPlan) {
+///   get_teams(lead, registry)
+/// }
+/// ```
+pub fn get_teams(lead: Pin, registry: Registry(services)) -> List(TeamPlan) {
+  case get(registry.teams, lead) {
+    Ok(teams) -> teams
+    Error(Nil) -> []
+  }
+}
+
 /// Validate all registrations before handing a registry to a dispatcher.
 /// Registration order never resolves ambiguous names or versions.
 ///
@@ -604,7 +705,7 @@ pub fn validate_config(
   let index =
     Index(
       set.new(),
-      Registry(providers, new(), new(), config.secrets, config.defaults),
+      Registry(providers, new(), new(), new(), config.secrets, config.defaults),
     )
   use complete <- try(try_fold(reverse(config.candidates), index, add_entry))
   use registry <- try(try_fold(
@@ -612,7 +713,7 @@ pub fn validate_config(
     complete.registry,
     require_targets,
   ))
-  Ok(registry)
+  build_teams(config, registry)
 }
 
 /// Select the version for new work by the current stable reference.
@@ -1063,6 +1164,7 @@ fn create_candidate(
 ) -> Candidate(services) {
   Candidate(
     selection,
+    create_contract(get_agent(binding), Nil),
     Pin(get_agent_ref(binding), definition.version),
     get_agent_name(get_agent(binding)),
     validate_execution(get_agent(binding)),
@@ -1130,6 +1232,59 @@ fn add_adapter(
     True -> Error(create_error(ConfigInvalid(DuplicateProvider(name))))
     False -> Ok(insert(providers, name, provider))
   }
+}
+
+fn build_teams(
+  config: Config(services),
+  registry: Registry(services),
+) -> Result(Registry(services), Error(AgentError)) {
+  case config.teams {
+    [] -> Ok(registry)
+    teams -> build_team_index(teams, config.candidates, registry)
+  }
+}
+
+fn build_team_index(
+  teams: List(Team(services)),
+  candidates: List(Candidate(services)),
+  registry: Registry(services),
+) -> Result(Registry(services), Error(AgentError)) {
+  let values = fold(candidates, new(), add_value)
+  use complete <- try(try_fold(teams, TeamIndex(values, registry), add_plan))
+  Ok(complete.registry)
+}
+
+fn add_value(
+  values: Dict(LocalContract, Pin),
+  candidate: Candidate(services),
+) -> Dict(LocalContract, Pin) {
+  case candidate.selection {
+    Active -> insert(values, candidate.value, candidate.pin)
+    Historical -> values
+  }
+}
+
+fn add_plan(
+  index: TeamIndex(services),
+  team: Team(services),
+) -> Result(TeamIndex(services), Error(AgentError)) {
+  let TeamIndex(values, registry) = index
+  use lead <- try(find_participant(team.lead, values))
+  use members <- try(
+    try_map(reverse(team.members), find_participant(_, values)),
+  )
+  let plans = [TeamPlan(team.name, lead, members), ..get_teams(lead, registry)]
+  Ok(TeamIndex(
+    values,
+    Registry(..registry, teams: insert(registry.teams, lead, plans)),
+  ))
+}
+
+fn find_participant(
+  value: LocalContract,
+  values: Dict(LocalContract, Pin),
+) -> Result(Pin, Error(AgentError)) {
+  get(values, value) |> map_error(missing_definition)
 }
 
 fn add_entry(
@@ -1311,7 +1466,7 @@ fn route_choice(
 ) -> Result(Selected, Error(AgentError)) {
   use choice <- try(parse_output(body, definition.output))
   use route <- try(
-    find(routes, match_choice(_, choice)) |> map_error(missing_route),
+    find(routes, match_choice(_, choice)) |> map_error(missing_definition),
   )
   use input <- try(parse_input(original, definition.input))
   Ok(Selected(route.target, route.definition.input.encode(input)))
@@ -1329,7 +1484,8 @@ fn parse_branch(
   routes: List(Alternative(choice, input, output)),
 ) -> Result(output, Error(AgentError)) {
   use route <- try(
-    find(routes, match_target(_, receipt.contract)) |> map_error(missing_route),
+    find(routes, match_target(_, receipt.contract))
+    |> map_error(missing_definition),
   )
   parse_output(receipt.body, route.definition.output)
 }
@@ -1341,7 +1497,7 @@ fn match_target(
   route.target.contract == contract
 }
 
-fn missing_route(_missing: Nil) -> Error(AgentError) {
+fn missing_definition(_missing: Nil) -> Error(AgentError) {
   create_error(DefinitionUnavailable)
 }
 
