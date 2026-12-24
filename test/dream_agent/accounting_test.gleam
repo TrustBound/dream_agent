@@ -416,6 +416,199 @@ pub fn tests() -> TestSuite {
         "Expected the operation to refuse another tool after the last committed slot",
       )
     }),
+    it(
+      "inherit tree reservations and reported organization charges on a child attempt",
+      fn() {
+        // Arrange
+        let rate =
+          conversion(unit: "units", version: "v", convert: microdollars_to_int)
+        let parent =
+          controls(create_budget(CostCap(Reservation, microdollars(100))))
+        let organization =
+          OrganizationBudget(
+            nil,
+            create_budget(ConvertedCostCap(ReportedSpend, 200, rate)),
+          )
+        let lead = ResolvedControls(..parent, inherited: [organization])
+        let assert Ok(#(book, _)) =
+          tree_budget(RunId(nil), priced_job(), lead, rates(), allowances(15))
+        let child =
+          ResolvedControls(..lead, inherited: [
+            HelperBudget(
+              max,
+              create_budget(ConvertedCostCap(Reservation, 200, rate)),
+            ),
+            ..lead.inherited
+          ])
+        let attempt = ModelAttempt(..priced_job(), id: AttemptId(max))
+        let assert Ok(#(updated, _)) =
+          start_model(book, attempt, child, rates(), allowances(15))
+
+        // Act
+        let actual = get_record(updated, attempt.id)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Some(
+            AwaitingReceipt([
+              Covered(
+                Meter(
+                  TreeScope(RunId(nil)),
+                  0,
+                  CostLimit(microdollars(100), Reservation),
+                ),
+                15,
+              ),
+              Covered(
+                Meter(
+                  HelperScope(max),
+                  0,
+                  ConvertedCostLimit(200, "units", Reservation),
+                ),
+                15,
+              ),
+              Unreported(Meter(
+                OrganizationScope(nil),
+                0,
+                ConvertedCostLimit(200, "units", ReportedSpend),
+              )),
+            ]),
+          ),
+        )
+        |> or_fail_with(
+          "Expected each inherited cap to keep its own mode after adding a helper budget",
+        )
+      },
+    ),
+    it(
+      "inherit reported tree charges and organization reservations on a child attempt",
+      fn() {
+        // Arrange
+        let rate =
+          conversion(unit: "units", version: "v", convert: microdollars_to_int)
+        let parent =
+          controls(create_budget(CostCap(ReportedSpend, microdollars(100))))
+        let organization =
+          OrganizationBudget(
+            nil,
+            create_budget(ConvertedCostCap(Reservation, 200, rate)),
+          )
+        let lead = ResolvedControls(..parent, inherited: [organization])
+        let assert Ok(#(book, _)) =
+          tree_budget(RunId(nil), priced_job(), lead, rates(), allowances(15))
+        let child =
+          ResolvedControls(..lead, inherited: [
+            HelperBudget(
+              max,
+              create_budget(ConvertedCostCap(ReportedSpend, 200, rate)),
+            ),
+            ..lead.inherited
+          ])
+        let attempt = ModelAttempt(..priced_job(), id: AttemptId(max))
+        let assert Ok(#(updated, _)) =
+          start_model(book, attempt, child, rates(), allowances(15))
+
+        // Act
+        let actual = get_record(updated, attempt.id)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Some(
+            AwaitingReceipt([
+              Unreported(Meter(
+                TreeScope(RunId(nil)),
+                0,
+                CostLimit(microdollars(100), ReportedSpend),
+              )),
+              Unreported(Meter(
+                HelperScope(max),
+                0,
+                ConvertedCostLimit(200, "units", ReportedSpend),
+              )),
+              Covered(
+                Meter(
+                  OrganizationScope(nil),
+                  0,
+                  ConvertedCostLimit(200, "units", Reservation),
+                ),
+                15,
+              ),
+            ]),
+          ),
+        )
+        |> or_fail_with(
+          "Expected each inherited cap to keep its own mode after adding a helper budget",
+        )
+      },
+    ),
+    it("reject a different tree spending mode at the same amount", fn() {
+      // Arrange
+      let parent =
+        controls(create_budget(CostCap(Reservation, microdollars(100))))
+      let assert Ok(#(book, _)) =
+        tree_budget(RunId(nil), priced_job(), parent, rates(), allowances(15))
+      let changed =
+        controls(create_budget(CostCap(ReportedSpend, microdollars(100))))
+      let attempt = ModelAttempt(..priced_job(), id: AttemptId(max))
+
+      // Act
+      let actual = start_model(book, attempt, changed, rates(), allowances(15))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(BudgetChanged(TreeScope(RunId(nil))))))
+      |> or_fail_with(
+        "Changing just the mode cannot reinterpret an existing reservation",
+      )
+    }),
+    it(
+      "reject a replacement mode for the same converted organization amount",
+      fn() {
+        // Arrange
+        let rate =
+          conversion(unit: "units", version: "v", convert: microdollars_to_int)
+        let parent = controls(create_budget(RequestCap(2)))
+        let previous =
+          OrganizationBudget(
+            nil,
+            create_budget(ConvertedCostCap(ReportedSpend, 200, rate)),
+          )
+        let original = ResolvedControls(..parent, inherited: [previous])
+        let assert Ok(#(book, _)) =
+          tree_budget(
+            RunId(nil),
+            priced_job(),
+            original,
+            rates(),
+            allowances(15),
+          )
+        let changed =
+          ResolvedControls(..parent, inherited: [
+            OrganizationBudget(
+              nil,
+              create_budget(ConvertedCostCap(Reservation, 200, rate)),
+            ),
+          ])
+        let attempt = ModelAttempt(..priced_job(), id: AttemptId(max))
+
+        // Act
+        let actual =
+          start_model(book, attempt, changed, rates(), allowances(15))
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(BudgetChanged(OrganizationScope(nil)))))
+        |> or_fail_with(
+          "A recovered run must retain the organization's original spending mode",
+        )
+      },
+    ),
     it("avoid debiting an inherited scope twice when repeated", fn() {
       // Arrange
       let data = controls(create_budget(RequestCap(2)))
