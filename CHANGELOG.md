@@ -8,6 +8,7 @@
 
 ### Added
 
+- Receive MCP JSON and per-request event streams through `run_post` and `HttpTransport`. Handle new HTTP causes in `McpFailure`. Use `outbound_to_wire` in place of matching the now opaque `Outbound` constructor.
 - Open a scoped sandbox with an injected backend. Use `run_operation` after admission and `stop_session` to release resources. Handle `SandboxFailed` in exhaustive matches.
 - Correlate MCP JSON-RPC requests through `start_session`, `start_request`, `handle_packet` and `stop_session`. Keep the transport handle private and include `McpFailed` in exhaustive handlers.
 - Preserve registered workflow definitions at a pause and link transitions to historical receipts and reviews. Install migration 31 and grant the pause writer catalog read and pin insert privileges.

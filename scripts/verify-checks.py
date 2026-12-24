@@ -132,6 +132,13 @@ def main():
                           'Scope("red", SessionId(nil))',
                           ["Type mismatch", "RunId", "SessionId"],
                           "import dream_agent/sandbox.{Scope}\nimport dream_agent/identity.{SessionId}")
+        expect_type_error(copy, "a forged outgoing MCP request",
+                          'fn(session: mcp.Session) { mcp.Outbound(session, IntegerId(7), "{}") }',
+                          ["Outbound", "Use of private value"],
+                          "import dream_agent/mcp\nimport dream_agent/identity.{IntegerId}")
+        expect_type_error(copy, "a client session substituted for an outgoing request",
+                          'fn(session: mcp.Session, http: mcp.HttpTransport(Nil)) { mcp.run_post(session, http) }',
+                          ["Type mismatch", "Outbound", "Session"], "import dream_agent/mcp")
         expect_type_error(copy, "a caller session used to inject an MCP response",
                           'fn(session: Session) { handle_packet(session, "{}") }',
                           ["Type mismatch", "Transport", "Session"],

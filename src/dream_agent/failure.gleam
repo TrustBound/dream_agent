@@ -29,6 +29,18 @@ pub type SandboxFailure {
 
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
+  /// The request-scoped exchange ended before a final reply.
+  PostInterrupted(id: RpcId)
+  /// The transport returned a response from another request.
+  WrongResponse(expected: RpcId, received: RpcId)
+  /// The request or response body could not be transported.
+  PostFailed(reason: Dynamic)
+  /// A non-success HTTP status accompanied by a failed JSON reply.
+  RejectedPost(status: Int, reason: McpFailure)
+  /// The response failed HTTP status or media-type validation.
+  InvalidHttpResponse(status: Int, content_type: String)
+  /// A stream ended in a partial event or could not be decoded.
+  InvalidEvent(reason: ProviderFailure)
   /// The transport owner or its connection process exited.
   ConnectionLost
   /// An outbound ID was already used by this client on this connection.

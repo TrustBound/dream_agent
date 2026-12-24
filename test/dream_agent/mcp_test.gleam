@@ -3,12 +3,15 @@
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/failure.{
   type McpFailure, ConnectionLost, InvalidDocument, InvalidEnvelope,
-  InvalidPacket, RemoteFailure, RepeatedMember, ReusedRequest, UnmatchedResponse,
+  InvalidEvent, InvalidHttpResponse, InvalidPacket, PostFailed, PostInterrupted,
+  RejectedPost, RemoteFailure, RepeatedMember, ResponseUnreadable, ReusedRequest,
+  StreamBroken, UnmatchedResponse, WrongResponse,
 }
 import dream_agent/identity.{type RpcId, IntegerId, TextId}
 import dream_agent/mcp.{
-  type Answer, type Pending, type Session, Call, Matched, Notification, Outbound,
-  PeerRequest, start_request,
+  type Answer, type HttpResponse, type HttpTransport, type Outbound,
+  type Pending, type Session, Call, HttpResponse, HttpTransport, Matched,
+  Notification, PeerRequest, Post, PostNotice, Primed, start_request,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Conflict, Failed, Invalid, NotFound, Unavailable}
@@ -19,11 +22,12 @@ import gleam/dict.{from_list, new}
 import gleam/dynamic.{int, string}
 import gleam/dynamic/decode.{DecodeError}
 import gleam/erlang/process.{
-  type Subject, demonitor_process, new_subject, receive_forever,
-  selector_receive_forever, send, spawn,
+  type Subject, demonitor_process, kill, new_subject, receive_forever,
+  selector_receive_forever, send, spawn, spawn_unlinked,
 }
 import gleam/json.{string as json_string}
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
+import snippets/mcp_post.{read_document, send_request}
 import snippets/mcp_request.{start_ping}
 import snippets/mcp_transport.{accept_document, close_transport, open_transport}
 
@@ -34,13 +38,13 @@ pub fn tests() -> TestSuite {
       let #(session, transport, wire) = open_transport("catalog")
       let pending = start_ping(session, IntegerId(0))
       // Act
-      let actual = receive_forever(wire)
+      let actual = read_document(receive_forever(wire))
       close_transport(transport)
       let _closed = load_answer(pending)
       // Assert
       actual
       |> should
-      |> be_equal(Outbound(
+      |> be_equal(#(
         IntegerId(0),
         "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"ping\"}",
       ))
@@ -61,13 +65,13 @@ pub fn tests() -> TestSuite {
           )
         let pending = start_request(session, call)
         // Act
-        let actual = receive_forever(wire)
+        let actual = read_document(receive_forever(wire))
         close_transport(transport)
         let _closed = load_answer(pending)
         // Assert
         actual
         |> should
-        |> be_equal(Outbound(
+        |> be_equal(#(
           TextId("révision"),
           "{\"jsonrpc\":\"2.0\",\"id\":\"révision\",\"method\":\"tools/call\",\"params\":{\"name\":\"lookup\"}}",
         ))
@@ -84,9 +88,9 @@ pub fn tests() -> TestSuite {
         let one = new_subject()
         let two = new_subject()
         let _caller = spawn(fn() { run_caller(session, IntegerId(7), one) })
-        let assert Outbound(IntegerId(7), _) = receive_forever(wire)
+        let assert #(IntegerId(7), _) = read_document(receive_forever(wire))
         let _other = spawn(fn() { run_caller(session, TextId("7"), two) })
-        let assert Outbound(TextId("7"), _) = receive_forever(wire)
+        let assert #(TextId("7"), _) = read_document(receive_forever(wire))
         // Act
         let assert Ok(Matched(TextId("7"))) =
           accept_document(
@@ -823,6 +827,982 @@ pub fn tests() -> TestSuite {
         "Expected the connection to reject a null parameter object",
       )
     }),
+    it("post a single request document advertising both response types", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let sent = new_subject()
+      let http =
+        HttpTransport(
+          fn(request) {
+            send(sent, request)
+            Ok(
+              HttpResponse(200, "application/json", [
+                Ok(<<
+                  "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"réussi\"}}":utf8,
+                >>),
+              ]),
+            )
+          },
+          load_chunk,
+          fn(_) { Nil },
+        )
+      // Act
+      let assert Ok(Nil) = send_request(outgoing, http)
+      let actual = #(receive_forever(sent), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Post(
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}",
+          "application/json",
+          "application/json, text/event-stream",
+        ),
+        Ok(from_list([#("data", string("réussi"))])),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to post a single request document advertising both response types",
+      )
+    }),
+    it("decode a JSON reply across a split UTF-8 character", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "Application/JSON; charset=utf-8", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"r":utf8,
+                195,
+              >>),
+              Ok(<<169, "ussi\"}}":utf8>>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(Nil), Ok(from_list([#("data", string("réussi"))]))))
+      |> or_fail_with(
+        "Expected the HTTP adapter to decode a JSON reply across a split UTF-8 character",
+      )
+    }),
+    it("finish a streamed reply before a subsequent disconnect", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "text/event-stream", [
+              Ok(<<
+                "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"r":utf8,
+                195,
+              >>),
+              Ok(<<169, "ussi\"}}\n\n":utf8>>),
+              Error(PostFailed(string("reset"))),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(Nil), Ok(from_list([#("data", string("réussi"))]))))
+      |> or_fail_with(
+        "Expected the HTTP adapter to finish a streamed reply before a subsequent disconnect",
+      )
+    }),
+    it("settle a terminal event before malformed bytes in the same chunk", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "text/event-stream", [
+              Ok(<<
+                "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"réussi\"}}\n\n":utf8,
+                255,
+                10,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(Nil), Ok(from_list([#("data", string("réussi"))]))))
+      |> or_fail_with(
+        "Expected the HTTP adapter to settle a terminal event before malformed bytes in the same chunk",
+      )
+    }),
+    it(
+      "bind progress and priming events to the exchange before the final reply",
+      fn() {
+        // Arrange
+        let #(session, transport, wire) = open_transport("catalog")
+        let pending = start_ping(session, IntegerId(7))
+        let outgoing = receive_forever(wire)
+        let observed = new_subject()
+        let http =
+          HttpTransport(
+            fn(_) {
+              Ok(
+                HttpResponse(200, "Text/Event-Stream; charset=utf-8", [
+                  Ok(<<": heartbeat\r\nid: initial\r\ndata:\r\n\r":utf8>>),
+                  Ok(<<
+                    "\nid: step\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":4}}\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"réussi\"}}\n\n":utf8,
+                  >>),
+                ]),
+              )
+            },
+            load_chunk,
+            send(observed, _),
+          )
+        // Act
+        let assert Ok(Nil) = send_request(outgoing, http)
+        let actual = #(
+          receive_forever(observed),
+          receive_forever(observed),
+          load_answer(pending),
+        )
+        close_transport(transport)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Primed(IntegerId(7), "initial"),
+          PostNotice(
+            IntegerId(7),
+            "step",
+            "notifications/progress",
+            Some(from_list([#("progress", int(4))])),
+          ),
+          Ok(from_list([#("data", string("réussi"))])),
+        ))
+        |> or_fail_with(
+          "Expected the HTTP adapter to bind progress and priming events to the exchange before the final reply",
+        )
+      },
+    ),
+    it(
+      "keep the other request alive after a foreign response on a JSON document",
+      fn() {
+        // Arrange
+        let #(session, transport, wire) = open_transport("catalog")
+        let pending = start_ping(session, IntegerId(7))
+        let outgoing = receive_forever(wire)
+        let other = start_ping(session, TextId("7"))
+        let second = receive_forever(wire)
+        let http =
+          build_fixture(
+            Ok(
+              HttpResponse(200, "application/json", [
+                Ok(<<
+                  "{\"jsonrpc\":\"2.0\",\"id\":\"7\",\"result\":{\"data\":\"other\"}}":utf8,
+                >>),
+              ]),
+            ),
+          )
+        // Act
+        let first = send_request(outgoing, http)
+        let assert Ok(Nil) =
+          send_request(
+            second,
+            build_fixture(
+              Ok(
+                HttpResponse(200, "application/json", [
+                  Ok(<<
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"7\",\"result\":{\"data\":\"other\"}}":utf8,
+                  >>),
+                ]),
+              ),
+            ),
+          )
+        let actual = #(first, load_answer(pending), load_answer(other))
+        close_transport(transport)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Error(Conflict(
+            "MCP response ID changed",
+            cause(WrongResponse(IntegerId(7), TextId("7"))),
+          )),
+          Error(Conflict(
+            "MCP response ID changed",
+            cause(WrongResponse(IntegerId(7), TextId("7"))),
+          )),
+          Ok(from_list([#("data", string("other"))])),
+        ))
+        |> or_fail_with(
+          "Expected the HTTP adapter to keep the other request alive after a foreign response on a JSON document",
+        )
+      },
+    ),
+    it(
+      "keep the other request alive after a foreign response on an event stream",
+      fn() {
+        // Arrange
+        let #(session, transport, wire) = open_transport("catalog")
+        let pending = start_ping(session, IntegerId(7))
+        let outgoing = receive_forever(wire)
+        let other = start_ping(session, TextId("7"))
+        let second = receive_forever(wire)
+        let http =
+          build_fixture(
+            Ok(
+              HttpResponse(200, "text/event-stream", [
+                Ok(<<
+                  "data: {\"jsonrpc\":\"2.0\",\"id\":\"7\",\"result\":{\"data\":\"other\"}}\n\n":utf8,
+                >>),
+              ]),
+            ),
+          )
+        // Act
+        let first = send_request(outgoing, http)
+        let assert Ok(Nil) =
+          send_request(
+            second,
+            build_fixture(
+              Ok(
+                HttpResponse(200, "application/json", [
+                  Ok(<<
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"7\",\"result\":{\"data\":\"other\"}}":utf8,
+                  >>),
+                ]),
+              ),
+            ),
+          )
+        let actual = #(first, load_answer(pending), load_answer(other))
+        close_transport(transport)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Error(Conflict(
+            "MCP response ID changed",
+            cause(WrongResponse(IntegerId(7), TextId("7"))),
+          )),
+          Error(Conflict(
+            "MCP response ID changed",
+            cause(WrongResponse(IntegerId(7), TextId("7"))),
+          )),
+          Ok(from_list([#("data", string("other"))])),
+        ))
+        |> or_fail_with(
+          "Expected the HTTP adapter to keep the other request alive after a foreign response on an event stream",
+        )
+      },
+    ),
+    it("reject an ambiguous duplicate ID", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"id\":7,\"result\":{}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Invalid("Invalid MCP message", cause(RepeatedMember))),
+        Error(Invalid("Invalid MCP message", cause(RepeatedMember))),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to reject an ambiguous duplicate ID",
+      )
+    }),
+    it("reject an invalid UTF-8 JSON document", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(Ok(HttpResponse(200, "application/json", [Ok(<<255>>)])))
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Invalid("Invalid MCP message", cause(InvalidDocument))),
+        Error(Invalid("Invalid MCP message", cause(InvalidDocument))),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to reject an invalid UTF-8 JSON document",
+      )
+    }),
+    it("fail a malformed event before another event can settle the call", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "text/event-stream", [
+              Ok(<<
+                "data: {\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"réussi\"}}\n\n":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Invalid("Invalid MCP message", cause(InvalidDocument))),
+        Error(Invalid("Invalid MCP message", cause(InvalidDocument))),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to fail a malformed event before another event can settle the call",
+      )
+    }),
+    it("refuse an independent server request on the response stream", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "text/event-stream", [
+              Ok(<<
+                "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n\n":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Invalid("Invalid MCP message", cause(InvalidEnvelope))),
+        Error(Invalid("Invalid MCP message", cause(InvalidEnvelope))),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to refuse an independent server request on the response stream",
+      )
+    }),
+    it("refuse a notification in place of a JSON reply", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":4}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Invalid("Invalid MCP message", cause(InvalidEnvelope))),
+        Error(Invalid("Invalid MCP message", cause(InvalidEnvelope))),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to refuse a notification in place of a JSON reply",
+      )
+    }),
+    it("distinguish an unfinished frame from a clean early disconnect", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "text/event-stream", [
+              Ok(<<
+                "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"réussi\"}}\n":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Invalid(
+          "Invalid MCP event stream",
+          cause(InvalidEvent(StreamBroken("Unfinished server event"))),
+        )),
+        Error(Invalid(
+          "Invalid MCP event stream",
+          cause(InvalidEvent(StreamBroken("Unfinished server event"))),
+        )),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to distinguish an unfinished frame from a clean early disconnect",
+      )
+    }),
+    it("fail on invalid event encoding", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(HttpResponse(200, "text/event-stream", [Ok(<<255, 10>>)])),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Invalid(
+          "Invalid MCP event stream",
+          cause(
+            InvalidEvent(ResponseUnreadable("Invalid UTF-8 in server event")),
+          ),
+        )),
+        Error(Invalid(
+          "Invalid MCP event stream",
+          cause(
+            InvalidEvent(ResponseUnreadable("Invalid UTF-8 in server event")),
+          ),
+        )),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to fail on invalid event encoding",
+      )
+    }),
+    it("report an interrupted exchange after a heartbeat and no result", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "text/event-stream", [Ok(<<": ping\n\n":utf8>>)]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Unavailable(
+          "MCP exchange interrupted",
+          cause(PostInterrupted(IntegerId(7))),
+        )),
+        Error(Unavailable(
+          "MCP exchange interrupted",
+          cause(PostInterrupted(IntegerId(7))),
+        )),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to report an interrupted exchange after a heartbeat and no result",
+      )
+    }),
+    it("surface the original send failure to the pending caller", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http = build_fixture(Error(PostFailed(string("reset"))))
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Failed("MCP transport failed", cause(PostFailed(string("reset"))))),
+        Error(Failed("MCP transport failed", cause(PostFailed(string("reset"))))),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to surface the original send failure to the pending caller",
+      )
+    }),
+    it("retain the receive error following a fragmented JSON reply", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "application/json", [
+              Ok(<<"{":utf8>>),
+              Error(PostFailed(string("reset"))),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Failed("MCP transport failed", cause(PostFailed(string("reset"))))),
+        Error(Failed("MCP transport failed", cause(PostFailed(string("reset"))))),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to retain the receive error following a fragmented JSON reply",
+      )
+    }),
+    it("report transport loss while awaiting more event data", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "text/event-stream", [
+              Ok(<<"data: ":utf8>>),
+              Error(PostFailed(string("reset"))),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Failed("MCP transport failed", cause(PostFailed(string("reset"))))),
+        Error(Failed("MCP transport failed", cause(PostFailed(string("reset"))))),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to report transport loss while awaiting more event data",
+      )
+    }),
+    it("refuse a success object on an HTTP error response", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(403, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"réussi\"}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Invalid(
+          "Invalid MCP HTTP response",
+          cause(InvalidHttpResponse(403, "application/json")),
+        )),
+        Error(Invalid(
+          "Invalid MCP HTTP response",
+          cause(InvalidHttpResponse(403, "application/json")),
+        )),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to refuse a success object on an HTTP error response",
+      )
+    }),
+    it("reject HTML returned for an MCP request", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "text/html", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"réussi\"}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Invalid(
+          "Invalid MCP HTTP response",
+          cause(InvalidHttpResponse(200, "text/html")),
+        )),
+        Error(Invalid(
+          "Invalid MCP HTTP response",
+          cause(InvalidHttpResponse(200, "text/html")),
+        )),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to reject HTML returned for an MCP request",
+      )
+    }),
+    it("reject event streams on an HTTP failure", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(503, "text/event-stream", [
+              Ok(<<
+                "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"réussi\"}}\n\n":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Invalid(
+          "Invalid MCP HTTP response",
+          cause(InvalidHttpResponse(503, "text/event-stream")),
+        )),
+        Error(Invalid(
+          "Invalid MCP HTTP response",
+          cause(InvalidHttpResponse(503, "text/event-stream")),
+        )),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to reject event streams on an HTTP failure",
+      )
+    }),
+    it("preserve HTTP status and an unaddressed protocol error", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(400, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"unsupported\"}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Failed(
+          "MCP HTTP request rejected",
+          cause(RejectedPost(
+            400,
+            RemoteFailure(None, -32_600, "unsupported", None),
+          )),
+        )),
+        Error(Failed(
+          "MCP HTTP request rejected",
+          cause(RejectedPost(
+            400,
+            RemoteFailure(None, -32_600, "unsupported", None),
+          )),
+        )),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to preserve HTTP status and an unaddressed protocol error",
+      )
+    }),
+    it("keep a server error private even on a successful stream", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "text/event-stream", [
+              Ok(<<
+                "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32001,\"message\":\"detail\"}}\n\n":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Failed(
+          "MCP server returned an error",
+          cause(RemoteFailure(Some(IntegerId(7)), -32_001, "detail", None)),
+        )),
+        Error(Failed(
+          "MCP server returned an error",
+          cause(RemoteFailure(Some(IntegerId(7)), -32_001, "detail", None)),
+        )),
+      ))
+      |> or_fail_with(
+        "Expected the HTTP adapter to keep a server error private even on a successful stream",
+      )
+    }),
+    it("refuse a second dispatch of an already settled POST", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let assert Ok(Nil) =
+        send_request(
+          outgoing,
+          build_fixture(
+            Ok(
+              HttpResponse(200, "application/json", [
+                Ok(<<
+                  "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"réussi\"}}":utf8,
+                >>),
+              ]),
+            ),
+          ),
+        )
+      let assert Ok(_) = load_answer(pending)
+      // Act
+      let actual =
+        send_request(
+          outgoing,
+          build_fixture(Error(PostFailed(string("reset")))),
+        )
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(NotFound(
+          "MCP request unavailable",
+          cause(UnmatchedResponse(IntegerId(7))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the HTTP adapter to refuse a second dispatch of an already settled POST",
+      )
+    }),
+    it("refuse a send after the transport closes", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      close_transport(transport)
+      let assert Error(Unavailable(_, _)) = load_answer(pending)
+      // Act
+      let actual =
+        send_request(
+          outgoing,
+          build_fixture(
+            Ok(
+              HttpResponse(200, "application/json", [
+                Ok(<<
+                  "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"réussi\"}}":utf8,
+                >>),
+              ]),
+            ),
+          ),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Unavailable("MCP connection closed", cause(ConnectionLost))),
+      )
+      |> or_fail_with(
+        "Expected the HTTP adapter to refuse a send after the transport closes",
+      )
+    }),
+    it("preserve a crashed send as a private diagnostic", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let http =
+        HttpTransport(fn(_) { panic as "private" }, load_chunk, fn(_) { Nil })
+      // Act
+      let assert Error(Failed(
+        _,
+        AgentError(_, _, McpFailed(_, PostFailed(reason))),
+      )) = send_request(outgoing, http)
+      let actual = load_answer(pending)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed("MCP transport failed", cause(PostFailed(reason)))),
+      )
+      |> or_fail_with(
+        "Expected the HTTP adapter to preserve a crashed send as a private diagnostic",
+      )
+    }),
+    it("reject a competing generic reply once an exchange claims its ID", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let ready = new_subject()
+      let _worker = spawn(fn() { run_blocked_post(outgoing, ready) })
+      let resume = receive_forever(ready)
+      // Act
+      let actual =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}",
+        )
+      send(resume, Nil)
+      let assert Ok(_) = load_answer(pending)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(NotFound(
+          "MCP request unavailable",
+          cause(UnmatchedResponse(IntegerId(7))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the HTTP adapter to reject a competing generic reply once an exchange claims its ID",
+      )
+    }),
+    it("refuse a concurrent send while the original exchange is pending", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let pending = start_ping(session, IntegerId(7))
+      let outgoing = receive_forever(wire)
+      let ready = new_subject()
+      let _worker = spawn(fn() { run_blocked_post(outgoing, ready) })
+      let resume = receive_forever(ready)
+      // Act
+      let actual =
+        send_request(
+          outgoing,
+          build_fixture(Error(PostFailed(string("reset")))),
+        )
+      send(resume, Nil)
+      let assert Ok(_) = load_answer(pending)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(NotFound(
+          "MCP request unavailable",
+          cause(UnmatchedResponse(IntegerId(7))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the HTTP adapter to refuse a concurrent send while the original exchange is pending",
+      )
+    }),
+    it(
+      "settle a lost worker without closing other requests on the session",
+      fn() {
+        // Arrange
+        let #(session, transport, wire) = open_transport("catalog")
+        let pending = start_ping(session, IntegerId(7))
+        let outgoing = receive_forever(wire)
+        let ready = new_subject()
+        let worker = spawn_unlinked(fn() { run_blocked_post(outgoing, ready) })
+        let _resume = receive_forever(ready)
+        let other = start_ping(session, TextId("7"))
+        let second = receive_forever(wire)
+        // Act
+        kill(worker)
+        let failed = load_answer(pending)
+        let assert Ok(Nil) =
+          send_request(
+            second,
+            build_fixture(
+              Ok(
+                HttpResponse(200, "application/json", [
+                  Ok(<<
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"7\",\"result\":{\"data\":\"other\"}}":utf8,
+                  >>),
+                ]),
+              ),
+            ),
+          )
+        let actual = #(failed, load_answer(other))
+        close_transport(transport)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Error(Unavailable(
+            "MCP exchange interrupted",
+            cause(PostInterrupted(IntegerId(7))),
+          )),
+          Ok(from_list([#("data", string("other"))])),
+        ))
+        |> or_fail_with(
+          "Expected the HTTP adapter to settle a lost worker without closing other requests on the session",
+        )
+      },
+    ),
   ])
 }
 
@@ -845,4 +1825,42 @@ fn run_transport(ready: Subject(Session)) -> Nil {
 
 fn cause(failure: McpFailure) -> AgentError {
   AgentError(None, None, McpFailed("catalog", failure))
+}
+
+fn build_fixture(
+  response: Result(HttpResponse(List(Result(BitArray, McpFailure))), McpFailure),
+) -> HttpTransport(List(Result(BitArray, McpFailure))) {
+  HttpTransport(fn(_) { response }, load_chunk, fn(_) { Nil })
+}
+
+fn load_chunk(
+  chunks: List(Result(BitArray, McpFailure)),
+) -> Result(Option(#(BitArray, List(Result(BitArray, McpFailure)))), McpFailure) {
+  case chunks {
+    [] -> Ok(None)
+    [Ok(bytes), ..rest] -> Ok(Some(#(bytes, rest)))
+    [Error(reason), ..] -> Error(reason)
+  }
+}
+
+fn run_blocked_post(outgoing: Outbound, ready: Subject(Subject(Nil))) -> Nil {
+  let resume = new_subject()
+  let http =
+    HttpTransport(
+      fn(_) {
+        send(ready, resume)
+        let Nil = receive_forever(resume)
+        Ok(
+          HttpResponse(200, "application/json", [
+            Ok(<<
+              "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"data\":\"réussi\"}}":utf8,
+            >>),
+          ]),
+        )
+      },
+      load_chunk,
+      fn(_) { Nil },
+    )
+  let assert Ok(Nil) = send_request(outgoing, http)
+  Nil
 }
