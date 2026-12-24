@@ -1,19 +1,23 @@
-//// Pure transitions for one run tree. The host serializes each transition
+//// Budget transitions for run trees and shared organization accounts. The host serializes each transition
 //// against the latest committed state. Commit it with the matching journal
 //// operation before dispatch. Shared budgets also need a shared transaction.
 
+import dream_access.{type Actor}
 import dream_agent/action.{type AttemptId}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/identity.{type RunId}
+import dream_agent/internal/agent/authority.{get_organization}
+import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/limit.{
   type Budget, type BudgetScope, type Cap, type InheritedBudget, type Limit,
   type ResolvedControls, type SpendMode, type TokenKind, CacheReadTokens,
   CacheWriteTokens, ConvertedCostCap, ConvertedCostLimit, CostCap, CostLimit,
   HelperBudget, HelperScope, InputTokens, OrganizationBudget, OrganizationScope,
-  OutputTokens, ReportedSpend, RequestCap, RequestLimit, Reservation, TokenCap,
-  TokenLimit, ToolUseCap, ToolUseLimit, TotalTokens, TreeScope, get_caps,
+  OutputTokens, ReportedSpend, RequestCap, RequestLimit, Reservation,
+  ResolvedControls, TokenCap, TokenLimit, ToolUseCap, ToolUseLimit, TotalTokens,
+  TreeScope, get_caps,
 }
 import dream_agent/money.{
   type Conversion, type Microdollars, add_cost, apply_conversion,
@@ -21,8 +25,8 @@ import dream_agent/money.{
 }
 import dream_agent/outcome.{
   type Reason, AttemptConflict, AttemptNotFound, BudgetChanged, BudgetReached,
-  ExposureUnbounded, InvalidUsage, ModelStepMismatch, PriceNotSet as NoPrice,
-  ReceiptConflict,
+  BudgetScopeMismatch, ExposureUnbounded, InvalidUsage, ModelStepMismatch,
+  PriceNotSet as NoPrice, ReceiptConflict,
 }
 import dream_agent/provider.{
   type BudgetEntry, type ModelAttempt, type ModelReceipt, BudgetEntry,
@@ -35,9 +39,11 @@ import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
 import gleam/dict.{type Dict, get, has_key, insert, new}
 import gleam/list.{
-  all, contains, fold, index_map, map, reverse, try_fold, unique,
+  all, append, contains, fold, index_map, map, reverse, try_fold, unique,
 }
-import gleam/option.{type Option, None, Some, map as map_option, then}
+import gleam/option.{
+  type Option, None, Some, from_result, map as map_option, then,
+}
 import gleam/result.{try, unwrap}
 
 /// Proven ceilings for disjoint token categories on the exact request.
@@ -125,13 +131,54 @@ pub type Record {
   )
 }
 
+/// The current organization policy returned by the trusted integration.
+/// Each ID names a specific budget, including its accounting period.
+pub type OrganizationLimits {
+  /// Keep all applicable budgets. The integration selects their lifetimes.
+  OrganizationLimits(organization: String, budgets: List(#(Uuid, Budget)))
+}
+
+/// Resolve the actor's current organization in the admission transaction.
+pub type OrganizationPolicy(services) {
+  /// A failed lookup must remain an error.
+  OrganizationPolicy(
+    services: services,
+    load: fn(String, services) -> Result(OrganizationLimits, Error(AgentError)),
+  )
+}
+
+/// Validated inputs for this admission. Reload on each new admission.
+/// A successful lookup is separate from authorization to dispatch.
+pub opaque type OrganizationControls {
+  OrganizationControls(
+    organization: String,
+    root: RunId,
+    controls: ResolvedControls(Uuid),
+  )
+}
+
+/// Counters shared by roots in one organization. Replace this value only
+/// when its accompanying journal write commits. Reload under the same lock.
+pub opaque type OrganizationLedger {
+  OrganizationLedger(
+    organization: String,
+    shared: Counters,
+    trees: Dict(RunId, Ledger),
+    attempts: Dict(AttemptId, RunId),
+  )
+}
+
+type Counters {
+  Counters(terms: Dict(BudgetScope, Budget), balances: Dict(Meter, Balance))
+}
+
 /// Keep the original budget terms and provider identity inside the tree.
 pub opaque type Ledger {
   /// The ledger is immutable. Concurrent writers need an atomic store.
   Ledger(
     root: RunId,
-    terms: Dict(BudgetScope, Budget),
-    balances: Dict(Meter, Balance),
+    local: Counters,
+    shared: Counters,
     attempts: Dict(AttemptId, Entry),
     receipts: Dict(#(String, String), AttemptId),
   )
@@ -262,7 +309,7 @@ pub fn build_bounds(
 /// }
 /// ```
 pub fn create_ledger(root: RunId) -> Ledger {
-  Ledger(root, new(), new(), new(), new())
+  Ledger(root, create_counters(), create_counters(), new(), new())
 }
 
 /// Prepare one model start, with the budget entries for provider admission.
@@ -397,14 +444,7 @@ pub fn apply_receipt(
 /// }
 /// ```
 pub fn get_balances(ledger: Ledger, scope: BudgetScope) -> List(Balance) {
-  case get(ledger.terms, scope) {
-    Error(Nil) -> []
-    // index_map supplies only a cap and its position.
-    Ok(terms) ->
-      index_map(get_caps(terms), fn(cap, position) {
-        get_position(ledger, scope, cap, position)
-      })
-  }
+  get_scope_balances(get_counters(ledger, scope), scope)
 }
 
 /// Look up evidence by billable attempt, independently of action identity.
@@ -446,6 +486,502 @@ pub fn get_record(ledger: Ledger, attempt: AttemptId) -> Option(Record) {
     Ok(ModelEntry(_, Paid(message, raw, cost, exposures, faults))) ->
       Some(Reconciled(message, raw, cost, exposures, faults))
   }
+}
+
+/// Resolve current policy for the actor at run or dispatch admission.
+/// Load inside the admission transaction. A failed lookup refuses work.
+///
+/// ### Check the current organization policy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/org_open.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Actor}
+/// import dream_agent/accounting.{
+///   type OrganizationControls, type OrganizationLedger, type OrganizationPolicy,
+///   create_organization_ledger, load_organization_controls,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RunId}
+/// import dream_agent/limit.{type ResolvedControls}
+/// import dream_errors.{type Error}
+/// import dream_uuid.{type Uuid}
+///
+/// pub fn new_account(actor: Actor) -> OrganizationLedger {
+///   create_organization_ledger(by: actor)
+/// }
+///
+/// pub fn check_scope(
+///   root: RunId,
+///   policy: OrganizationPolicy(services),
+///   controls: ResolvedControls(Uuid),
+///   actor: Actor,
+/// ) -> Result(OrganizationControls, Error(AgentError)) {
+///   load_organization_controls(root, policy, using: controls, by: actor)
+/// }
+/// ```
+pub fn load_organization_controls(
+  root: RunId,
+  policy: OrganizationPolicy(services),
+  using controls: ResolvedControls(Uuid),
+  by actor: Actor,
+) -> Result(OrganizationControls, Error(AgentError)) {
+  let organization = get_organization(actor)
+  use limits <- try(policy.load(organization, policy.services))
+  use Nil <- try(require_organization(organization, limits.organization, root))
+  let budgets = map(limits.budgets, create_inherited_budget)
+  use validated <- try(try_fold(
+    budgets,
+    create_ledger(root),
+    require_declared_budget,
+  ))
+  use Nil <- try(require_current_budgets(controls.inherited, validated))
+  let effective =
+    ResolvedControls(
+      ..controls,
+      inherited: unique(append(controls.inherited, budgets)),
+    )
+  Ok(OrganizationControls(organization, root, effective))
+}
+
+/// Start accounting for a new organization. Resume with its stored state.
+///
+/// ### Check the current organization policy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/org_open.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Actor}
+/// import dream_agent/accounting.{
+///   type OrganizationControls, type OrganizationLedger, type OrganizationPolicy,
+///   create_organization_ledger, load_organization_controls,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RunId}
+/// import dream_agent/limit.{type ResolvedControls}
+/// import dream_errors.{type Error}
+/// import dream_uuid.{type Uuid}
+///
+/// pub fn new_account(actor: Actor) -> OrganizationLedger {
+///   create_organization_ledger(by: actor)
+/// }
+///
+/// pub fn check_scope(
+///   root: RunId,
+///   policy: OrganizationPolicy(services),
+///   controls: ResolvedControls(Uuid),
+///   actor: Actor,
+/// ) -> Result(OrganizationControls, Error(AgentError)) {
+///   load_organization_controls(root, policy, using: controls, by: actor)
+/// }
+/// ```
+pub fn create_organization_ledger(by actor: Actor) -> OrganizationLedger {
+  OrganizationLedger(get_organization(actor), create_counters(), new(), new())
+}
+
+/// Check all affected budgets and return the provider's admission evidence.
+/// Commit the new organization state and authorized dispatch atomically.
+///
+/// ### Admit one organization dispatch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/org_start.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/accounting.{
+///   type Bounds, type Meter, type OrganizationControls, type OrganizationLedger,
+///   start_organization_model, start_organization_tool,
+/// }
+/// import dream_agent/action.{type AttemptId}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/provider.{type BudgetEntry, type ModelAttempt}
+/// import dream_agent/usage.{type Prices}
+/// import dream_errors.{type Error}
+///
+/// pub fn admit_request(
+///   account: OrganizationLedger,
+///   attempt: ModelAttempt,
+///   controls: OrganizationControls,
+///   prices: Prices,
+///   bounds: Bounds,
+/// ) -> Result(#(OrganizationLedger, List(BudgetEntry(Meter))), Error(AgentError)) {
+///   start_organization_model(account, attempt, controls, prices, bounds)
+/// }
+///
+/// pub fn admit_tool(
+///   account: OrganizationLedger,
+///   attempt: AttemptId,
+///   controls: OrganizationControls,
+/// ) -> Result(OrganizationLedger, Error(AgentError)) {
+///   start_organization_tool(account, attempt, controls)
+/// }
+/// ```
+pub fn start_organization_model(
+  account: OrganizationLedger,
+  attempt: ModelAttempt,
+  admission: OrganizationControls,
+  prices: Prices,
+  bounds: Bounds,
+) -> Result(#(OrganizationLedger, List(BudgetEntry(Meter))), Error(AgentError)) {
+  use ledger <- try(require_tree(account, admission, attempt.id))
+  use #(next, entries) <- try(start_model(
+    ledger,
+    attempt,
+    admission.controls,
+    prices,
+    bounds,
+  ))
+  Ok(#(set_tree(account, next, attempt.id), entries))
+}
+
+/// Count a committed tool start in the tree and its organization together.
+///
+/// ### Admit one organization dispatch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/org_start.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/accounting.{
+///   type Bounds, type Meter, type OrganizationControls, type OrganizationLedger,
+///   start_organization_model, start_organization_tool,
+/// }
+/// import dream_agent/action.{type AttemptId}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/provider.{type BudgetEntry, type ModelAttempt}
+/// import dream_agent/usage.{type Prices}
+/// import dream_errors.{type Error}
+///
+/// pub fn admit_request(
+///   account: OrganizationLedger,
+///   attempt: ModelAttempt,
+///   controls: OrganizationControls,
+///   prices: Prices,
+///   bounds: Bounds,
+/// ) -> Result(#(OrganizationLedger, List(BudgetEntry(Meter))), Error(AgentError)) {
+///   start_organization_model(account, attempt, controls, prices, bounds)
+/// }
+///
+/// pub fn admit_tool(
+///   account: OrganizationLedger,
+///   attempt: AttemptId,
+///   controls: OrganizationControls,
+/// ) -> Result(OrganizationLedger, Error(AgentError)) {
+///   start_organization_tool(account, attempt, controls)
+/// }
+/// ```
+pub fn start_organization_tool(
+  account: OrganizationLedger,
+  attempt: AttemptId,
+  admission: OrganizationControls,
+) -> Result(OrganizationLedger, Error(AgentError)) {
+  use ledger <- try(require_tree(account, admission, attempt))
+  use next <- try(start_tool(ledger, attempt, admission.controls))
+  Ok(set_tree(account, next, attempt))
+}
+
+/// Route late usage to the original tree and budget identities. Verify the
+/// receipt against its organization and attempt before calling this function.
+///
+/// ### Inspect and reconcile organization usage <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/org_usage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Actor}
+/// import dream_agent/accounting.{
+///   type Balance, type Correction, type OrganizationLedger, type Record,
+///   apply_organization_receipt, get_organization_balances, get_organization_record,
+/// }
+/// import dream_agent/action.{type AttemptId}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RunId}
+/// import dream_agent/provider.{type ModelReceipt}
+/// import dream_errors.{type Error}
+/// import dream_uuid.{type Uuid}
+/// import gleam/option.{type Option}
+///
+/// pub fn settle_usage(
+///   account: OrganizationLedger,
+///   receipt: ModelReceipt,
+///   id: AttemptId,
+///   policy: Correction,
+///   actor: Actor,
+/// ) -> Result(OrganizationLedger, Error(AgentError)) {
+///   apply_organization_receipt(
+///     account,
+///     receipt,
+///     attempt: id,
+///     on_invalid: policy,
+///     by: actor,
+///   )
+/// }
+///
+/// pub fn shared_balances(
+///   account: OrganizationLedger,
+///   budget: Uuid,
+/// ) -> List(Balance) {
+///   get_organization_balances(account, budget)
+/// }
+///
+/// pub fn original_record(
+///   account: OrganizationLedger,
+///   attempt: AttemptId,
+/// ) -> Option(#(RunId, Record)) {
+///   get_organization_record(account, attempt)
+/// }
+/// ```
+pub fn apply_organization_receipt(
+  account: OrganizationLedger,
+  receipt: ModelReceipt,
+  attempt id: AttemptId,
+  on_invalid policy: Correction,
+  by actor: Actor,
+) -> Result(OrganizationLedger, Error(AgentError)) {
+  use Nil <- try(require_account(account, actor))
+  use root <- try(find_root(account, id))
+  let ledger = get_tree(account, root)
+  use next <- try(apply_receipt(
+    ledger,
+    receipt,
+    attempt: id,
+    on_invalid: policy,
+  ))
+  Ok(set_tree(account, next, id))
+}
+
+/// Inspect posted, reserved and unresolved quantities for one shared budget.
+///
+/// ### Inspect and reconcile organization usage <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/org_usage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Actor}
+/// import dream_agent/accounting.{
+///   type Balance, type Correction, type OrganizationLedger, type Record,
+///   apply_organization_receipt, get_organization_balances, get_organization_record,
+/// }
+/// import dream_agent/action.{type AttemptId}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RunId}
+/// import dream_agent/provider.{type ModelReceipt}
+/// import dream_errors.{type Error}
+/// import dream_uuid.{type Uuid}
+/// import gleam/option.{type Option}
+///
+/// pub fn settle_usage(
+///   account: OrganizationLedger,
+///   receipt: ModelReceipt,
+///   id: AttemptId,
+///   policy: Correction,
+///   actor: Actor,
+/// ) -> Result(OrganizationLedger, Error(AgentError)) {
+///   apply_organization_receipt(
+///     account,
+///     receipt,
+///     attempt: id,
+///     on_invalid: policy,
+///     by: actor,
+///   )
+/// }
+///
+/// pub fn shared_balances(
+///   account: OrganizationLedger,
+///   budget: Uuid,
+/// ) -> List(Balance) {
+///   get_organization_balances(account, budget)
+/// }
+///
+/// pub fn original_record(
+///   account: OrganizationLedger,
+///   attempt: AttemptId,
+/// ) -> Option(#(RunId, Record)) {
+///   get_organization_record(account, attempt)
+/// }
+/// ```
+pub fn get_organization_balances(
+  account: OrganizationLedger,
+  budget: Uuid,
+) -> List(Balance) {
+  get_scope_balances(account.shared, OrganizationScope(budget))
+}
+
+/// Resolve the original root and typed attempt evidence without another dispatch.
+///
+/// ### Inspect and reconcile organization usage <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/org_usage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Actor}
+/// import dream_agent/accounting.{
+///   type Balance, type Correction, type OrganizationLedger, type Record,
+///   apply_organization_receipt, get_organization_balances, get_organization_record,
+/// }
+/// import dream_agent/action.{type AttemptId}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RunId}
+/// import dream_agent/provider.{type ModelReceipt}
+/// import dream_errors.{type Error}
+/// import dream_uuid.{type Uuid}
+/// import gleam/option.{type Option}
+///
+/// pub fn settle_usage(
+///   account: OrganizationLedger,
+///   receipt: ModelReceipt,
+///   id: AttemptId,
+///   policy: Correction,
+///   actor: Actor,
+/// ) -> Result(OrganizationLedger, Error(AgentError)) {
+///   apply_organization_receipt(
+///     account,
+///     receipt,
+///     attempt: id,
+///     on_invalid: policy,
+///     by: actor,
+///   )
+/// }
+///
+/// pub fn shared_balances(
+///   account: OrganizationLedger,
+///   budget: Uuid,
+/// ) -> List(Balance) {
+///   get_organization_balances(account, budget)
+/// }
+///
+/// pub fn original_record(
+///   account: OrganizationLedger,
+///   attempt: AttemptId,
+/// ) -> Option(#(RunId, Record)) {
+///   get_organization_record(account, attempt)
+/// }
+/// ```
+pub fn get_organization_record(
+  account: OrganizationLedger,
+  attempt: AttemptId,
+) -> Option(#(RunId, Record)) {
+  use root <- then(from_result(get(account.attempts, attempt)))
+  use record <- then(get_record(get_tree(account, root), attempt))
+  Some(#(root, record))
+}
+
+fn create_counters() -> Counters {
+  Counters(new(), new())
+}
+
+fn get_counters(ledger: Ledger, scope: BudgetScope) -> Counters {
+  case scope {
+    OrganizationScope(_) -> ledger.shared
+    TreeScope(_) | HelperScope(_) -> ledger.local
+  }
+}
+
+fn set_counters(
+  ledger: Ledger,
+  scope: BudgetScope,
+  counters: Counters,
+) -> Ledger {
+  case scope {
+    OrganizationScope(_) -> Ledger(..ledger, shared: counters)
+    TreeScope(_) | HelperScope(_) -> Ledger(..ledger, local: counters)
+  }
+}
+
+fn create_inherited_budget(pair: #(Uuid, Budget)) -> InheritedBudget(Uuid) {
+  OrganizationBudget(pair.0, pair.1)
+}
+
+fn require_organization(
+  expected: String,
+  actual: String,
+  root: RunId,
+) -> ResultFor(Nil) {
+  case expected == actual {
+    True -> Ok(Nil)
+    False -> Error(create_budget_problem(root, BudgetScopeMismatch))
+  }
+}
+
+fn require_account(
+  account: OrganizationLedger,
+  actor: Actor,
+) -> ResultFor(Nil) {
+  case get_organization(actor) == account.organization {
+    True -> Ok(Nil)
+    False -> Error(create_error(BudgetScopeMismatch))
+  }
+}
+
+fn require_declared_budget(
+  ledger: Ledger,
+  declared: InheritedBudget(Uuid),
+) -> ResultFor(Ledger) {
+  let #(scope, terms) = create_scope(declared)
+  require_terms(ledger, scope, terms)
+}
+
+fn require_current_budgets(
+  inherited: List(InheritedBudget(Uuid)),
+  validated: Ledger,
+) -> ResultFor(Nil) {
+  // all supplies one inherited declaration at a time.
+  case all(inherited, fn(item) { is_current_budget(item, validated.shared) }) {
+    True -> Ok(Nil)
+    False -> Error(create_problem(validated, BudgetScopeMismatch))
+  }
+}
+
+fn is_current_budget(item: InheritedBudget(Uuid), counters: Counters) -> Bool {
+  case item {
+    HelperBudget(..) -> True
+    OrganizationBudget(id, terms) ->
+      get(counters.terms, OrganizationScope(id)) == Ok(terms)
+  }
+}
+
+fn find_root(account: OrganizationLedger, id: AttemptId) -> ResultFor(RunId) {
+  case get(account.attempts, id) {
+    Error(Nil) -> Error(create_error(AttemptNotFound))
+    Ok(root) -> Ok(root)
+  }
+}
+
+fn get_tree(account: OrganizationLedger, root: RunId) -> Ledger {
+  let tree = unwrap(get(account.trees, root), create_ledger(root))
+  Ledger(..tree, shared: account.shared)
+}
+
+fn require_tree(
+  account: OrganizationLedger,
+  admission: OrganizationControls,
+  id: AttemptId,
+) -> ResultFor(Ledger) {
+  use Nil <- try(require_organization(
+    account.organization,
+    admission.organization,
+    admission.root,
+  ))
+  let ledger = get_tree(account, admission.root)
+  case has_key(account.attempts, id) {
+    True -> Error(create_problem(ledger, AttemptConflict))
+    False -> Ok(ledger)
+  }
+}
+
+fn set_tree(
+  account: OrganizationLedger,
+  ledger: Ledger,
+  id: AttemptId,
+) -> OrganizationLedger {
+  // Only the account owns the current shared counters. Keeping a stale copy
+  // with every tree would retain old snapshots after a later settlement.
+  let local = Ledger(..ledger, shared: create_counters())
+  OrganizationLedger(
+    ..account,
+    shared: ledger.shared,
+    trees: insert(account.trees, ledger.root, local),
+    attempts: insert(account.attempts, id, ledger.root),
+  )
+}
+
+fn get_scope_balances(counters: Counters, scope: BudgetScope) -> List(Balance) {
+  case get(counters.terms, scope) {
+    Error(Nil) -> []
+    // index_map supplies a cap and its declaration position.
+    Ok(terms) ->
+      index_map(get_caps(terms), fn(cap, position) {
+        get_position(counters, scope, cap, position)
+      })
+  }
+}
+
+fn get_current_balance(counters: Counters, meter: Meter) -> Balance {
+  unwrap(get(counters.balances, meter), Balance(meter, 0, 0, 0))
 }
 
 fn get_token_bound(
@@ -597,9 +1133,22 @@ fn require_terms(
   scope: BudgetScope,
   budget: Budget,
 ) -> ResultFor(Ledger) {
-  case get(ledger.terms, scope) {
+  match_terms(ledger, scope, budget, get_counters(ledger, scope))
+}
+
+fn match_terms(
+  ledger: Ledger,
+  scope: BudgetScope,
+  budget: Budget,
+  counters: Counters,
+) -> ResultFor(Ledger) {
+  case get(counters.terms, scope) {
     Error(Nil) ->
-      Ok(Ledger(..ledger, terms: insert(ledger.terms, scope, budget)))
+      Ok(set_counters(
+        ledger,
+        scope,
+        Counters(..counters, terms: insert(counters.terms, scope, budget)),
+      ))
     Ok(previous) if previous == budget -> Ok(ledger)
     Ok(_) -> Error(create_problem(ledger, BudgetChanged(scope)))
   }
@@ -621,20 +1170,29 @@ fn cap_to_limit(cap: Cap) -> Limit {
 }
 
 fn get_position(
-  ledger: Ledger,
+  counters: Counters,
   scope: BudgetScope,
   cap: Cap,
   position: Int,
 ) -> Balance {
-  get_balance(ledger, Meter(scope, position, cap_to_limit(cap)))
+  get_current_balance(counters, Meter(scope, position, cap_to_limit(cap)))
 }
 
 fn get_balance(ledger: Ledger, meter: Meter) -> Balance {
-  unwrap(get(ledger.balances, meter), Balance(meter, 0, 0, 0))
+  get_current_balance(get_counters(ledger, meter.scope), meter)
 }
 
 fn set_balance(ledger: Ledger, balance: Balance) -> Ledger {
-  Ledger(..ledger, balances: insert(ledger.balances, balance.meter, balance))
+  let scope = balance.meter.scope
+  let counters = get_counters(ledger, scope)
+  set_counters(
+    ledger,
+    scope,
+    Counters(
+      ..counters,
+      balances: insert(counters.balances, balance.meter, balance),
+    ),
+  )
 }
 
 fn apply_cap(plan: Plan, line: #(Meter, Cap), work: Work) -> ResultFor(Plan) {
@@ -989,5 +1547,9 @@ fn apply_covered(
 }
 
 fn create_problem(ledger: Ledger, reason: Reason) -> Error(AgentError) {
-  agent_error_to_dream_error(AgentError(Some(ledger.root), None, reason))
+  create_budget_problem(ledger.root, reason)
+}
+
+fn create_budget_problem(root: RunId, reason: Reason) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(Some(root), None, reason))
 }

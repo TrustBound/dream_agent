@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Drain a runtime](#drain-a-runtime) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Compose a team](#typed-teams) · [Share team tasks](#team-tasks) · [Team mailbox](#team-mail) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Recover workflow observations](#workflow-observations) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Call a remote agent](#remote-agent) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Drain a runtime](#drain-a-runtime) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Share organization budgets](#organization-budgets) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Compose a team](#typed-teams) · [Share team tasks](#team-tasks) · [Team mailbox](#team-mail) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Recover workflow observations](#workflow-observations) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Call a remote agent](#remote-agent) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
 
 <a id="usage"></a>
 
@@ -3179,6 +3179,125 @@ pub fn token_budget(tokens: Int, mode mode: SpendMode) -> Budget {
   create_budget(TokenCap(mode:, kind: TotalTokens, tokens:))
 }
 ```
+
+<a id="organization-budgets"></a>
+
+## Share organization budgets
+
+Use the optional `OrganizationLedger` for independent roots that draw from the same budgets. The host authenticates the actor, binds the root to the current organization and serializes each ledger transition with the durable journal write. Keep the ledger private. Its immutable values model accounting transitions and provide no distributed lock or permission to dispatch.
+
+### Check the current organization policy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/org_open.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Actor}
+import dream_agent/accounting.{
+  type OrganizationControls, type OrganizationLedger, type OrganizationPolicy,
+  create_organization_ledger, load_organization_controls,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type RunId}
+import dream_agent/limit.{type ResolvedControls}
+import dream_errors.{type Error}
+import dream_uuid.{type Uuid}
+
+pub fn new_account(actor: Actor) -> OrganizationLedger {
+  create_organization_ledger(by: actor)
+}
+
+pub fn check_scope(
+  root: RunId,
+  policy: OrganizationPolicy(services),
+  controls: ResolvedControls(Uuid),
+  actor: Actor,
+) -> Result(OrganizationControls, Error(AgentError)) {
+  load_organization_controls(root, policy, using: controls, by: actor)
+}
+```
+
+Create the account once per organization. Restore the latest committed value on subsequent calls. Use `OrganizationPolicy` to load the current organization's applicable budgets in the admission transaction. The host chooses period boundaries and budget identities. Load at run admission and again for each dispatch. Refuse admission on lookup failure or mismatched scope. Never reuse controls from an earlier transaction.
+
+### Admit one organization dispatch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/org_start.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/accounting.{
+  type Bounds, type Meter, type OrganizationControls, type OrganizationLedger,
+  start_organization_model, start_organization_tool,
+}
+import dream_agent/action.{type AttemptId}
+import dream_agent/error.{type AgentError}
+import dream_agent/provider.{type BudgetEntry, type ModelAttempt}
+import dream_agent/usage.{type Prices}
+import dream_errors.{type Error}
+
+pub fn admit_request(
+  account: OrganizationLedger,
+  attempt: ModelAttempt,
+  controls: OrganizationControls,
+  prices: Prices,
+  bounds: Bounds,
+) -> Result(#(OrganizationLedger, List(BudgetEntry(Meter))), Error(AgentError)) {
+  start_organization_model(account, attempt, controls, prices, bounds)
+}
+
+pub fn admit_tool(
+  account: OrganizationLedger,
+  attempt: AttemptId,
+  controls: OrganizationControls,
+) -> Result(OrganizationLedger, Error(AgentError)) {
+  start_organization_tool(account, attempt, controls)
+}
+```
+
+Use an attempt ID bound to this organization and root. Commit the returned account and journal start atomically before dispatch. A refused operation leaves the previous value intact. Tree and helper counters belong to the root. Matching organization budgets apply across roots. An identical inherited declaration is charged once. Preserve the spending mode on every cost and token cap.
+
+### Inspect and reconcile organization usage <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/org_usage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Actor}
+import dream_agent/accounting.{
+  type Balance, type Correction, type OrganizationLedger, type Record,
+  apply_organization_receipt, get_organization_balances, get_organization_record,
+}
+import dream_agent/action.{type AttemptId}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type RunId}
+import dream_agent/provider.{type ModelReceipt}
+import dream_errors.{type Error}
+import dream_uuid.{type Uuid}
+import gleam/option.{type Option}
+
+pub fn settle_usage(
+  account: OrganizationLedger,
+  receipt: ModelReceipt,
+  id: AttemptId,
+  policy: Correction,
+  actor: Actor,
+) -> Result(OrganizationLedger, Error(AgentError)) {
+  apply_organization_receipt(
+    account,
+    receipt,
+    attempt: id,
+    on_invalid: policy,
+    by: actor,
+  )
+}
+
+pub fn shared_balances(
+  account: OrganizationLedger,
+  budget: Uuid,
+) -> List(Balance) {
+  get_organization_balances(account, budget)
+}
+
+pub fn original_record(
+  account: OrganizationLedger,
+  attempt: AttemptId,
+) -> Option(#(RunId, Record)) {
+  get_organization_record(account, attempt)
+}
+```
+
+Verify the receipt and its organization and attempt at the trusted boundary. A late receipt uses the original budget identities even when the policy now selects another period. A repeated receipt has no additional effect. Keep unsettled reservations and unknown exposure visible until reconciliation. A reported-spend meter can show an overrun from concurrent requests. Restrict record inspection to authorized diagnostics.
 
 <a id="drive-a-managed-run"></a>
 

@@ -184,6 +184,23 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a tree ledger substituted for organization accounting",
+                          'get_organization_balances(create_ledger(RunId(nil)), nil)',
+                          ["Type mismatch", "Ledger", "OrganizationLedger"],
+                          "import dream_agent/accounting.{create_ledger, get_organization_balances}\n"
+                          "import dream_agent/identity.{RunId}")
+        expect_type_error(copy, "unchecked controls used for organization dispatch",
+                          'fn(account: OrganizationLedger, controls: ResolvedControls(dream_uuid.Uuid)) { '
+                          'start_organization_tool(account, AttemptId(nil), controls) }',
+                          ["Type mismatch", "ResolvedControls", "OrganizationControls"],
+                          "import dream_agent/accounting.{type OrganizationLedger, start_organization_tool}\n"
+                          "import dream_agent/action.{AttemptId}\n"
+                          "import dream_agent/limit.{type ResolvedControls}")
+        expect_type_error(copy, "a run identifier substituted for an organization attempt",
+                          'fn(account: OrganizationLedger) { get_organization_record(account, RunId(nil)) }',
+                          ["Type mismatch", "AttemptId", "RunId"],
+                          "import dream_agent/accounting.{type OrganizationLedger, get_organization_record}\n"
+                          "import dream_agent/identity.{RunId}")
         expect_type_error(copy, "a run substituted for drain authority",
                           'DrainReceipt(nil, RunId(nil))', ["Type mismatch", "RunId", "DrainAuthority"],
                           "import dream_agent/runtime.{DrainReceipt}\n"

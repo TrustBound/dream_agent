@@ -25,22 +25,22 @@ import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
   type Outcome, AmbiguousAgent, AmbiguousToolCalls, AnswerInvalid, AnswerRefused,
   AttemptConflict, AttemptNotFound, BudgetChanged, BudgetNotSet, BudgetReached,
-  ConfigInvalid, ContentRemoved, CopyFailed, CrashThresholdReached,
-  DecisionChanged, DecisionClosed, DecisionNotFound, DefinitionUnavailable,
-  EditDoesNotFit, ExposureUnbounded, FeedMismatch, GuardrailCrashed,
-  GuardrailRejected, HistoryDenied, InvalidAllowance, InvalidHelperId,
-  InvalidRateHeader, InvalidRule, InvalidStepReply, InvalidUsage,
-  IsolationFailed, LimitReached, McpFailed, MessageInvalid, MigrationConflict,
-  ModelStepMismatch, ModelStepUnavailable, OutputPending, OwnershipLost,
-  PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped, PriceNotSet,
-  ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
-  RealModelCallRefused, ReceiptConflict, RecordingMismatch, RemoteAgentFailed,
-  RepeatedRateHeader, RuleBindingChanged, RuleNotFound, RuleScopeMismatch,
-  RunChanged, RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
-  RuntimeStopFailed, SandboxFailed, SchemaOutOfDate, StoredInputInvalid,
-  StoredOutputInvalid, SubscriberUnavailable, TeamChanged, ToolBindingMismatch,
-  ToolRunnerFailed, TrippedGuardrail, UnknownAgent, UnknownProvider,
-  WorkflowFailed,
+  BudgetScopeMismatch, ConfigInvalid, ContentRemoved, CopyFailed,
+  CrashThresholdReached, DecisionChanged, DecisionClosed, DecisionNotFound,
+  DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded, FeedMismatch,
+  GuardrailCrashed, GuardrailRejected, HistoryDenied, InvalidAllowance,
+  InvalidHelperId, InvalidRateHeader, InvalidRule, InvalidStepReply,
+  InvalidUsage, IsolationFailed, LimitReached, McpFailed, MessageInvalid,
+  MigrationConflict, ModelStepMismatch, ModelStepUnavailable, OutputPending,
+  OwnershipLost, PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped,
+  PriceNotSet, ProviderFailed, ProviderGateMissing, ProviderGateStopped,
+  ProviderTurnClosed, RealModelCallRefused, ReceiptConflict, RecordingMismatch,
+  RemoteAgentFailed, RepeatedRateHeader, RuleBindingChanged, RuleNotFound,
+  RuleScopeMismatch, RunChanged, RunFinished, RunNotFound, RuntimeNotFound,
+  RuntimeStartFailed, RuntimeStopFailed, SandboxFailed, SchemaOutOfDate,
+  StoredInputInvalid, StoredOutputInvalid, SubscriberUnavailable, TeamChanged,
+  ToolBindingMismatch, ToolRunnerFailed, TrippedGuardrail, UnknownAgent,
+  UnknownProvider, WorkflowFailed,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_cause,
@@ -242,6 +242,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     ModelStepMismatch -> Conflict("Model step does not match its record", error)
     ModelStepUnavailable -> Invalid("No model request is pending", error)
     BudgetReached(_, _) -> Failed("Budget reached", error)
+    BudgetScopeMismatch -> Failed("Organization budget scope mismatch", error)
     BudgetChanged(_) -> Conflict("Budget changed", error)
     AttemptConflict -> Conflict("Attempt already committed", error)
     AttemptNotFound -> NotFound("No matching model attempt", error)
