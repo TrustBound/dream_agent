@@ -4766,6 +4766,16 @@ A threshold of one fails a run on its first crash. There is no default. Use a po
 2. Call `agent_record_process_exit` for that process. Save a clean `parked`, `transferred` or `drained` exit before release. Count a confirmed `crashed` exit once for the affected run. A lost lease alone does not establish that all descendants crashed.
 3. At the threshold the exit transaction starts the terminal step. Commit that transaction. A current owner completes the pending failure with `agent_finish_crash`, a fresh run version and the audit, feed and wake facts. A takeover between the two commits can finish the same step. Keep a previously closed run closed.
 
+### Check a process ending after takeover
+
+Install migration 38. In the same authorized, consistent read as `agent_recovery_sources` and `agent_recovery_journal`, pass the organization, run ID and current run version to `agent_recovery_processes`. It returns every registration with any matching exit and clean tree release. Keep these operational records private.
+
+- `registered` identifies the original process, owner and generation. A replacement process has its own ID, even if ownership stays the same.
+- `recorded` holds the ending and the generation that saved it. If the process died before recording its exit, another owner can record the verified death. An absent ending leaves the process unresolved. A lost lease alone cannot establish death.
+- `released` links a clean drain to the original tree generation. It cannot cover a later death of a replacement process. A parked process or deliberate transfer can have its own clean exit without a tree drain.
+
+Use the committed crash count from the run snapshot. Replaying these records never increments it. A second observation of a confirmed death returns the original exit. A conflicting report cannot turn a committed clean exit into a crash. A changed run version or a run outside the authorized scope makes the snapshot unavailable.
+
 ### Restore a run from authorized journal facts <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recover_journal.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

@@ -806,6 +806,47 @@ def compete_for_work(psql, env, connection, first, second):
             raise SystemExit("Competing work transactions failed")
 
 
+def check_competing_exits(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        BEGIN;
+        SET LOCAL dream_agent.organization='red';
+    """
+    # Another automatic child survived the handoff and acquired two successive
+    # processes under the same owner. Commit each registration before observing
+    # its ending so the competing connection has the same process identity.
+    def register(instance):
+        statement = connection + f"""
+            SELECT agent_register_process('red',pg_temp.id(27020),pg_temp.id(27083),3,
+              pg_temp.id(27022),pg_temp.id({instance}),3);
+            COMMIT;
+        """
+        subprocess.run(psql, input=statement, text=True, env=env, check=True)
+
+    def observe(instance, ending):
+        return f"""SELECT (agent_record_process_exit('red',pg_temp.id(27020),pg_temp.id(27083),3,
+            pg_temp.id(27022),pg_temp.id({instance}),'{ending}')).ending='{ending}'"""
+
+    register(28000)
+    first = observe(28000, "transferred") + ";"
+    second = "SELECT pg_temp.reject($q$" + observe(28000, "crashed") + "$q$,'55000'); COMMIT;"
+    compete_for_work(psql, env, connection, first, second)
+    register(28001)
+    first = observe(28001, "crashed") + ";"
+    second = "SELECT pg_temp.verify((" + observe(28001, "crashed") + "), 'repeat confirmed exit'); COMMIT;"
+    compete_for_work(psql, env, connection, first, second)
+    inspect = connection + """
+        SELECT pg_temp.verify((SELECT array_agg((recorded).ending ORDER BY (registered).process_id)
+            =ARRAY['transferred','crashed'] FROM agent_recovery_processes('red',pg_temp.id(27020),pg_temp.id(27022)))
+          AND (SELECT (snapshot).crash_count=1 FROM agent_recovery_sources('red',pg_temp.id(27020)))
+          AND (SELECT (snapshot).crash_count=0 FROM agent_recovery_sources('red',pg_temp.id(27000))),
+          'a competing crash observation cannot replace a transfer or charge a death twice');
+        COMMIT;
+    """
+    subprocess.run(psql, input=inspect, text=True, env=env, check=True)
+    print("Verified exactly one crash charge after competing process exit observations")
+
+
 def check_competing_drain(psql, env, support):
     # Both competing sessions must bind role and scope in the transaction
     # being observed. A SELECT with a void result would mask the PID probe.
@@ -1003,6 +1044,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_team_tasks.sql").read_text())
     execute(mail_support + (ROOT / "test/sql/reload_team_mail.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_runtime_drain.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_process_recovery.sql").read_text())
+    check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
     check_competing_team_mail(psql, env, mail_support)
     check_competing_team_claims(psql, env, support)

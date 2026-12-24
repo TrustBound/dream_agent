@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Install migration 38 to read process endings and their original tree releases on recovery. Use `agent_recovery_processes` with the current run version to distinguish clean exits, unresolved processes and confirmed deaths.
 - Use `start_drain` and `DrainStore` to close intake on a specific runtime. Install migration 37 for admission checks, wake-up claims and atomic tree release with the original journal and pending work.
 - Connect an A2A 1.0 JSON-RPC agent with `remote_agent_tool` and `create_remote_tool`. Use `run_exchange` to recover and answer tasks. Handle the new `AwaitingRemoteTask` tool output and `RemoteAgentFailed` reason in exhaustive matches.
 - Migration 36 adds optional team mail, sender-bound idle reports, durable wake-ups and authorized delivery into the recipient journal. Use `MailStore` to supply policy and content resolution.
