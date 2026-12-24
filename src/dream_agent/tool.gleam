@@ -83,14 +83,22 @@ pub type ToolReply(value) {
   Rejected(reason: ToolFailure)
 }
 
+/// A validated input bound to its original handler. Keep it local, alongside
+/// the actual proposal and current authority for this invocation.
+pub opaque type Prepared(services) {
+  /// The typed value and its matching handler travel together.
+  Ready(invoke: fn(ToolCall, services) -> ToolReply(ToolOutput))
+  /// A validated question can be suspended without calling a service.
+  QuestionReady(request: QuestionRequest)
+}
+
 /// A reusable tool with a typed reader paired with its handler.
 /// A tool never needs to hold a service instance or an actor.
 pub opaque type Tool(services) {
   /// Only the provider definition is advertised to a model.
   Tool(
     definition: Result(ToolDefinition, Error(AgentError)),
-    invoke: fn(String, ToolCall, services) ->
-      Result(ToolReply(ToolOutput), Error(AgentError)),
+    prepare: fn(String) -> Result(Prepared(services), Error(AgentError)),
     read_only: Bool,
     idempotency: Idempotency,
     destination: Option(DestinationCapabilities),
@@ -137,8 +145,8 @@ pub fn tool(
   run handler: fn(input, ToolCall, services) -> Result(ToolOutput, ToolFailure),
 ) -> Tool(services) {
   // The stored callback keeps the matching schema and handler together.
-  create_operation(name, description, input, fn(raw, call, services) {
-    apply_handler(raw, call, services, input, handler)
+  create_operation(name, description, input, fn(raw) {
+    build_invocation(raw, input, handler)
   })
 }
 
@@ -166,7 +174,7 @@ pub fn create_question_tool(policy: QuestionPolicy) -> Tool(services) {
     "ask_question",
     "Ask a person to choose among the supplied options",
     input,
-    fn(raw, _call, _services) { build_question_reply(raw, input, policy) },
+    fn(raw) { build_question_reply(raw, input, policy) },
   )
 }
 
@@ -405,7 +413,76 @@ pub fn run_tool(
   services: services,
   arguments arguments: String,
 ) -> Result(ToolReply(ToolOutput), Error(AgentError)) {
-  tool.invoke(arguments, call, services)
+  use prepared <- try(build_call(tool, arguments:))
+  Ok(run_prepared(prepared, call, services))
+}
+
+/// Validate arguments once and bind the decoded value to its handler.
+/// This runs no tool. The caller must still authorize the effective action.
+///
+/// ### Validate before admitting a tool <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/prepared_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/tool.{
+///   type Tool, type ToolCall, type ToolOutput, type ToolReply, build_call,
+///   run_prepared,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn prepared_tool(
+///   operation: Tool(services),
+///   admit: fn() -> Result(ToolCall, Error(AgentError)),
+///   services: services,
+///   arguments raw: String,
+/// ) -> Result(ToolReply(ToolOutput), Error(AgentError)) {
+///   use input <- try(build_call(operation, arguments: raw))
+///   use call <- try(admit())
+///   Ok(run_prepared(input, call, services))
+/// }
+/// ```
+pub fn build_call(
+  tool: Tool(services),
+  arguments raw: String,
+) -> Result(Prepared(services), Error(AgentError)) {
+  tool.prepare(raw)
+}
+
+/// Invoke the original handler after the harness admits this exact action.
+/// Keep the prepared input local to this admission.
+///
+/// ### Validate before admitting a tool <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/prepared_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/tool.{
+///   type Tool, type ToolCall, type ToolOutput, type ToolReply, build_call,
+///   run_prepared,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn prepared_tool(
+///   operation: Tool(services),
+///   admit: fn() -> Result(ToolCall, Error(AgentError)),
+///   services: services,
+///   arguments raw: String,
+/// ) -> Result(ToolReply(ToolOutput), Error(AgentError)) {
+///   use input <- try(build_call(operation, arguments: raw))
+///   use call <- try(admit())
+///   Ok(run_prepared(input, call, services))
+/// }
+/// ```
+pub fn run_prepared(
+  prepared: Prepared(services),
+  call: ToolCall,
+  services: services,
+) -> ToolReply(ToolOutput) {
+  case prepared {
+    Ready(invoke) -> invoke(call, services)
+    QuestionReady(request) -> Returned(AwaitingAnswer(request))
+  }
 }
 
 /// Call only the status reader, after the harness authorizes the read.
@@ -491,12 +568,11 @@ fn create_operation(
   name: String,
   description: String,
   input: Schema(input),
-  invoke: fn(String, ToolCall, services) ->
-    Result(ToolReply(ToolOutput), Error(AgentError)),
+  prepare: fn(String) -> Result(Prepared(services), Error(AgentError)),
 ) -> Tool(services) {
   Tool(
     definition: map(schema_to_json(input), ToolDefinition(name, description, _)),
-    invoke: invoke,
+    prepare: prepare,
     read_only: False,
     idempotency: NotIdempotent,
     destination: None,
@@ -508,10 +584,10 @@ fn build_question_reply(
   raw: String,
   input: Schema(Question),
   policy: QuestionPolicy,
-) -> Result(ToolReply(ToolOutput), Error(AgentError)) {
+) -> Result(Prepared(services), Error(AgentError)) {
   use proposal <- try(parse_input(raw, using: input))
   use request <- try(build_question_request(proposal, policy))
-  Ok(Returned(AwaitingAnswer(request)))
+  Ok(QuestionReady(request))
 }
 
 fn create_strict_definition(definition: ToolDefinition) -> ToolDefinition {
@@ -522,15 +598,25 @@ fn create_strict_definition(definition: ToolDefinition) -> ToolDefinition {
   )
 }
 
-fn apply_handler(
+fn build_invocation(
   raw: String,
-  call: ToolCall,
-  services: services,
   input: Schema(input),
   handler: fn(input, ToolCall, services) -> Result(ToolOutput, ToolFailure),
-) -> Result(ToolReply(ToolOutput), Error(AgentError)) {
+) -> Result(Prepared(services), Error(AgentError)) {
   use value <- try(parse_input(raw, using: input))
-  Ok(result_to_reply(handler(value, call, services)))
+  // The stored callback pairs the decoded value with its original handler.
+  Ok(
+    Ready(fn(call, services) { apply_handler(handler, value, call, services) }),
+  )
+}
+
+fn apply_handler(
+  handler: fn(input, ToolCall, services) -> Result(ToolOutput, ToolFailure),
+  value: input,
+  call: ToolCall,
+  services: services,
+) -> ToolReply(ToolOutput) {
+  result_to_reply(handler(value, call, services))
 }
 
 fn result_to_reply(result: Result(value, ToolFailure)) -> ToolReply(value) {

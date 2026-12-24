@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches)
 
 <a id="usage"></a>
 
@@ -2737,5 +2737,56 @@ pub fn route_event(
   entry: Entry(payload),
 ) -> Result(Nil, Error(AgentError)) {
   route_entry(subscription, entry)
+}
+```
+
+<a id="run-protected-tool-batches"></a>
+
+## Run protected tool batches
+
+The harness can validate and admit a call on its own scheduler. Keep the prepared input paired with the reviewed action. For the built-in runner, pass a positive read capacity explicitly. Zero and negative values fail before any binding or dispatch. This capacity counts concurrent read-only tool calls in this batch, independently of the agent count.
+
+Supply the original registered tools and bind each effective proposal to its own action reference, revision, actor and attempt. A proposal ID only correlates the result. Resolution and binding are preparation. The admission callback must check current ownership, authority, approved arguments and relevant budgets and commit the start before returning `Allow`. The integration still checks business preconditions at the destination. Return `Ask` to suspend an action or `Deny` to refuse it. Keep the framework's trusted callbacks separate from untrusted model input.
+
+The runner fills free read slots as tasks finish. Writes run alone in model order. Store each disposition under current ownership. A worker lost before reporting leaves an uncertain outcome. A failed store leaves the observation unconfirmed. Reconcile before advancing the turn. Keep pending questions and approvals open and project authorized results into the tool reply only when complete. Records retain proposal order even if execution finishes out of order.
+
+### Validate before admitting a tool <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/prepared_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/tool.{
+  type Tool, type ToolCall, type ToolOutput, type ToolReply, build_call,
+  run_prepared,
+}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn prepared_tool(
+  operation: Tool(services),
+  admit: fn() -> Result(ToolCall, Error(AgentError)),
+  services: services,
+  arguments raw: String,
+) -> Result(ToolReply(ToolOutput), Error(AgentError)) {
+  use input <- try(build_call(operation, arguments: raw))
+  use call <- try(admit())
+  Ok(run_prepared(input, call, services))
+}
+```
+
+### Drive one protected batch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tool_batch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/batch.{type Controls, type Record, run_batch}
+import dream_agent/error.{type AgentError}
+import dream_agent/turn.{type StepRequest, type ToolBatch, type ToolBatchResult}
+import dream_errors.{type Error}
+
+pub fn tool_batch(
+  request: StepRequest(ToolBatch, ToolBatchResult),
+  controls: Controls(services),
+  services: services,
+  read_capacity capacity: Int,
+) -> Result(List(Record), Error(AgentError)) {
+  run_batch(request, controls, services, read_capacity: capacity)
 }
 ```

@@ -236,6 +236,10 @@ pub type Reason {
   AmbiguousToolCalls
   /// Content removed.
   ContentRemoved
+  /// The resolved declaration, run or provider call differs from the proposal.
+  ToolBindingMismatch
+  /// The task coordinator stopped without reporting a complete batch.
+  ToolRunnerFailed(cause: Dynamic)
   /// The entry belongs to a different timeline from this subscription.
   FeedMismatch
   /// A named subscriber disappeared or changed process.
