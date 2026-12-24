@@ -1666,6 +1666,22 @@ pub fn continue_summary(
 }
 ```
 
+### Run a task on a fork <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/branch_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/subagent.{type ForkAdapter, create_fork_tool}
+import dream_agent/tool.{type Tool}
+import gleam/function.{identity}
+
+pub fn branch_tool() -> Tool(ForkAdapter(transaction, journal)) {
+  create_fork_tool(identity)
+}
+```
+
+The model supplies the task. Resolve the parent and current actor through trusted services. Authorize forking for that run, including its ancestry, before selecting the editor and cut. Bind the journal to the action and revision. In the save transaction recheck authority, source availability, the claim and definition, and write the separate session and source links together. A resumed action must resolve to its existing branch.
+
+Admit the child under the same tree and controls, rechecking tools, instructions and audience. Use its own identity and journal for later actions. A mismatched branch, child, pin or inherited session order prevents execution. Preserve the original evidence. Return checked final text or a model-safe failure. A failure after the fork commits does not erase the branch.
+
 <a id="prepare-an-anthropic-request"></a>
 
 ## Prepare an Anthropic request

@@ -1,6 +1,8 @@
 //// Exercise helper storage and typed recovery without a running supervisor.
 
-import dream_access.{Actor, ForPerson, Principal, create_agent_ref}
+import dream_access.{
+  type Principal, Actor, ForPerson, Principal, create_agent_ref,
+}
 import dream_agent/action.{ActionRef, ActionRevision, AttemptId}
 import dream_agent/agent.{type AgentBinding, agent, create_binding, model}
 import dream_agent/config.{
@@ -11,11 +13,12 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/execution.{
-  PerSourceOrder, ReaderId, Run, RunAudience, SharedOrder,
+  type ForkWrite, FinishedStep, ForkStore, ForkWrite, PerSourceOrder, ReaderId,
+  Run, RunAudience, SharedOrder,
 }
 import dream_agent/goal.{Assessment, NotAssessed}
 import dream_agent/identity.{
-  type RunId, DefinitionVersion, RunId, RunVersion, SessionId,
+  type RunId, type SessionId, DefinitionVersion, RunId, RunVersion, SessionId,
 }
 import dream_agent/limit.{
   AgentLimit, CountExecuting, HelperBudget, RequestCap, ResolvedControls, Shape,
@@ -25,16 +28,18 @@ import dream_agent/outcome.{
   type Driver, type Reason, Automatic, Cancelled, Completed,
   DefinitionUnavailable, Finished, HistoryDenied, InvalidHelperId, LimitReached,
   Manual, OutputPending, OwnershipLost, Ready, RunChanged, RunFinished,
-  RunNotFound, Running, TextOutput, UnknownAgent, Waiting, WaitingForAgent,
+  RunNotFound, Running, TextOutput, UnknownAgent, UserMessageStep, Waiting,
+  WaitingForAgent,
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/subagent.{
-  type BackgroundStore, type Child, type HelperAddress, type HelperMessage,
-  type HelperSelector, type HelperStore, type MessageStore, type Parent,
-  type Parking, type ReportReceipt, type TreeClaim, BackgroundStore, Child,
-  Delivery, HelperAddress, HelperId, HelperMessage, HelperStore, KeepRunning,
-  MessageReceipt, MessageStore, NamedHelper, Parent, Parked, ReportReceipt,
-  ReportTrigger, TreeClaim, get_child, start_helper,
+  type BackgroundStore, type Child, type ForkAdapter, type HelperAddress,
+  type HelperMessage, type HelperSelector, type HelperStore, type MessageStore,
+  type Parent, type Parking, type ReportReceipt, type TreeClaim, BackgroundStore,
+  Child, Delivery, ForkAdapter, ForkSource, HelperAddress, HelperId,
+  HelperMessage, HelperStore, KeepRunning, MessageReceipt, MessageStore,
+  NamedHelper, Parent, Parked, ReportReceipt, ReportTrigger, TreeClaim,
+  get_child, start_helper,
 }
 import dream_agent/tool.{
   type ToolCall, Rejected, Returned, ToolCall, ToolFailure, run_tool,
@@ -49,6 +54,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result.{map}
 import snippets/adapter.{adapter}
 import snippets/background_reports.{park_if_idle, take_report}
+import snippets/branch_tool.{branch_tool}
 import snippets/helper_journal.{ask_helper, deliver, recover}
 import snippets/message_tool.{message_tool}
 import snippets/registered.{text_definition}
@@ -64,8 +70,212 @@ type MessageTrace {
   Reported(Error(AgentError))
 }
 
+type BranchTrace {
+  Linked(ForkWrite)
+  Ran(Child, ToolCall, String)
+  Denied(Error(AgentError))
+}
+
 pub fn tests() -> TestSuite {
   describe("Helper journals", [
+    it(
+      "link the permitted prefix and execute only in the separate session",
+      fn() {
+        // Arrange
+        let store =
+          branch_store(SessionId(max), branch_child(), branch_editor())
+        // Act
+        let result =
+          run_tool(
+            branch_tool(),
+            message_call(),
+            store,
+            arguments: "{\"task\":\"explore\"}",
+          )
+        let actual = #(
+          result,
+          receive_forever(store.transaction),
+          receive_forever(store.transaction),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok(Returned(text_output("checked answer"))),
+          Linked(ForkWrite(parent().run.session_id, 7, branch_editor(), None)),
+          Ran(branch_child(), message_call(), "explore"),
+        ))
+        |> or_fail_with(
+          "Expected the original session and cut to be linked and the new run to receive the task",
+        )
+      },
+    ),
+    it("withhold a branch when the authorized source becomes unavailable", fn() {
+      // Arrange
+      let original =
+        branch_store(SessionId(max), branch_child(), branch_editor())
+      let reason = problem(parent().run.id, HistoryDenied("unavailable"))
+      let store =
+        ForkAdapter(..original, authorize: fn(log, _, _) {
+          Ok(ForkSource(
+            branch_editor(),
+            7,
+            ForkStore(log, fn(_, _, _, _) { Error(reason) }, fn(_, _) {
+              panic as "write after denial"
+            }),
+          ))
+        })
+      // Act
+      let result =
+        run_tool(
+          branch_tool(),
+          message_call(),
+          store,
+          arguments: "{\"task\":\"explore\"}",
+        )
+      let actual = #(result, receive_forever(store.transaction))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to branch"))),
+        Denied(reason),
+      ))
+      |> or_fail_with("Expected an inaccessible source to prevent the write")
+    }),
+    it("reject an editor from a different organization before reading", fn() {
+      // Arrange
+      let store =
+        branch_store(
+          SessionId(max),
+          branch_child(),
+          Principal("lee", "elsewhere", []),
+        )
+      // Act
+      let result =
+        run_tool(
+          branch_tool(),
+          message_call(),
+          store,
+          arguments: "{\"task\":\"explore\"}",
+        )
+      let actual = #(result, receive_forever(store.transaction))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to branch"))),
+        Denied(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with("Expected a foreign editor to fail")
+    }),
+    it(
+      "reject a writer returning the source session before child admission",
+      fn() {
+        // Arrange
+        let original =
+          branch_store(parent().run.session_id, branch_child(), branch_editor())
+        let store =
+          ForkAdapter(..original, admit: fn(_, _, _, _) {
+            panic as "source admission"
+          })
+        // Act
+        let result =
+          run_tool(
+            branch_tool(),
+            message_call(),
+            store,
+            arguments: "{\"task\":\"explore\"}",
+          )
+        let assert Linked(_) = receive_forever(store.transaction)
+        let actual = #(result, receive_forever(store.transaction))
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok(Rejected(ToolFailure("Unable to branch"))),
+          Denied(problem(parent().run.id, RunChanged)),
+        ))
+        |> or_fail_with("Expected no admission in the source session")
+      },
+    ),
+    it("reject a different child session before delivering the task", fn() {
+      // Arrange
+      let store =
+        branch_store(SessionId(namespace_url), branch_child(), branch_editor())
+      // Act
+      let result =
+        run_tool(
+          branch_tool(),
+          message_call(),
+          store,
+          arguments: "{\"task\":\"explore\"}",
+        )
+      let assert Linked(_) = receive_forever(store.transaction)
+      let actual = #(result, receive_forever(store.transaction))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to branch"))),
+        Denied(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with("Expected the exact new session before driving work")
+    }),
+    it("preserve an ancestry refusal before creating another branch", fn() {
+      // Arrange
+      let original =
+        branch_store(SessionId(max), branch_child(), branch_editor())
+      let reason =
+        problem(parent().run.id, HistoryDenied("another fork not permitted"))
+      let store =
+        ForkAdapter(..original, authorize: fn(_, _, _) { Error(reason) })
+      // Act
+      let result =
+        run_tool(
+          branch_tool(),
+          message_call(),
+          store,
+          arguments: "{\"task\":\"explore\"}",
+        )
+      let actual = #(result, receive_forever(store.transaction))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to branch"))),
+        Denied(reason),
+      ))
+      |> or_fail_with("Expected the ancestry check before source resolution")
+    }),
+    it("withhold branch work when admission changes session ordering", fn() {
+      // Arrange
+      let expected = branch_child()
+      let changed =
+        Child(..expected, run: Run(..expected.run, order: PerSourceOrder))
+      let store = branch_store(SessionId(max), changed, branch_editor())
+      // Act
+      let result =
+        run_tool(
+          branch_tool(),
+          message_call(),
+          store,
+          arguments: "{\"task\":\"explore\"}",
+        )
+      let assert Linked(_) = receive_forever(store.transaction)
+      let actual = #(result, receive_forever(store.transaction))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to branch"))),
+        Denied(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the fork to preserve the effective session order",
+      )
+    }),
+
     it(
       "resolve a name and check the full action before saving its message",
       fn() {
@@ -1741,4 +1951,58 @@ fn message_store(
       ToolFailure("Unable to deliver")
     },
   )
+}
+
+fn branch_child() -> Child {
+  let original = parent().run
+  let separate =
+    Run(..original, id: RunId(namespace_oid), session_id: SessionId(max))
+  Child(original.id, parent().claim.root, separate, parent().controls)
+}
+
+fn branch_store(
+  saved: SessionId,
+  admitted: Child,
+  person: Principal,
+) -> ForkAdapter(Subject(BranchTrace), Subject(BranchTrace)) {
+  let trace = new_subject()
+  ForkAdapter(
+    trace,
+    parent(),
+    fn(log, owner, call) {
+      let assert True = owner.run.id == call.run_id
+      Ok(ForkSource(
+        person,
+        7,
+        ForkStore(
+          log,
+          fn(_, session, sequence, editor) {
+            let assert True =
+              #(session, sequence, editor) == #(owner.run.session_id, 7, person)
+            Ok(FinishedStep(UserMessageStep))
+          },
+          fn(journal, write) {
+            send(journal, Linked(write))
+            Ok(saved)
+          },
+        ),
+      ))
+    },
+    fn(_, _, _, session) {
+      let assert True = session == saved
+      Ok(admitted)
+    },
+    fn(log, _, separate, call, task) {
+      send(log, Ran(separate, call, task))
+      Ok("checked answer")
+    },
+    fn(reason) {
+      send(trace, Denied(reason))
+      ToolFailure("Unable to branch")
+    },
+  )
+}
+
+fn branch_editor() -> Principal {
+  Principal("lee", "studio", [])
 }
