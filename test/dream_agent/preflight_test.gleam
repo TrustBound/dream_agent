@@ -404,6 +404,8 @@ fn commands(
   RunStore(
     starts,
     registry,
+    fn(_, _, _) { panic as "Lookup during fresh input" },
+    fn(_, _, _) { panic as "Lookup during unkeyed input" },
     fn(_, _, _) { Ok(inherited) },
     store_start,
     fn(_, _, _) { panic as "Read during acceptance" },

@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Continue a session or fork from typed, authorized input and recognize a repeated delivery by its source. Add `recording` and `receipt` callbacks to `RunStore` and delivery and prior source fields to `Submission`.
 - Allow a direct owner to reopen their conversation without a matching rule. Preserve explicit denial and review requirements. Check journal access separately.
 - Document and verify that each delegated managed operation preserves earlier refusals and outstanding review requirements.
 - Verify live tenant isolation before managed startup and restart. Migration 27 supplies a reversible database probe. The runtime requires an explicit probe adapter.

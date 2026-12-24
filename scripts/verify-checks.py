@@ -124,6 +124,17 @@ def main():
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.start_run(execution.create_request(agent: helper), commands, by: Principal("lee", "lab", [])) }',
                           ["Type mismatch", "RunRequest", "RequestDraft"], command_imports)
+        expect_type_error(copy, "a fresh value that replaces a recorded input",
+                          'execution.create_continuation(SessionId(nil), agent: helper) '
+                          '|> execution.set_input("replacement")',
+                          ["Type mismatch", "RunRequest", "RequestDraft"],
+                          "import dream_agent/identity.{SessionId}")
+        expect_type_error(copy, "a continuation submitted to an incompatible store",
+                          'fn(commands: execution.RunStore(Nil, Nil, Int, String)) { '
+                          'execution.create_continuation(SessionId(nil), agent: helper) '
+                          '|> execution.start_run(commands, by: Principal("lee", "lab", [])) }',
+                          ["Type mismatch", "RunStore", "Int", "String"],
+                          "import dream_agent/identity.{SessionId}")
         expect_type_error(copy, "a number supplied to a text request",
                           'execution.create_request(agent: helper) |> execution.set_input(42)',
                           ["Type mismatch", "String", "Int"], command_imports)

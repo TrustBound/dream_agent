@@ -2967,7 +2967,15 @@ pub fn token_budget(tokens: Int, mode mode: SpendMode) -> Budget {
 
 A request draft becomes ready only with a correctly typed input. Use `set_input` for text as well as structured input. The registered binding determines services, input and output. Only a ready request can carry settings, metadata and attachments. Goal and action references describe intent and confer no authority.
 
-Use the same `RunStore` for automatic and manual commands. Supply the trusted registry and a scoped adapter. Resolve all inherited budgets for the current principal and active pin. In the acceptance transaction recheck authority and the exact registered definition and input codec, enforce the session target, persist the input, bindings and driver, and schedule only automatic work. A new session uses shared order when omitted. An existing session keeps its stored order. Reject an explicit mismatch before writing.
+Use the same `RunStore` for automatic and manual commands. Supply the trusted registry and a scoped adapter. Resolve all inherited budgets for the current principal and selected pin. In the acceptance transaction recheck authority and the exact registered definition and input codec, enforce the session target, persist the input, bindings and driver, and schedule only automatic work. A new session uses shared order when omitted. An existing session keeps its stored order. Reject an explicit mismatch before writing.
+
+For a fresh follow-up, use `set_input` and `set_session`. Append to the selected history. To continue from the effective input at an existing session or fork, call `create_continuation` with its typed binding. The store's `recording` callback resolves the session and checks current access to the original sources before reading content. Return a `RecordedInput` with its key in this session, stored order, pinned input and registered definition. Return an error for unavailable or removed input. The command checks the tenant, session, order, binding and codec. A later active version cannot reinterpret the recorded value.
+
+Use `set_source` for a delivery with a stable identity. The trusted adapter assigns an identity for unkeyed input. A new session first needs its own ID. For a redelivery, supply that session and the same `InputSource`. For a distinct request, supply a distinct identity, even if the text is identical. Keep the identity of this delivery in `Submission.source` and the earlier input it continues in `Submission.previous`. Neither replaces an intended action reference.
+
+Implement the store's `receipt` callback with a lookup by organization, session, source and source ID. Check current authority, the authenticated sender and the delivery record before returning its original `Acceptance`. Use `Ok(None)` only for a new delivery. An authorized repeat can follow the original run through later transitions and handoffs. A changed agent, driver, goal, action list or incompatible order cannot take that receipt. Replaying an acceptance never gives permission to dispatch again.
+
+At commit, serialize acceptance for the key. Recheck the current audience, source identity, effective input, pin and order under lock. Resolve a competing delivery to the original acceptance. Preserve earlier history, attribute each new input to the authenticated caller and link the accepted key to its initial snapshot and subsequent processing result. Input order is independent of the outbound feed. The store supplies the transaction and persistence.
 
 The automatic start returns an ID. The observation commands return the first qualifying pause or finish. The adapter must observe committed transitions from acceptance even if the owner has moved or already resumed. Load an authorized snapshot to distinguish absence from a failed read.
 
@@ -2992,6 +3000,25 @@ pub fn ready_request(
   |> set_input(input)
   |> set_limits(limits)
   |> set_budget(budget)
+}
+```
+
+### Continue from a recorded input with a distinct delivery identity <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/continued_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/execution.{
+  type InputSource, type RunRequest, create_continuation, set_source,
+}
+import dream_agent/identity.{type SessionId}
+
+pub fn continued_session(
+  session: SessionId,
+  agent agent: AgentBinding(services, input, output),
+  source source: InputSource,
+) -> RunRequest(services, input, output) {
+  create_continuation(session, agent:)
+  |> set_source(source)
 }
 ```
 
