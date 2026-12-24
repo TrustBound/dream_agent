@@ -197,6 +197,11 @@ def main():
         expect_type_error(copy, "an agent identity used as a tool identity",
                           'CallTool(create_agent_ref(nil))', ["Type mismatch", "ToolRef", "AgentRef"],
                           operation_imports)
+        expect_type_error(copy, "a model review manufactured outside the mode check",
+                          'fn(model: Model, decision: authorization.ToolDecision) { '
+                          'authorization.ModelReview(model, decision) }',
+                          ["ModelReview", "Use of private value"],
+                          "import dream_agent/authorization\nimport dream_agent/provider.{type Model}")
         expect_type_error(copy, "a raw identifier used to construct the opaque tool reference",
                           'CallTool(access.ToolRef(nil))', ["ToolRef", "Use of private value"], operation_imports)
         expect_type_error(copy, "an agent version used to publish a procedure",

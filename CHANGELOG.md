@@ -8,6 +8,7 @@
 
 ### Added
 
+- Apply the selected tool permission mode after rules and rewrites. Present plans for review and route allowed proposals to a classifier without conferring dispatch authority.
 - Bind one organization or trusted runtime coordination to the current PostgreSQL transaction. Migration 26 also applies the role check to the runtime journal procedure.
 - Document and verify helper questions on the shared decision queue. Restore the intended child wait across reconnects while keeping the lead and sibling journals separate.
 - Check current managed authority in the protected transaction. Record denial, review and allowance before any protected callback. Recheck the exact revision at dispatch.

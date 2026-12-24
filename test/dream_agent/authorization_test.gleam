@@ -20,7 +20,7 @@ import dream_agent/hook.{
   RewriteCall, ToolRequest,
 }
 import dream_agent/outcome.{AnswerInvalid, OwnershipLost}
-import dream_agent/tool.{type ToolCall, ToolCall}
+import dream_agent/tool.{type ToolCall, ReadOnly, ToolCall}
 import dream_agent/tool_test.{original_call}
 import dream_errors.{type Error, Conflict, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -47,6 +47,7 @@ pub fn tests() -> TestSuite {
       let expected =
         ToolDecision(
           ToolRequest(tool, call, string("initial")),
+          ReadOnly,
           [RulesChecked(call.revision, record)],
           Ok(Allow),
         )
@@ -83,6 +84,7 @@ pub fn tests() -> TestSuite {
       let expected =
         ToolDecision(
           ToolRequest(tool, ToolCall(..call, revision:), string("blocked")),
+          ReadOnly,
           [
             RulesChecked(
               call.revision,
