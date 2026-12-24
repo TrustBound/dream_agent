@@ -16,6 +16,7 @@ import dream_agent/compaction_test
 import dream_agent/config_test
 import dream_agent/driver_test
 import dream_agent/error_test
+import dream_agent/evaluation_test
 import dream_agent/event_stream_test
 import dream_agent/event_test
 import dream_agent/execution_test
@@ -62,6 +63,7 @@ pub fn main() {
     anthropic_schema_test.tests(),
     config_test.tests(),
     error_test.tests(),
+    evaluation_test.tests(),
     execution_test.tests(),
     command_test.tests(),
     outcome_test.tests(),

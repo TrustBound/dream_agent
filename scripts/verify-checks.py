@@ -165,6 +165,19 @@ def main():
                           'fn(message: Message(String), codec: PayloadCodec(Int)) { '
                           'topic.serialize_publication(message, using: codec) }',
                           ["Type mismatch", "PayloadCodec(Int)", "PayloadCodec(String)"], topic_imports)
+        evaluation_imports = "import dream_agent/evaluation.{type Dataset, type Expectation}"
+        expect_type_error(copy, "a numeric input added to a text dataset",
+                          'fn(cases: Dataset(String), check: Expectation) { '
+                          'evaluation.add_case(cases, name: "wrong", input: 7, expect: check) }',
+                          ["Type mismatch", "String", "Int"], evaluation_imports)
+        expect_type_error(copy, "a goal in the execution expectation",
+                          'evaluation.Expectation(Achieved, Achieved, None)',
+                          ["Type mismatch", "ExecutionSummary", "GoalResult"],
+                          evaluation_imports + "\nimport dream_agent/goal.{Achieved}\nimport gleam/option.{None}")
+        expect_type_error(copy, "a raw execution in place of an attributed observation",
+                          'fn(cases: Dataset(String), run: execution.Run) { '
+                          'evaluation.run_evaluation(cases, fn(_) { Ok(run) }) }',
+                          ["Type mismatch", "Observation", "Run"], evaluation_imports)
         expect_type_error(copy, "a wait without the requested return behavior",
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.run_until(execution.create_request(agent: helper) |> execution.set_input("hello"), '
