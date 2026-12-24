@@ -8,6 +8,7 @@
 
 ### Added
 
+- Install migration 40 for transactional cancellation, explicit resume and correlated tool evidence. Grant journal writers read access to `agent_run_controls` in the migration transaction before writers resume.
 - Install migration 39 for scoped stand-in grant storage. Use `agent_apply_stand_in` for audited consent changes and `agent_require_stand_in` to check the exact grant in the current transaction.
 - Use `start_discovery` and `load_protocol` for connection-local MCP version selection over stdio and Streamable HTTP. Handle `DiscoveryConflict` in exhaustive MCP failure matches.
 - Use `OrganizationPolicy` and `OrganizationLedger` to resolve organization budgets, share counters across independent run trees and reconcile original attempts. Handle `BudgetScopeMismatch` in exhaustive reason matches.
