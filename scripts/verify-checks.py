@@ -224,6 +224,18 @@ def main():
         expect_type_error(copy, "a report trigger used as a parent version",
                           'subagent.ReportReceipt(RunId(nil), 2, subagent.ReportTrigger(nil))',
                           ["Type mismatch", "RunVersion", "ReportTrigger"], helper_imports)
+        proof_imports = "import dream_agent/accounting.{TokenBounds, build_bounds}\nimport gleam/option.{None, Some}"
+        expect_type_error(copy, "token ceilings without an explicit cache read bound",
+                          'TokenBounds(input: Some(1), output: Some(2), cache_write: None)',
+                          ["Incorrect arity", "cache_read"], proof_imports)
+        expect_type_error(copy, "a token count supplied as a monetary fee",
+                          'build_bounds(tokens: fn(_) { TokenBounds(None,None,None,None) }, '
+                          'charges: fn(_,_) { Some([1]) }, is_nondecreasing: fn(_) { False })',
+                          ["Type mismatch", "Microdollars", "Int"], proof_imports)
+        expect_type_error(copy, "a reservation proof without a conversion check",
+                          'build_bounds(tokens: fn(_) { TokenBounds(None,None,None,None) }, '
+                          'charges: fn(_,_) { None })',
+                          ["Incorrect arity", "is_nondecreasing"], proof_imports)
         recovery_imports = "import dream_agent/recovery\nimport dream_agent/identity.{RunId}"
         expect_type_error(copy, "a raw integer used as a validated crash threshold",
                           'recovery.get_crash_threshold(1)',

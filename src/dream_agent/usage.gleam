@@ -5,6 +5,7 @@ import dream_agent/money.{
   type Microdollars, add_cost, microdollars, microdollars_to_int,
 }
 import gleam/dict.{type Dict, get, insert, new}
+import gleam/list.{all}
 
 /// Counts reported for this attempt. Requests and tool uses stay visible
 /// separately from the token categories priced here.
@@ -205,6 +206,30 @@ pub fn usage_to_cost(
         apply_price(usage, price),
       )
   }
+}
+
+/// Check every category independently before pricing an upper bound.
+/// A negative rate can hide another charge when priced at maximum use.
+///
+/// ### Check every token rate before using a price as a bound <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/price_proof.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/usage.{type Price, has_nonnegative_rates}
+///
+/// pub fn price_proof(price: Price) -> Bool {
+///   has_nonnegative_rates(price)
+/// }
+/// ```
+pub fn has_nonnegative_rates(price: Price) -> Bool {
+  all(
+    [price.input, price.output, price.cache_write, price.cache_read],
+    is_nonnegative_rate,
+  )
+}
+
+fn is_nonnegative_rate(rate: PerMillion) -> Bool {
+  let PerMillion(amount) = rate
+  microdollars_to_int(amount) >= 0
 }
 
 fn apply_price(usage: Usage, price: Price) -> Microdollars {
