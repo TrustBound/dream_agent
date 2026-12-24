@@ -789,12 +789,12 @@ def wait_for_blocked_session(holder, waiting, pid):
             raise SystemExit("The competing operation bypassed the first transaction")
 
 
-def compete_for_team_work(psql, env, connection, first, second):
+def compete_for_work(psql, env, connection, first, second):
     options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     with subprocess.Popen(psql, **options) as waiting, subprocess.Popen(psql, **options) as holder:
         try:
             if read_session(holder, connection + first) != "t":
-                raise SystemExit("The first transaction could not acquire the pending team work")
+                raise SystemExit("The first transaction did not acquire the expected lock")
             pid = int(read_session(waiting, connection + "SELECT pg_backend_pid();"))
             waiting.stdin.write(second)
             waiting.stdin.close()
@@ -803,7 +803,42 @@ def compete_for_team_work(psql, env, connection, first, second):
         finally:
             holder.stdin.close()
         if holder.wait() or waiting.wait():
-            raise SystemExit("Team work contention failed")
+            raise SystemExit("Competing work transactions failed")
+
+
+def check_competing_drain(psql, env, support):
+    # Both competing sessions must bind role and scope in the transaction
+    # being observed. A SELECT with a void result would mask the PID probe.
+    setup = support + """
+        SET ROLE agent_runtime;
+        BEGIN;
+        DO $$ BEGIN PERFORM agent_use_runtime_scope(); END $$;
+    """
+    first = """
+        DO $$ BEGIN PERFORM agent_require_admission(pg_temp.id(27200)); END $$;
+        SELECT true;
+    """
+    second = """
+        SELECT pg_temp.verify((agent_begin_drain(pg_temp.id(27200),pg_temp.id(27201))).owner_id=pg_temp.id(27200),
+          'an accepted admission completes before the drain');
+        COMMIT;
+    """
+    compete_for_work(psql, env, setup, first, second)
+    first = """
+        SELECT (agent_begin_drain(pg_temp.id(27210),pg_temp.id(27211))).owner_id=pg_temp.id(27210);
+    """
+    second = """
+        SELECT pg_temp.reject($q$SELECT agent_require_admission(pg_temp.id(27210))$q$,'55000');
+        COMMIT;
+    """
+    compete_for_work(psql, env, setup, first, second)
+    inspect = setup + """
+        SELECT pg_temp.reject($q$SELECT agent_require_admission(pg_temp.id(27200))$q$,'55000');
+        SELECT pg_temp.reject($q$SELECT agent_require_admission(pg_temp.id(27210))$q$,'55000');
+        COMMIT;
+    """
+    subprocess.run(psql, input=inspect, text=True, env=env, check=True)
+    print("Verified a concurrent admission and drain in both lock orders")
 
 
 def check_competing_team_mail(psql, env, support):
@@ -820,7 +855,7 @@ def check_competing_team_mail(psql, env, support):
     second = """
         SELECT pg_temp.verify(pg_temp.take_report() IS NULL, 'the other consumer cannot duplicate the idle report');
     """
-    compete_for_team_work(psql, env, connection, first, second)
+    compete_for_work(psql, env, connection, first, second)
     inspect = connection + """
         SELECT pg_temp.verify((SELECT count(*)=1 FROM agent_steps
           WHERE run_id=pg_temp.id(25000) AND kind='notice' AND payload_ref=pg_temp.id(26014))
@@ -849,7 +884,7 @@ def check_competing_team_claims(psql, env, support):
         SELECT pg_temp.verify(agent_claim_team_task(pg_temp.team_actor(25020),pg_temp.id(25110)) IS NULL,
           'the waiting member cannot claim the same task');
     """
-    compete_for_team_work(psql, env, connection, first, second)
+    compete_for_work(psql, env, connection, first, second)
     inspect = connection + """
         SELECT pg_temp.verify((SELECT claimed_by=pg_temp.id(25010) AND status='in_progress' FROM agent_team_tasks
           WHERE id=pg_temp.id(25110)), 'only the committed winner owns the task');
@@ -967,6 +1002,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_workflow_observations.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_team_tasks.sql").read_text())
     execute(mail_support + (ROOT / "test/sql/reload_team_mail.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_runtime_drain.sql").read_text())
+    check_competing_drain(psql, env, support)
     check_competing_team_mail(psql, env, mail_support)
     check_competing_team_claims(psql, env, support)
     check_competing_helper_message(psql, env, support)

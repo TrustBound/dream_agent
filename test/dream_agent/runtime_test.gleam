@@ -37,11 +37,11 @@ import dream_agent/outcome.{
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/runtime.{
-  type Activity, type Isolation, type LiveAccess, type RegistryShutdown,
-  type RestartPolicy, type Runtime, type RuntimeConfig, type RuntimeName,
-  ApplyingFunction, CallingModel, Idle, Isolated, LiveAccess, RegistryShutdown,
-  RestartPolicy, RunningTool, RuntimeConfig, Unsafe, WaitingFor,
-  run_with_activity,
+  type Activity, type DrainStore, type Isolation, type LiveAccess,
+  type RegistryShutdown, type RestartPolicy, type Runtime, type RuntimeConfig,
+  type RuntimeName, ApplyingFunction, CallingModel, DrainAuthority, DrainReceipt,
+  DrainStore, Idle, Isolated, LiveAccess, RegistryShutdown, RestartPolicy,
+  RunningTool, RuntimeConfig, Unsafe, WaitingFor, run_with_activity,
 }
 import dream_agent/turn.{
   type Plan, NeedModel, Produced, apply_reply, create_reply, get_plan,
@@ -66,6 +66,7 @@ import gleam/otp/static_supervisor.{
 }
 import gleam/otp/supervision.{Temporary, Transient}
 import snippets/adapter.{adapter}
+import snippets/close_intake.{close_intake}
 import snippets/hosted_runtime.{hosted_runtime}
 import snippets/local_runtime.{local_runtime}
 import snippets/locate_runtime.{locate_runtime}
@@ -82,6 +83,168 @@ type Selection =
 
 pub fn tests() -> TestSuite {
   describe("Managed runtime", [
+    it("close intake on the audited runtime instance", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let events = new_subject()
+      let original = access("lab")
+      let current =
+        LiveAccess(..original, record: fn(_, record) {
+          send(events, record)
+          Ok(Nil)
+        })
+      let verified = DrainReceipt(max, DrainAuthority(nil))
+      let store =
+        DrainStore(current, fn(authority, selected, record) {
+          let assert True = selected == runtime
+          let assert True = record == receive_forever(events)
+          let assert True = authority == original.transaction
+          Ok(verified)
+        })
+      // Act
+      let actual = close_intake(runtime, store, operator("lab"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Applied(verified)))
+      |> or_fail_with(
+        "Expected drain to close intake on the audited runtime instance",
+      )
+    }),
+    it("reject a stopped runtime before touching its replacement", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let assert Ok(Nil) = stop_selected(runtime)
+      let _replacement = live_runtime()
+      let store = unavailable_store(access("lab"))
+      // Act
+      let actual = close_intake(runtime, store, operator("lab"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RuntimeNotFound)))
+      |> or_fail_with(
+        "Expected drain to reject a stopped runtime before touching its replacement",
+      )
+    }),
+    it("preserve a revoked decision before touching admission", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let original = access("lab")
+      let store =
+        unavailable_store(
+          LiveAccess(
+            ..original,
+            transaction: Inactive(
+              original.transaction.actor,
+              "lab",
+              None,
+              "revoked",
+            ),
+          ),
+        )
+      // Act
+      let actual = close_intake(runtime, store, operator("lab"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AccessDenied("revoked")))
+      |> or_fail_with(
+        "Expected drain to preserve a revoked decision before touching admission",
+      )
+    }),
+    it("refuse a foreign operator without closing intake", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let store = unavailable_store(access("other"))
+      // Act
+      let actual = close_intake(runtime, store, operator("lab"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(AccessDenied("The operator belongs to another organization.")),
+      )
+      |> or_fail_with(
+        "Expected drain to refuse a foreign operator without closing intake",
+      )
+    }),
+    it("retain required operator approval before starting a drain", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let original = access("lab")
+      let required = ask(answered_by: role("ops"))
+      let policy =
+        rules()
+        |> allow(
+          role("on-duty"),
+          to: permission(Operate) |> add_approval(required),
+        )
+      let pending = Current(original.transaction.actor, "lab", None, policy)
+      let store =
+        unavailable_store(LiveAccess(..original, transaction: pending))
+      // Act
+      let actual = close_intake(runtime, store, operator("lab"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ReviewRequired(required)))
+      |> or_fail_with(
+        "Expected drain to retain required operator approval before starting a drain",
+      )
+    }),
+    it("keep intake open on an audit failure", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let store =
+        unavailable_store(
+          LiveAccess(..access("lab"), record: fn(_, _) {
+            Error(problem(OwnershipLost))
+          }),
+        )
+      // Act
+      let actual = close_intake(runtime, store, operator("lab"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with("Expected drain to keep intake open on an audit failure")
+    }),
+    it("preserve the rejection of an unbound server instance", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let store =
+        DrainStore(access("lab"), fn(_, _, _) { Error(problem(OwnershipLost)) })
+      // Act
+      let actual = close_intake(runtime, store, operator("lab"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with(
+        "Expected drain to preserve the rejection of an unbound server instance",
+      )
+    }),
+    it("propagate unavailable operator evidence", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let store =
+        unavailable_store(
+          LiveAccess(..access("lab"), load: fn(_, _) {
+            Error(problem(OwnershipLost))
+          }),
+        )
+      // Act
+      let actual = close_intake(runtime, store, operator("lab"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with(
+        "Expected drain to propagate unavailable operator evidence",
+      )
+    }),
+
     it("refuse a negative restart count before any schema read", fn() {
       // Act
       let actual = invalid(RestartPolicy(-1, 7), RegistryShutdown(3))
@@ -1536,3 +1699,9 @@ fn read_with_link(version: Int) -> Int
 
 @external(erlang, "dream_agent_runtime_fixture", "rescue")
 fn rescue(work: fn() -> value) -> Result(value, Dynamic)
+
+fn unavailable_store(
+  access: LiveAccess(ManagedAuthority),
+) -> DrainStore(Nil, ManagedAuthority) {
+  DrainStore(access, fn(_, _, _) { panic as "Unexpected intake change" })
+}

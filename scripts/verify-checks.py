@@ -184,6 +184,20 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a run substituted for drain authority",
+                          'DrainReceipt(nil, RunId(nil))', ["Type mismatch", "RunId", "DrainAuthority"],
+                          "import dream_agent/runtime.{DrainReceipt}\n"
+                          "import dream_agent/identity.{RunId}")
+        expect_type_error(copy, "a drain store for another runtime service",
+                          'fn(runtime: Runtime(Nil), store: DrainStore(Int, Nil), operator: dream_access.Principal) { '
+                          'start_drain(runtime, store, by: operator) }',
+                          ["Type mismatch", "DrainStore", "Nil", "Int"],
+                          "import dream_agent/runtime.{type Runtime, type DrainStore, start_drain}")
+        expect_type_error(copy, "operator access without an intake operation",
+                          'fn(runtime: Runtime(Nil), access: LiveAccess(Nil), operator: dream_access.Principal) { '
+                          'start_drain(runtime, access, by: operator) }',
+                          ["Type mismatch", "DrainStore", "LiveAccess"],
+                          "import dream_agent/runtime.{type Runtime, type LiveAccess, start_drain}")
         expect_type_error(copy, "a local run substituted for a remote task",
                           'Poll(RunId(nil))', ["Type mismatch", "RunId", "TaskKey"],
                           "import dream_agent/a2a.{Poll}\n"
