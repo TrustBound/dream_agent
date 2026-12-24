@@ -270,3 +270,23 @@ pub type IsolationFault {
   /// Row security was absent or the ordinary table owner was exempt.
   InactivePolicy
 }
+
+/// Private causes for a remote agent exchange.
+pub type RemoteAgentFailure {
+  /// The card does not describe the configured interface or mode.
+  InterfaceUnavailable
+  /// The current action and the recorded remote task disagree.
+  TaskChanged
+  /// The response belongs to another JSON-RPC exchange.
+  CorrelationChanged
+  /// The peer returned an invalid card or response shape.
+  InvalidRemoteValue(errors: List(TypeError))
+  /// A JSON-RPC wire failure, retained privately for diagnosis.
+  RemoteProtocolFailure(reason: McpFailure)
+  /// Damaged server-sent event framing.
+  RemoteEventFailure(reason: ProviderFailure)
+  /// The response type or event order is invalid for this request.
+  UnexpectedRemoteReply
+  /// No correlated event arrived before end of stream.
+  MissingRemoteReply
+}

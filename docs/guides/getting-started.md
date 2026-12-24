@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Compose a team](#typed-teams) · [Share team tasks](#team-tasks) · [Team mailbox](#team-mail) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Recover workflow observations](#workflow-observations) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Compose a team](#typed-teams) · [Share team tasks](#team-tasks) · [Team mailbox](#team-mail) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Recover workflow observations](#workflow-observations) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Call a remote agent](#remote-agent) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
 
 <a id="usage"></a>
 
@@ -3950,6 +3950,69 @@ Reserve the job identity for this scope before opening the workspace. Use a dist
 Run authorized operations through `run_operation`. Each dispatch carries the actor, job, operation and a distinct `AttemptId`. Keep any action reference and revision stable across attempts as appropriate. A result from a different attempt cannot settle this operation.
 
 On connection loss, return `RemoteDisconnected` with the reserved job and a private cause. Reconcile unknown effects with the service. On open errors the transport owns partial resource cleanup. On a mismatched acknowledgement the adapter requests release only for the original scoped job. A `RemoteSetupFailed` preserves both rejection and cleanup failure. Inspect failed teardown even if the operation appeared to succeed.
+
+<a id="remote-agent"></a>
+
+## Call a remote agent
+
+Use the [A2A 1.0 JSON-RPC binding](https://a2a-protocol.org/latest/specification/) with an application-supplied HTTP transport. Set a local name, description and card URL. Select `WaitForResult`, `ReturnOnAdmission` or `StreamUpdates` explicitly. Bind the client from the same services as the rest of your tools. The model supplies the message alone. A remote agent call can have effects. It carries no promise of duplicate protection.
+
+### Register a remote tool <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/remote_service.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/a2a.{
+  type Client, type ExchangeMode, type RemoteAgentTool, create_remote_tool,
+  remote_agent_tool,
+}
+import dream_agent/tool.{type Tool}
+
+pub fn remote_service() -> RemoteAgentTool {
+  remote_agent_tool(
+    name: "research",
+    card_url: "https://peer.example/.well-known/agent-card.json",
+    description: "Ask the research agent",
+  )
+}
+
+pub fn bind_remote(
+  mode: ExchangeMode,
+  client: fn(services) -> Client(stream),
+) -> Tool(services) {
+  create_remote_tool(remote_service(), mode:, client:)
+}
+```
+
+The trusted `load_card` callback checks the caller and permitted discovery URL. Verify the card, its authenticity and required capabilities under your policy. Dream Agent matches the authorized endpoint, optional tenant, JSON-RPC binding and version against the advertised interfaces and checks the streaming capability. The transport must check current authority for the exact message and destination at admission, scope credentials to that destination, protect against unapproved redirects and apply the supplied A2A version header. Never take authority from the card.
+
+`exchange` owns the response. Validate the HTTP status and media type, call the supplied handler with a JSON `Document` or incremental `Events`, return its result and release the transport on success or failure. Use `read` to provide bytes as they arrive. An input or authentication interruption can yield while the peer is still connected. RPC faults and malformed replies stay private. Map errors to safe tool failures through `report`.
+
+### Advance a remote exchange <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/remote_exchange.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/a2a.{
+  type Client, type Observation, type Operation, run_exchange,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type RpcId}
+import dream_agent/tool.{type ToolCall}
+import dream_errors.{type Error}
+import snippets/remote_service.{remote_service}
+
+pub fn remote_exchange(
+  operation: Operation,
+  call: ToolCall,
+  id: RpcId,
+  client: Client(stream),
+) -> Result(Observation, Error(AgentError)) {
+  run_exchange(operation, client, remote: remote_service(), call:, id:)
+}
+```
+
+Use `Submit` after local admission. Persist each `Observation` in the trusted `save` callback before proceeding, including the exact action, revision, request correlation and remote task key. Apply current ownership and audience checks. Protect the document as removable content and retain the task key independently. Keep artifact updates in order, including append and last-chunk information. A lost response requires reconciliation.
+
+For a working task the tool returns `AwaitingRemoteTask`. Persist the wait and any application-scheduled wake-up with the observation. When due, restore the recorded `TaskKey` and call `Poll` with a fresh RPC ID. This issues `GetTask` on the original interface. An action, revision, organization, run, endpoint, tenant, task or known context mismatch prevents acceptance. No polling cadence or resend is implicit.
+
+On `InputRequired` or `AuthRequired`, local policy constructs a checked `QuestionRequest`. The initial tool maps this to `AwaitingAnswer`. Handle later observations through the same decision queue. Check the respondent, action and answer before calling `Respond` with a fresh attempt and RPC ID. Handle credentials outside the model. Only the trusted `result` callback projects authorized text from a direct reply or completed task. Treat all remote content as untrusted, including purported approvals. A remote completion cannot decide the local goal.
 
 <a id="mcp-messages"></a>
 

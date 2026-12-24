@@ -52,3 +52,9 @@ pub type RemoteJobId {
   /// Provider-specific job identifier in the configured service.
   RemoteJobId(value: String)
 }
+
+/// A task ID is meaningful only at the original agent interface.
+pub type RemoteTaskId {
+  /// Persist with the issuing endpoint and action revision.
+  RemoteTaskId(value: String)
+}

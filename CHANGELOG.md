@@ -8,6 +8,7 @@
 
 ### Added
 
+- Connect an A2A 1.0 JSON-RPC agent with `remote_agent_tool` and `create_remote_tool`. Use `run_exchange` to recover and answer tasks. Handle the new `AwaitingRemoteTask` tool output and `RemoteAgentFailed` reason in exhaustive matches.
 - Migration 36 adds optional team mail, sender-bound idle reports, durable wake-ups and authorized delivery into the recipient journal. Use `MailStore` to supply policy and content resolution.
 - Compose heterogeneous agents with `team` and `add_member`. Register the composition with `add_team` and read its active lead and member versions through `get_teams`.
 - Share optional team tasks with atomic claims and dependency checks through `TaskStore`. Install migration 35 and handle `TeamChanged` in exhaustive error matches.

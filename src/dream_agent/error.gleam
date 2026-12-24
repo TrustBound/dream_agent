@@ -2,21 +2,24 @@
 
 import dream_agent/failure.{
   type ProviderFailure, BackendCrashed, BackendUnavailable, CleanupFailed,
-  ConnectionFailed, ConnectionLost, DestinationNotWritten, DuplicateAgentName,
-  DuplicateProvider, DuplicateReviewSchedule, ExposedProbe, FolderNotRead,
-  FutureMigration, HiddenProbe, InactivePolicy, InvalidCopyCommand,
-  InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidEvent,
-  InvalidHttpResponse, InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
-  InvalidRegistryShutdown, InvalidRequest, InvalidRestartCount,
-  InvalidRestartPeriod, InvalidTokenMeasurement, InvalidTokenThreshold,
-  MissingExecution, OperationDenied, OperationFailed, Overloaded,
-  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
-  RemoteAttemptChanged, RemoteDisconnected, RemoteFailure, RemoteJobChanged,
+  ConnectionFailed, ConnectionLost, CorrelationChanged, DestinationNotWritten,
+  DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, ExposedProbe,
+  FolderNotRead, FutureMigration, HiddenProbe, InactivePolicy,
+  InterfaceUnavailable, InvalidCopyCommand, InvalidCrashThreshold,
+  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
+  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
+  InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
+  InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
+  InvalidTokenThreshold, MissingExecution, MissingRemoteReply, OperationDenied,
+  OperationFailed, Overloaded, PackageNotFound, PostFailed, PostInterrupted,
+  ProviderMismatch, RejectedPost, RemoteAttemptChanged, RemoteDisconnected,
+  RemoteEventFailure, RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
   RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
   RepeatedMember, ReusedRequest, SandboxInterrupted, SandboxMismatch,
-  ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch, TimestampInUse,
-  UnexpectedRequest, UnfinishedLine, UnmatchedResponse, WorkflowChanged,
-  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
+  ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch, TaskChanged,
+  TimestampInUse, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
+  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -31,12 +34,13 @@ import dream_agent/outcome.{
   ModelStepMismatch, ModelStepUnavailable, OutputPending, OwnershipLost,
   PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped, PriceNotSet,
   ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
-  RealModelCallRefused, ReceiptConflict, RecordingMismatch, RepeatedRateHeader,
-  RuleBindingChanged, RuleNotFound, RuleScopeMismatch, RunChanged, RunFinished,
-  RunNotFound, RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed,
-  SandboxFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
-  SubscriberUnavailable, TeamChanged, ToolBindingMismatch, ToolRunnerFailed,
-  TrippedGuardrail, UnknownAgent, UnknownProvider, WorkflowFailed,
+  RealModelCallRefused, ReceiptConflict, RecordingMismatch, RemoteAgentFailed,
+  RepeatedRateHeader, RuleBindingChanged, RuleNotFound, RuleScopeMismatch,
+  RunChanged, RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
+  RuntimeStopFailed, SandboxFailed, SchemaOutOfDate, StoredInputInvalid,
+  StoredOutputInvalid, SubscriberUnavailable, TeamChanged, ToolBindingMismatch,
+  ToolRunnerFailed, TrippedGuardrail, UnknownAgent, UnknownProvider,
+  WorkflowFailed,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_cause,
@@ -103,6 +107,21 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Unavailable("Sandbox session interrupted", error)
     SandboxFailed(BackendCrashed(_)) -> Failed("Sandbox backend crashed", error)
     SandboxFailed(CleanupFailed(_)) -> Failed("Sandbox cleanup failed", error)
+    RemoteAgentFailed(InterfaceUnavailable) ->
+      Unavailable("Remote interface unavailable", error)
+    RemoteAgentFailed(TaskChanged) -> Conflict("Remote task changed", error)
+    RemoteAgentFailed(CorrelationChanged) ->
+      Conflict("Remote response mismatch", error)
+    RemoteAgentFailed(InvalidRemoteValue(_)) ->
+      Invalid("Invalid remote agent data", error)
+    RemoteAgentFailed(RemoteProtocolFailure(_)) ->
+      Failed("Remote exchange failed", error)
+    RemoteAgentFailed(RemoteEventFailure(_)) ->
+      Invalid("Invalid agent event stream", error)
+    RemoteAgentFailed(UnexpectedRemoteReply) ->
+      Invalid("Unexpected remote reply", error)
+    RemoteAgentFailed(MissingRemoteReply) ->
+      Unavailable("Remote reply missing", error)
     McpFailed(_, UnfinishedLine) -> Invalid("Unfinished MCP line", error)
     McpFailed(_, PostInterrupted(_)) ->
       Unavailable("MCP exchange interrupted", error)

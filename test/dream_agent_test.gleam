@@ -1,5 +1,6 @@
 //// Run every public suite with native line coverage.
 
+import dream_agent/a2a_test
 import dream_agent/access_test
 import dream_agent/accounting_test
 import dream_agent/admission_test
@@ -121,6 +122,7 @@ pub fn main() {
     compaction_test.tests(),
     limit_test.tests(),
     managed_test.tests(),
+    a2a_test.tests(),
     mcp_test.tests(),
     stdio_test.tests(),
     message_test.tests(),

@@ -4,8 +4,8 @@
 import dream_access.{type AgentRef, type RuleFault}
 import dream_agent/failure.{
   type ConfigFault, type IsolationFault, type McpFailure, type MigrationFault,
-  type ProviderFailure, type SandboxFailure, type SchemaFault,
-  type WorkflowFailure,
+  type ProviderFailure, type RemoteAgentFailure, type SandboxFailure,
+  type SchemaFault, type WorkflowFailure,
 }
 import dream_agent/identity.{type DecisionId, type RuleId, type RunId}
 import dream_agent/limit.{type BudgetScope, type Limit}
@@ -187,6 +187,8 @@ pub type Reason {
   SandboxFailed(SandboxFailure)
   /// A connection, protocol or remote error from an MCP server.
   McpFailed(server: String, failure: McpFailure)
+  /// A failed agent-to-agent exchange.
+  RemoteAgentFailed(RemoteAgentFailure)
   /// A workflow journal or replay failure.
   WorkflowFailed(WorkflowFailure)
   /// Invalid schema definition.
