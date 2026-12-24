@@ -7,6 +7,12 @@ import gleam/option.{type Option}
 
 /// A problem in a definition supplied by the caller.
 pub type ConfigFault {
+  /// OTP requires a nonnegative restart intensity.
+  InvalidRestartCount(value: Int)
+  /// The restart period in seconds must be positive.
+  InvalidRestartPeriod(value: Int)
+  /// A negative duration is not a worker shutdown deadline.
+  InvalidRegistryShutdown(value: Int)
   /// A token threshold cannot describe a negative quantity.
   InvalidTokenThreshold(value: Int)
   /// A protected suffix counts observations, including protected tools.

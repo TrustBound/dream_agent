@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls)
 
 <a id="usage"></a>
 
@@ -941,6 +941,134 @@ import dream_errors.{type Error}
 
 pub fn command_copy(folder: String) -> Result(List(String), Error(AgentError)) {
   run_command(["copy", "--to", folder])
+}
+```
+
+<a id="configure-managed-startup"></a>
+
+## Configure managed startup
+
+Use `validate_runtime` for a standalone preflight. It validates the supervision settings and agent registrations before invoking the schema reader. On success it returns the registry without starting a process. Standalone agent steps need no runtime configuration.
+
+Supply both supervision settings. The restart count and period in seconds control how often OTP may restart children. They never authorize replaying a model request or tool action. The registry shutdown duration in milliseconds controls how long OTP gives a registry worker to exit. It is separate from the deadline for draining a run. The [OTP supervisor contract](https://www.erlang.org/doc/apps/stdlib/supervisor.html) describes these settings.
+
+Give the schema reader read access to `agent_schema_version`. Read the committed `version` on every start, including after a restart. Return a typed error if the read fails. The startup check never applies migrations.
+
+### Validate managed startup before starting processes <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/runtime_preflight.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{type Config, type Registry}
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{
+  type RegistryShutdown, type RestartPolicy, RuntimeConfig, validate_runtime,
+}
+import dream_errors.{type Error}
+
+pub fn runtime_preflight(
+  agents: Config(services),
+  services: services,
+  load_schema_version: fn(services) -> Result(Int, Error(AgentError)),
+  restart: RestartPolicy,
+  registry_shutdown: RegistryShutdown,
+) -> Result(Registry(services), Error(AgentError)) {
+  RuntimeConfig(
+    agents:,
+    services:,
+    load_schema_version:,
+    restart:,
+    registry_shutdown:,
+  )
+  |> validate_runtime
+}
+```
+
+Create a name once at boot for each configured runtime. A name binds the validated registrations and the services to one local OTP process group scope. Creating a name allocates an atom that lives for the life of the VM. Keep names within the trusted application and reuse them across restarts. Only supervisor process IDs enter the group.
+
+For a script or worker, call `start_runtime`. Its parent monitors the calling process and isolates startup failures. For a hosted service, give the child specification to the application's supervisor. Its restart policy applies to the runtime root. Either path checks the installed schema at each start. Supply services the reader can use from a different process. The OTP child interface reports a safe startup message. Direct callers get the typed error.
+
+Use the name for lookup and the returned handle to stop a particular instance. A host configured to restart the root may immediately replace it. To retire a hosted runtime, remove it through the host supervisor. Keep run draining and durable ownership checks separate from process shutdown.
+
+### Name a runtime at boot <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/named_definition.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{
+  type RuntimeConfig, type RuntimeName, create_runtime_name,
+}
+import dream_errors.{type Error}
+
+pub fn named_definition(
+  config: RuntimeConfig(services),
+) -> Result(RuntimeName(services), Error(AgentError)) {
+  create_runtime_name(config)
+}
+```
+
+### Start a runtime for the calling process <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/local_runtime.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{type Runtime, type RuntimeName, start_runtime}
+import dream_errors.{type Error}
+
+pub fn local_runtime(
+  name: RuntimeName(services),
+) -> Result(Runtime(services), Error(AgentError)) {
+  start_runtime(name)
+}
+```
+
+### Attach the runtime to an application tree <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/hosted_runtime.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/runtime.{type RuntimeName, build_runtime_child}
+import gleam/otp/static_supervisor.{type Supervisor}
+import gleam/otp/supervision.{type ChildSpecification, type Restart}
+
+pub fn hosted_runtime(
+  name: RuntimeName(services),
+  restart: Restart,
+) -> ChildSpecification(Supervisor) {
+  build_runtime_child(name, restart:)
+}
+```
+
+### Locate the current runtime <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/locate_runtime.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{type Runtime, type RuntimeName, find_runtime}
+import dream_errors.{type Error}
+
+pub fn locate_runtime(
+  name: RuntimeName(services),
+) -> Result(Runtime(services), Error(AgentError)) {
+  find_runtime(name)
+}
+```
+
+### Read the registrations for a turn <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/runtime_snapshot.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{type Registry}
+import dream_agent/runtime.{type Runtime, get_registry}
+
+pub fn runtime_snapshot(runtime: Runtime(services)) -> Registry(services) {
+  get_registry(runtime)
+}
+```
+
+### Stop a selected runtime <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stop_selected.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{type Runtime, stop_runtime}
+import dream_errors.{type Error}
+
+pub fn stop_selected(
+  runtime: Runtime(services),
+) -> Result(Nil, Error(AgentError)) {
+  stop_runtime(runtime)
 }
 ```
 

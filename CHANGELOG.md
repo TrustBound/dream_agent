@@ -8,6 +8,8 @@
 
 ### Added
 
+- Start independent named runtimes directly or under a host supervisor, find registrations and stop a specific instance.
+- Validate caller-supplied runtime supervision settings, agent registrations and installed schema before startup.
 - Read scoped Anthropic and OpenAI rate headers while keeping configured allowances independent.
 - Share provider turns fairly across organizations and honor Retry-After once per quota identity.
 - Guard model dispatch before admission in offline configurations and serve recordings through a local playback provider.
