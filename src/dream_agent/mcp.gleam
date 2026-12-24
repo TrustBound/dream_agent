@@ -7,10 +7,10 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{
-  type McpFailure, type SandboxFailure, ConnectionLost, InvalidDocument,
-  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, PostFailed,
-  PostInterrupted, RejectedPost, ReusedRequest, UnfinishedLine,
-  UnmatchedResponse, WrongResponse,
+  type McpFailure, type SandboxFailure, ConnectionLost, DiscoveryConflict,
+  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
+  InvalidPacket, PostFailed, PostInterrupted, RejectedPost, RemoteFailure,
+  ReusedRequest, UnfinishedLine, UnmatchedResponse, WrongResponse,
 }
 import dream_agent/identity.{type RpcId, type RunId}
 import dream_agent/internal/agent/authority.{get_organization}
@@ -29,8 +29,17 @@ import dream_agent/sandbox.{
 }
 import dream_errors.{type Error}
 import gleam/bit_array.{concat, to_string as bytes_to_string}
-import gleam/dict.{type Dict, delete, get, has_key, insert, new}
-import gleam/dynamic.{type Dynamic}
+import gleam/dict.{
+  type Dict, delete, from_list, get, has_key, insert, new, to_list,
+}
+import gleam/dynamic.{
+  type Dynamic, float as dynamic_float, int as dynamic_int, properties,
+  string as dynamic_string,
+}
+import gleam/dynamic/decode.{
+  type DecodeError, type Decoder, DecodeError, dict, dynamic, field, float, int,
+  list, map as decode_map, one_of, optional_field, run, string, success,
+}
 import gleam/erlang/process.{
   type Down, type ExitReason, type Monitor, type Pid, type Selector,
   type Subject, demonitor_process, monitor, new_selector, new_subject,
@@ -38,8 +47,8 @@ import gleam/erlang/process.{
   selector_receive_forever, self, send, spawn, spawn_unlinked,
 }
 import gleam/function.{identity}
-import gleam/json.{type Json}
-import gleam/list.{reverse}
+import gleam/json.{type Json, dict as json_dict, object, string as json_string}
+import gleam/list.{contains, reverse}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map, map_error, try}
 import gleam/string.{lowercase, split_once, trim}
@@ -126,8 +135,56 @@ pub type Incoming {
   Notification(method: String, params: Option(Dict(String, Dynamic)))
 }
 
+/// Describe the authorized client's preferred modern version and metadata.
+pub type Discovery {
+  /// Use a fresh wire ID. The HTTP adapter must mirror the method and version.
+  Discovery(
+    id: RpcId,
+    version: String,
+    client_name: String,
+    client_version: String,
+    capabilities: Dict(String, Json),
+  )
+}
+
+/// Evidence from this connection's discovery exchange.
+pub type Protocol {
+  /// No discovery request has been submitted.
+  Undiscovered
+  /// Only this reply can supply the connection's protocol.
+  Discovering(id: RpcId, requested: String)
+  /// The server lists the requested version. Preserve its complete offer.
+  Modern(version: String, supported: List(String))
+  /// Inspect the server's versions and choose a mutual version explicitly.
+  VersionRequired(supported: List(String))
+  /// Correct the request. This server understands modern metadata.
+  ModernRejected(code: Int)
+  /// The peer sent a modern version error with invalid offer data.
+  InvalidOffer(errors: List(DecodeError))
+  /// The result did not satisfy the discovery schema.
+  InvalidDiscovery(errors: List(DecodeError))
+  /// Use the older initialization path before sending operations.
+  LegacyHandshake
+  /// Inspect the private reply and resolve the transport failure or invalid result.
+  Inconclusive
+}
+
+type RawAnswer =
+  Result(Dict(String, Dynamic), McpFailure)
+
+type Evidence {
+  SharedWire
+  HttpReply
+  HttpRejection
+  NoEvidence
+}
+
+type Observation {
+  Observation(answer: RawAnswer, evidence: Evidence)
+}
+
 type Exchange {
-  Exchange(watch: Monitor, caller: Subject(Answer))
+  Exchange(watch: Monitor, caller: Subject(Answer), id: RpcId, discover: Bool)
 }
 
 /// A command and argument vector bound to the selected sandbox.
@@ -231,8 +288,10 @@ type Startup {
 
 type Command {
   Start(Call, Subject(Answer))
+  Discover(Discovery, Subject(Answer))
+  ReadProtocol(Subject(Result(Protocol, Error(AgentError))))
   Claim(RpcId, Pid, Subject(Result(Exchange, Error(AgentError))))
-  Finish(Exchange, Answer, Subject(Result(Nil, Error(AgentError))))
+  Finish(Exchange, Observation, Subject(Result(Nil, Error(AgentError))))
   Exited(Down)
   Receive(Packet, Subject(Result(Incoming, Error(AgentError))))
   Stop
@@ -245,6 +304,7 @@ type State {
     posts: Dict(Monitor, #(RpcId, Subject(Answer))),
     outbound: Subject(Outbound),
     requests: Dict(RpcId, Option(Subject(Answer))),
+    protocol: Protocol,
   )
 }
 
@@ -424,6 +484,58 @@ pub fn start_session(
   #(session, Transport(session), outbound)
 }
 
+/// Start a private server/discover exchange with a fresh ID before other work.
+/// Select on the returned replies under the caller's wait policy and release
+/// the watch. On HTTP use run_post. On stdio route documents via handle_packet.
+/// Load the protocol after either a result or a remote error.
+///
+/// ### Probe a connection before using its tools <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_discovery.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/mcp.{
+///   type Discovery, type Pending, type Protocol, type Session, load_protocol,
+///   start_discovery,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn probe_server(session: Session, probe: Discovery) -> Pending {
+///   start_discovery(session, probe)
+/// }
+///
+/// pub fn read_protocol(session: Session) -> Result(Protocol, Error(AgentError)) {
+///   load_protocol(session)
+/// }
+/// ```
+pub fn start_discovery(session: Session, probe: Discovery) -> Pending {
+  start_pending(session, Discover(probe, _))
+}
+
+/// Read this session's evidence. The raw answer remains with the original
+/// caller. A legacy result requires a separate initialization exchange.
+///
+/// ### Probe a connection before using its tools <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_discovery.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/mcp.{
+///   type Discovery, type Pending, type Protocol, type Session, load_protocol,
+///   start_discovery,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn probe_server(session: Session, probe: Discovery) -> Pending {
+///   start_discovery(session, probe)
+/// }
+///
+/// pub fn read_protocol(session: Session) -> Result(Protocol, Error(AgentError)) {
+///   load_protocol(session)
+/// }
+/// ```
+pub fn load_protocol(session: Session) -> Result(Protocol, Error(AgentError)) {
+  run_command(session, ReadProtocol)
+}
+
 /// Submit once with a fresh wire ID. Select on the returned replies in this process and release the watch with `demonitor_process` on completion or abandonment. The harness decides when to stop waiting.
 ///
 /// ### Start an independent client request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
@@ -438,14 +550,7 @@ pub fn start_session(
 /// }
 /// ```
 pub fn start_request(session: Session, call: Call) -> Pending {
-  let reply = new_subject()
-  let watch = monitor(session.pid)
-  let replies =
-    new_selector()
-    |> select(reply)
-    |> select_specific_monitor(watch, handle_exit(_, session.server))
-  send(session.inbox, Start(call, reply))
-  Pending(watch, replies)
+  start_pending(session, Start(call, _))
 }
 
 /// Read the correlation ID and encoded request for a custom wire adapter.
@@ -506,10 +611,8 @@ pub fn run_post(
 ) -> Result(Nil, Error(AgentError)) {
   let session = outbound.session
   use claim <- try(run_command(session, Claim(outbound.id, self(), _)))
-  let answer =
-    run_exchange(outbound, transport)
-    |> map_error(build_error(_, session.server))
-  run_command(session, Finish(claim, answer, _))
+  let observation = run_exchange(outbound, transport, claim.discover)
+  run_command(session, Finish(claim, observation, _))
 }
 
 /// Route one complete document from this transport. An unknown ID or invalid message leaves all pending requests unchanged. A matched remote error goes to its caller.
@@ -592,6 +695,20 @@ pub fn stop_session(transport: Transport) -> Nil {
   Nil
 }
 
+fn start_pending(
+  session: Session,
+  command: fn(Subject(Answer)) -> Command,
+) -> Pending {
+  let reply = new_subject()
+  let watch = monitor(session.pid)
+  let replies =
+    new_selector()
+    |> select(reply)
+    |> select_specific_monitor(watch, handle_exit(_, session.server))
+  send(session.inbox, command(reply))
+  Pending(watch, replies)
+}
+
 fn run_command(
   session: Session,
   command: fn(Subject(Result(a, Error(AgentError)))) -> Command,
@@ -636,6 +753,7 @@ fn start_router(
       new(),
       outbound,
       new(),
+      Undiscovered,
     ),
   )
 }
@@ -649,8 +767,193 @@ fn run_router(selector: Selector(Command), state: State) -> Nil {
     Finish(claim, answer, reply) ->
       run_router(selector, handle_finish(state, claim, answer, reply))
     Start(call, reply) -> run_router(selector, handle_start(state, call, reply))
+    Discover(probe, reply) ->
+      run_router(selector, handle_discovery(state, probe, reply))
+    ReadProtocol(reply) -> run_router(selector, handle_read(state, reply))
     Receive(packet, reply) ->
       run_router(selector, handle_input(state, packet, reply))
+  }
+}
+
+fn handle_read(
+  state: State,
+  reply: Subject(Result(Protocol, Error(AgentError))),
+) -> State {
+  send(reply, Ok(state.protocol))
+  state
+}
+
+fn handle_discovery(
+  state: State,
+  probe: Discovery,
+  reply: Subject(Answer),
+) -> State {
+  case state.protocol {
+    Undiscovered | Inconclusive | InvalidDiscovery(_) ->
+      start_probe(state, probe, reply)
+    _ -> {
+      send(reply, Error(build_error(DiscoveryConflict, state.session.server)))
+      state
+    }
+  }
+}
+
+fn start_probe(
+  state: State,
+  probe: Discovery,
+  reply: Subject(Answer),
+) -> State {
+  let next = handle_start(state, build_probe(probe), reply)
+  case has_key(state.requests, probe.id) {
+    True -> state
+    False -> State(..next, protocol: Discovering(probe.id, probe.version))
+  }
+}
+
+fn build_probe(probe: Discovery) -> Call {
+  let client =
+    object([
+      #("name", json_string(probe.client_name)),
+      #("version", json_string(probe.client_version)),
+    ])
+  let meta =
+    object([
+      #("io.modelcontextprotocol/protocolVersion", json_string(probe.version)),
+      #("io.modelcontextprotocol/clientInfo", client),
+      #(
+        "io.modelcontextprotocol/clientCapabilities",
+        json_dict(probe.capabilities, identity, identity),
+      ),
+    ])
+  Call(probe.id, "server/discover", Some(from_list([#("_meta", meta)])))
+}
+
+fn is_probe(protocol: Protocol, id: RpcId) -> Bool {
+  case protocol {
+    Discovering(expected, _) -> id == expected
+    _ -> False
+  }
+}
+
+fn apply_observation(
+  protocol: Protocol,
+  id: RpcId,
+  observation: Observation,
+) -> Protocol {
+  case protocol {
+    Discovering(expected, version) if expected == id ->
+      parse_evidence(observation, version)
+    _ -> protocol
+  }
+}
+
+fn parse_evidence(observation: Observation, version: String) -> Protocol {
+  case observation {
+    Observation(Ok(payload), _) -> parse_discovery(payload, version)
+    Observation(Error(RemoteFailure(_, code, _, data)), SharedWire) ->
+      parse_rejection(code, data, version)
+    Observation(Error(RejectedPost(400, reason)), HttpRejection) ->
+      parse_bad_request(reason, version)
+    Observation(Error(RemoteFailure(_, code, _, data)), HttpReply) ->
+      parse_modern_error(code, data, version)
+    _ -> Inconclusive
+  }
+}
+
+fn parse_bad_request(reason: McpFailure, version: String) -> Protocol {
+  case reason {
+    RemoteFailure(_, code, _, data) -> parse_rejection(code, data, version)
+    InvalidDocument
+    | InvalidPacket([DecodeError("Field", "Nothing", ["jsonrpc"])]) ->
+      LegacyHandshake
+    _ -> Inconclusive
+  }
+}
+
+fn parse_rejection(
+  code: Int,
+  data: Option(Dynamic),
+  version: String,
+) -> Protocol {
+  case parse_modern_error(code, data, version) {
+    Inconclusive -> LegacyHandshake
+    decision -> decision
+  }
+}
+
+fn parse_modern_error(
+  code: Int,
+  data: Option(Dynamic),
+  version: String,
+) -> Protocol {
+  case code, data {
+    -32_022, Some(payload) -> parse_versions(payload, version)
+    -32_022, _ | -32_021, _ | -32_020, _ -> ModernRejected(code)
+    _, _ -> Inconclusive
+  }
+}
+
+fn parse_versions(payload: Dynamic, version: String) -> Protocol {
+  case run(payload, build_versions()) {
+    Ok(#(requested, supported)) if requested == version ->
+      VersionRequired(supported)
+    Error(errors) -> InvalidOffer(errors)
+    Ok(_) -> ModernRejected(-32_022)
+  }
+}
+
+fn build_versions() -> Decoder(#(String, List(String))) {
+  use requested <- field("requested", string)
+  use supported <- field("supported", list(string))
+  success(#(requested, supported))
+}
+
+fn parse_discovery(
+  payload: Dict(String, Dynamic),
+  version: String,
+) -> Protocol {
+  handle_result(properties(list.map(to_list(payload), build_property)), version)
+}
+
+fn handle_result(value: Dynamic, version: String) -> Protocol {
+  case run(value, build_discovery()) {
+    Ok(#("complete", versions, "public"))
+    | Ok(#("complete", versions, "private")) -> match_version(versions, version)
+    Error(errors) -> InvalidDiscovery(errors)
+    Ok(_) -> Inconclusive
+  }
+}
+
+fn build_property(entry: #(String, Dynamic)) -> #(Dynamic, Dynamic) {
+  #(dynamic_string(entry.0), entry.1)
+}
+
+fn build_discovery() -> Decoder(#(String, List(String), String)) {
+  use kind <- field("resultType", string)
+  use supported <- field("supportedVersions", list(string))
+  use _capabilities <- field("capabilities", dict(string, dynamic))
+  use _instructions <- optional_field(
+    "instructions",
+    None,
+    decode_map(string, Some),
+  )
+  use _metadata <- optional_field(
+    "_meta",
+    None,
+    decode_map(dict(string, dynamic), Some),
+  )
+  use _ttl <- field(
+    "ttlMs",
+    one_of(decode_map(int, dynamic_int), or: [decode_map(float, dynamic_float)]),
+  )
+  use scope <- field("cacheScope", string)
+  success(#(kind, supported, scope))
+}
+
+fn match_version(versions: List(String), version: String) -> Protocol {
+  case contains(versions, version) {
+    True -> Modern(version, versions)
+    False -> VersionRequired(versions)
   }
 }
 
@@ -691,25 +994,22 @@ fn route_input(
   case packet {
     Request(id, method, params) -> #(state, Ok(PeerRequest(id, method, params)))
     Notice(method, params) -> #(state, Ok(Notification(method, params)))
-    Response(id, answer) ->
-      route_response(
-        state,
-        id,
-        map_error(answer, build_error(_, state.session.server)),
-      )
+    Response(id, answer) -> route_response(state, id, answer)
   }
 }
 
 fn route_response(
   state: State,
   id: RpcId,
-  answer: Answer,
+  answer: RawAnswer,
 ) -> #(State, Result(Incoming, Error(AgentError))) {
   case get(state.requests, id) {
     Ok(Some(caller)) -> {
-      send(caller, answer)
+      let protocol =
+        apply_observation(state.protocol, id, Observation(answer, SharedWire))
+      send(caller, map_error(answer, build_error(_, state.session.server)))
       #(
-        State(..state, requests: insert(state.requests, id, None)),
+        State(..state, protocol:, requests: insert(state.requests, id, None)),
         Ok(Matched(id)),
       )
     }
@@ -733,7 +1033,7 @@ fn handle_claim(
   case get(state.requests, id) {
     Ok(Some(caller)) -> {
       let watch = monitor(worker)
-      send(reply, Ok(Exchange(watch, caller)))
+      send(reply, Ok(Exchange(watch, caller, id, is_probe(state.protocol, id))))
       State(
         ..state,
         requests: insert(state.requests, id, None),
@@ -753,16 +1053,19 @@ fn handle_claim(
 fn handle_finish(
   state: State,
   claim: Exchange,
-  answer: Answer,
+  observation: Observation,
   reply: Subject(Result(Nil, Error(AgentError))),
 ) -> State {
+  let protocol = apply_observation(state.protocol, claim.id, observation)
+  let answer =
+    map_error(observation.answer, build_error(_, state.session.server))
   demonitor_process(claim.watch)
   send(claim.caller, answer)
   send(reply, case answer {
     Ok(_) -> Ok(Nil)
     Error(reason) -> Error(reason)
   })
-  State(..state, posts: delete(state.posts, claim.watch))
+  State(..state, protocol:, posts: delete(state.posts, claim.watch))
 }
 
 fn handle_interruption(
@@ -778,40 +1081,83 @@ fn handle_interruption(
 }
 
 fn remove_exchange(state: State, watch: Monitor) -> State {
-  case get(state.posts, watch) {
-    Ok(#(id, caller)) ->
-      send(
-        caller,
-        Error(build_error(PostInterrupted(id), state.session.server)),
+  let protocol = case get(state.posts, watch) {
+    Ok(#(id, caller)) -> {
+      let reason = PostInterrupted(id)
+      send(caller, Error(build_error(reason, state.session.server)))
+      apply_observation(
+        state.protocol,
+        id,
+        Observation(Error(reason), NoEvidence),
       )
-    Error(Nil) -> Nil
+    }
+    Error(Nil) -> state.protocol
   }
-  State(..state, posts: delete(state.posts, watch))
+  State(..state, protocol:, posts: delete(state.posts, watch))
 }
 
 fn run_exchange(
   outbound: Outbound,
   transport: HttpTransport(stream),
-) -> Result(Dict(String, Dynamic), McpFailure) {
-  use answer <- try(
-    run_guarded(run_http, outbound, transport) |> map_error(PostFailed),
-  )
-  answer
+  discover: Bool,
+) -> Observation {
+  case run_guarded(run_http, #(outbound, discover), transport) {
+    Ok(reply) -> reply
+    Error(reason) -> Observation(Error(PostFailed(reason)), NoEvidence)
+  }
 }
 
 fn run_http(
-  outbound: Outbound,
+  exchange: #(Outbound, Bool),
   transport: HttpTransport(stream),
-) -> Result(Dict(String, Dynamic), McpFailure) {
+) -> Observation {
+  let #(outbound, discover) = exchange
   let request =
     Post(
       outbound.document,
       "application/json",
       "application/json, text/event-stream",
     )
-  use response <- try(transport.send_post(request))
+  case transport.send_post(request) {
+    Error(reason) -> Observation(Error(reason), NoEvidence)
+    Ok(response) -> handle_http(outbound.id, response, transport, discover)
+  }
+}
+
+fn handle_http(
+  id: RpcId,
+  response: HttpResponse(stream),
+  transport: HttpTransport(stream),
+  discover: Bool,
+) -> Observation {
+  case discover, response.status {
+    True, 400 -> load_rejection(id, response, transport)
+    _, _ -> handle_standard(id, response, transport)
+  }
+}
+
+fn handle_standard(
+  id: RpcId,
+  response: HttpResponse(stream),
+  transport: HttpTransport(stream),
+) -> Observation {
   let success = response.status >= 200 && response.status < 300
-  route_body(outbound.id, response, transport, success)
+  Observation(route_body(id, response, transport, success), HttpReply)
+}
+
+fn load_rejection(
+  id: RpcId,
+  response: HttpResponse(stream),
+  transport: HttpTransport(stream),
+) -> Observation {
+  case load_document(response.body, transport, []) {
+    Error(reason) ->
+      Observation(Error(RejectedPost(response.status, reason)), NoEvidence)
+    Ok(document) -> {
+      let result = parse_packet(document) |> try(validate_response(_, id))
+      Observation(validate_status(result, response, False), HttpRejection)
+    }
+  }
 }
 
 fn route_body(

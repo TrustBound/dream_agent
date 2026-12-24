@@ -3,11 +3,11 @@
 import dream_agent/failure.{
   type ProviderFailure, BackendCrashed, BackendUnavailable, CleanupFailed,
   ConnectionFailed, ConnectionLost, CorrelationChanged, DestinationNotWritten,
-  DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, ExposedProbe,
-  FolderNotRead, FutureMigration, HiddenProbe, InactivePolicy,
-  InterfaceUnavailable, InvalidCopyCommand, InvalidCrashThreshold,
-  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
-  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
+  DiscoveryConflict, DuplicateAgentName, DuplicateProvider,
+  DuplicateReviewSchedule, ExposedProbe, FolderNotRead, FutureMigration,
+  HiddenProbe, InactivePolicy, InterfaceUnavailable, InvalidCopyCommand,
+  InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidEvent,
+  InvalidHttpResponse, InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
   InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
   InvalidTokenThreshold, MissingExecution, MissingRemoteReply, OperationDenied,
@@ -133,6 +133,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid MCP HTTP response", error)
     McpFailed(_, InvalidEvent(_)) -> Invalid("Invalid MCP event stream", error)
     McpFailed(_, ConnectionLost) -> Unavailable("MCP connection closed", error)
+    McpFailed(_, DiscoveryConflict) ->
+      Conflict("MCP discovery already started", error)
     McpFailed(_, ReusedRequest(_)) -> Conflict("MCP request ID reused", error)
     McpFailed(_, UnmatchedResponse(_)) ->
       NotFound("MCP request unavailable", error)
