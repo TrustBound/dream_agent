@@ -1,13 +1,22 @@
 //// Pure planning for a caller-driven harness. Pending work and model
 //// responses are private. None of these values represents permission.
 
+import dream_access.{type AgentRef}
+
 import dream_agent/agent.{
-  type Agent, type ModelDefinition, format_input, parse_output, validate_agent,
+  type Agent, type ModelDefinition, format_input, get_path, parse_output,
+  validate_agent, validate_content,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
+import dream_agent/guardrail.{InputText, OutputText}
 import dream_agent/identity.{type DefinitionVersion}
+import dream_agent/internal/agent/contract.{type LocalContract}
+import dream_agent/internal/agent/stages.{
+  type Bound, type Cursor, type Sequence, Bound, Cursor, Direct, FromModel,
+  Linked, create_cursor,
+}
 import dream_agent/message.{
   type AssistantPart, type Message, type ToolResult, AssistantMessage,
   AssistantText, ToolResultMessage, ToolUse, UserMessage, UserText,
@@ -25,9 +34,10 @@ import dream_errors.{type Error}
 import gleam/dict.{type Dict, from_list, get}
 import gleam/erlang/reference.{type Reference, new}
 import gleam/function.{identity}
+import gleam/int.{to_string as int_to_string}
 import gleam/json.{type Json, to_string}
 import gleam/list.{append, filter_map, length, map, try_map, unique}
-import gleam/option.{type Option, None}
+import gleam/option.{type Option, None, Some}
 import gleam/result.{map as map_result, try}
 import gleam/string.{concat}
 
@@ -36,7 +46,7 @@ pub opaque type State(services, output) {
   /// Planning reads an already prepared value and performs no effects.
   Pending(Turn(output))
   /// Keep the step key, definition and output reader together.
-  Stage(StepRequest(StageWork, StageResult), Schema(output))
+  Stage(StepRequest(StageWork, StageResult), Reader(output))
   /// The answer reader is independent of any permission or reviewer policy.
   CollectInput(StepRequest(InputRequest, InputAnswer), Schema(output))
   /// Retain the original configuration error for inspection.
@@ -147,8 +157,18 @@ type Turn(output) {
     binding: Binding,
     work: ModelWork,
     proposals: List(ToolProposal),
-    read: fn(String) -> Result(output, Error(AgentError)),
+    read: fn(String) -> Result(Response(output), Error(AgentError)),
   )
+}
+
+type Reader(output) {
+  Standalone(Schema(output))
+  Composed(cursor: Cursor(output), parent: Option(LocalContract))
+}
+
+type Response(output) {
+  Final(value: output)
+  Dispatch(cursor: Cursor(output), input: Json, parent: Option(LocalContract))
 }
 
 type Observation {
@@ -215,16 +235,19 @@ pub fn create_mapped_state(
   reference reference: String,
   transform transform: fn(output) -> mapped,
 ) -> State(services, mapped) {
-  case create_initial_work(agent, value) {
-    Error(reason) -> Unprepared(reason)
-    Ok(work) ->
-      // Only the local state stores the framework callback for typed output.
-      Pending(
-        Turn(create_request_binding(reference), work, [], fn(raw) {
-          apply_transform(raw, agent, transform)
-        }),
-      )
-  }
+  build_state(agent, value, reference, transform, None)
+}
+
+/// Keep a projection tied to its exact local registry entry through every reply.
+@internal
+pub fn create_registered_state(
+  agent: Agent(services, input, output),
+  input value: input,
+  reference reference: String,
+  transform transform: fn(output) -> mapped,
+  parent parent: LocalContract,
+) -> State(services, mapped) {
+  build_state(agent, value, reference, transform, Some(parent))
 }
 
 /// Prepare a standalone operation using the output schema registered for
@@ -263,7 +286,7 @@ pub fn create_stage_state(
     Ok(_) ->
       Stage(
         StepRequest(work, create_request_binding(reference), StageAnswer),
-        schema,
+        Standalone(schema),
       )
   }
 }
@@ -428,12 +451,177 @@ pub fn apply_reply(
   route_reply(state, expected.branch == reply.binding.branch, reply.result)
 }
 
+/// Read the bound child identity from a composed stage. Use the definition
+/// version on its work request. A free-standing operation has no bound child.
+///
+/// ### Read the bound child reference <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stage_reference.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AgentRef}
+/// import dream_agent/turn.{type State, get_stage_agent}
+/// import gleam/option.{type Option}
+///
+/// pub fn stage_reference(state: State(services, output)) -> Option(AgentRef) {
+///   get_stage_agent(state)
+/// }
+/// ```
+pub fn get_stage_agent(state: State(services, output)) -> Option(AgentRef) {
+  case state {
+    Stage(_, Composed(cursor, _)) -> Some(cursor.target.agent)
+    _ -> None
+  }
+}
+
+/// Resolve a managed stage from the opaque state, never from an operation name.
+@internal
+pub fn get_child(
+  state: State(services, output),
+) -> Result(Bound(State(services, output)), Error(AgentError)) {
+  case state {
+    Stage(request, Composed(cursor, Some(parent) as origin)) ->
+      // Save the same reader and position used by apply_reply with the pinned target.
+      Ok(
+        Bound(
+          parent,
+          cursor.target,
+          request.work.key,
+          request.work.input,
+          request.binding.execution,
+          fn(body) { apply_cursor(request.binding, cursor, body, origin) },
+        ),
+      )
+    _ -> Error(create_mismatch(WrongStep))
+  }
+}
+
+fn create_checked_cursor(
+  agent: Agent(services, input, output),
+  sequence: Sequence(output),
+  transform: fn(output) -> mapped,
+) -> Cursor(mapped) {
+  // The cursor retains the parent's final output checks across child replies.
+  create_cursor(sequence, transform, fn(body) { validate_final(agent, body) })
+}
+
+fn validate_final(
+  agent: Agent(services, input, output),
+  body: String,
+) -> Result(Nil, Error(AgentError)) {
+  validate_content(agent, OutputText(body))
+}
+
+fn build_state(
+  agent: Agent(services, input, output),
+  value: input,
+  reference: String,
+  transform: fn(output) -> mapped,
+  parent: Option(LocalContract),
+) -> State(services, mapped) {
+  let binding = create_request_binding(reference)
+  case get_path(agent) {
+    Linked(Direct(encode), sequence) -> {
+      let input = encode(value)
+      build_direct_state(
+        agent,
+        binding,
+        input,
+        create_checked_cursor(agent, sequence, transform),
+        parent,
+      )
+    }
+    _ -> build_model_state(agent, value, binding, transform, parent)
+  }
+}
+
+fn build_direct_state(
+  agent: Agent(services, input, output),
+  binding: Binding,
+  input: Json,
+  cursor: Cursor(mapped),
+  parent: Option(LocalContract),
+) -> State(services, mapped) {
+  case validate_content(agent, InputText(to_string(input))) {
+    Error(reason) -> Unprepared(reason)
+    Ok(Nil) -> create_stage(binding, cursor, input, parent)
+  }
+}
+
+fn build_model_state(
+  agent: Agent(services, input, output),
+  value: input,
+  binding: Binding,
+  transform: fn(output) -> mapped,
+  parent: Option(LocalContract),
+) -> State(services, mapped) {
+  case create_initial_work(agent, value) {
+    Error(reason) -> Unprepared(reason)
+    Ok(work) ->
+      // Only the local state stores the framework callback for typed output.
+      Pending(
+        Turn(binding, work, [], fn(raw) {
+          apply_transform(raw, agent, transform, parent)
+        }),
+      )
+  }
+}
+
 fn apply_transform(
   raw: String,
   agent: Agent(services, input, output),
   transform: fn(output) -> mapped,
-) -> Result(mapped, Error(AgentError)) {
-  map_result(parse_output(agent, raw), transform)
+  parent: Option(LocalContract),
+) -> Result(Response(mapped), Error(AgentError)) {
+  case get_path(agent) {
+    Linked(FromModel(_, read), sequence) -> {
+      use Nil <- try(validate_content(agent, OutputText(raw)))
+      use input <- try(read(raw))
+      Ok(Dispatch(
+        create_checked_cursor(agent, sequence, transform),
+        input,
+        parent,
+      ))
+    }
+    _ -> {
+      use value <- try(parse_output(agent, raw))
+      Ok(Final(transform(value)))
+    }
+  }
+}
+
+fn create_stage(
+  binding: Binding,
+  cursor: Cursor(output),
+  input: Json,
+  parent: Option(LocalContract),
+) -> State(services, output) {
+  let work =
+    StageWork(
+      cursor.target.version,
+      int_to_string(cursor.position),
+      cursor.target.name,
+      input,
+    )
+  Stage(StepRequest(work, binding, StageAnswer), Composed(cursor, parent))
+}
+
+fn apply_cursor(
+  binding: Binding,
+  cursor: Cursor(output),
+  body: String,
+  parent: Option(LocalContract),
+) -> Result(State(services, output), Error(AgentError)) {
+  case cursor.remaining {
+    [] -> map_result(cursor.read(body), Complete)
+    [link, ..rest] -> {
+      use input <- try(link.convert(body))
+      let next = Cursor(link.target, rest, cursor.read, cursor.position + 1)
+      Ok(create_stage(create_successor_binding(binding), next, input, parent))
+    }
+  }
+}
+
+fn create_successor_binding(binding: Binding) -> Binding {
+  Binding(binding.execution, binding.position + 1, new())
 }
 
 fn create_request_binding(reference: String) -> Binding {
@@ -477,7 +665,7 @@ fn route_reply(
     True, Pending(turn), Ok(ToolAnswers(batch)) ->
       apply_tool_results(turn, batch.results)
     True, Stage(request, schema), Ok(StageAnswer(answer)) ->
-      apply_stage_result(request.work, schema, answer)
+      apply_stage_result(request, schema, answer)
     True, CollectInput(_, schema), Ok(SubmittedData(answer)) ->
       apply_data(answer.value, schema)
     _, _, _ -> Error(create_mismatch(WrongBranch))
@@ -485,13 +673,19 @@ fn route_reply(
 }
 
 fn apply_stage_result(
-  work: StageWork,
-  schema: Schema(output),
+  request: StepRequest(StageWork, StageResult),
+  reader: Reader(output),
   answer: StageResult,
 ) -> Result(State(services, output), Error(AgentError)) {
-  case #(work.definition, work.key) == #(answer.definition, answer.key) {
-    True -> apply_data(answer.value, schema)
-    False -> Error(create_mismatch(IncompatibleAnswer))
+  case
+    #(request.work.definition, request.work.key)
+    == #(answer.definition, answer.key),
+    reader
+  {
+    True, Standalone(schema) -> apply_data(answer.value, schema)
+    True, Composed(cursor, parent) ->
+      apply_cursor(request.binding, cursor, to_string(answer.value), parent)
+    False, _ -> Error(create_mismatch(IncompatibleAnswer))
   }
 }
 
@@ -528,7 +722,21 @@ fn apply_final_text(
 ) -> Result(State(services, output), Error(AgentError)) {
   case filter_map(parts, find_text) {
     [] -> Error(create_mismatch(IncompatibleAnswer))
-    texts -> map_result(turn.read(concat(texts)), Complete)
+    texts -> {
+      use response <- try(turn.read(concat(texts)))
+      Ok(build_response(response, turn.binding))
+    }
+  }
+}
+
+fn build_response(
+  response: Response(output),
+  binding: Binding,
+) -> State(services, output) {
+  case response {
+    Final(value) -> Complete(value)
+    Dispatch(cursor, input, parent) ->
+      create_stage(create_successor_binding(binding), cursor, input, parent)
   }
 }
 
@@ -601,8 +809,7 @@ fn create_successor(
   message: Message,
   proposals: List(ToolProposal),
 ) -> State(services, output) {
-  let binding =
-    Binding(turn.binding.execution, turn.binding.position + 1, new())
+  let binding = create_successor_binding(turn.binding)
   let work =
     ModelWork(..turn.work, messages: append(turn.work.messages, [message]))
   Pending(Turn(binding, work, proposals, turn.read))

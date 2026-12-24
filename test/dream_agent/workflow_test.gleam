@@ -1,60 +1,85 @@
 //// Verify stable workflow keys, authorized replay and partial group recovery.
 
 import dream_access.{create_agent_ref}
-import dream_agent/agent.{type AgentBinding, agent, create_binding, model}
+import dream_agent/agent.{
+  type Agent, type AgentBinding, add_guardrail, agent, create_binding, input,
+  model, output,
+}
 import dream_agent/config.{
-  type Definition, type Pin, Pin, StoredInput, StoredOutput, add_agent,
-  add_provider, create_config, validate_config,
+  type Config, type Definition, type Pin, type Registry, type StoredOutput,
+  Codec, Definition, Pin, StoredInput, StoredOutput, add_agent, add_provider,
+  add_stage, create_config, restore_state, validate_config,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/execution.{ReaderId, Run, RunAudience, SharedOrder}
 import dream_agent/failure.{
-  type WorkflowFailure, WorkflowChanged, WorkflowIncomplete,
+  type WorkflowFailure, MissingExecution, WorkflowChanged, WorkflowIncomplete,
   WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/goal.{Assessment, NotAssessed}
+import dream_agent/guardrail.{Trip, input_guardrail, output_guardrail}
 import dream_agent/identity.{
   type RunId, DefinitionVersion, RunId, RunVersion, SessionId,
 }
 import dream_agent/limit.{
   CountExecuting, RequestCap, ResolvedControls, Shape, create_budget,
 }
+import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
-  Automatic, DefinitionUnavailable, OwnershipLost, Running, WorkflowFailed,
+  Automatic, ConfigInvalid, DefinitionUnavailable, GuardrailRejected,
+  InvalidStepReply, OwnershipLost, Running, StoredOutputInvalid, WorkflowFailed,
+  WrongStep,
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/replay.{
   AccessDenied, Authorized, Available, MissingDefinition, Removed, RunClosed,
-  WorkflowInvocation,
+  StageInvocation, WorkflowInvocation,
 }
+import dream_agent/schema.{integer_schema}
 import dream_agent/subagent.{type Parent, Parent, TreeClaim}
+import dream_agent/turn.{
+  type Plan as PlanResult, type State, NeedModel, NeedStage, Produced,
+  StageResult, StageWork, StepPosition, apply_reply, create_reply, create_state,
+  get_plan, get_request_input, get_request_position,
+}
+import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
   type Invocation, type Plan, type Progress, type Report, type Snapshot,
   type StepKey, type Work, type Workflow, Begin, Continue, Parallel, Plan,
-  Recorded, Report, Runner, Single, Snapshot, Started, StepKey, Unstarted,
+  Recorded, Report, Runner, Single, Snapshot, Stage, Started, StepKey, Unstarted,
   Workflow,
 }
 import dream_errors.{type Error}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
-import dream_uuid.{max, namespace_dns, namespace_oid, namespace_url, nil}
+import dream_uuid.{
+  max, namespace_dns, namespace_oid, namespace_url, nil,
+  to_string as uuid_to_string,
+}
+import gleam/dynamic/decode
 import gleam/erlang/process.{
   type Subject, new_subject, receive_forever, send, spawn,
 }
-import gleam/json.{string, to_string}
-import gleam/list.{index_map, reverse, try_fold}
+import gleam/int.{to_string as int_to_string}
+import gleam/json.{type Json, UnexpectedEndOfInput, int, string, to_string}
+import gleam/list.{each, index_map, reverse, try_fold}
 import gleam/option.{None, Some}
 import gleam/result.{try}
 import snippets/adapter.{adapter}
+import snippets/advance_stage.{advance_stage}
 import snippets/registered.{text_definition}
 import snippets/run_research.{run_research}
 import snippets/run_review.{run_review}
+import snippets/stage_reference.{stage_reference}
+import snippets/typed_stages.{typed_stages}
 import snippets/workflow_keys.{journal_keys}
 
 type Fact {
+  Dispatched(Parent, Invocation)
+  Committed(Parent, Invocation, Report)
   Loaded(Plan)
   Ran(Invocation)
   Saved(Invocation, Report)
@@ -66,6 +91,570 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it(
+      "select a child by stable reference and clear it after the last reply",
+      fn() {
+        // Arrange
+        let state = create_state(summary(), input: "draft", reference: "here")
+        // Act
+        let assert Ok(next) = stage_reply(state, int(5))
+        let assert Ok(done) = stage_reply(next, string("five"))
+        let actual = #(
+          stage_reference(state),
+          stage_reference(next),
+          stage_reference(done),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Some(first_stage().agent.agent),
+          Some(second_stage().agent.agent),
+          None,
+        ))
+        |> or_fail_with(
+          "Expected the stage driver to select a child by stable reference and clear it after the last reply",
+        )
+      },
+    ),
+    it(
+      "block the next child when a previously finished stage loses permission",
+      fn() {
+        // Arrange
+        let first = first_stage()
+        let child = RunId(namespace_oid)
+        let saved = completed_stage(first, child, "5")
+        let events = new_subject()
+        let flow = stage_flow([Snapshot(..saved, access: AccessDenied)], events)
+        // Act
+        let actual = observe(sequence(flow), events)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Error(problem(WorkflowUnavailable("1", AccessDenied))), [
+            Loaded(first),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected the stage driver to block the next child when a previously finished stage loses permission",
+        )
+      },
+    ),
+    it("keep removed intermediate content from recreating a stage", fn() {
+      // Arrange
+      let first = first_stage()
+      let events = new_subject()
+      let flow =
+        stage_flow(
+          [stage_snapshot(first, Recorded(RunId(namespace_oid), Removed))],
+          events,
+        )
+      // Act
+      let actual = observe(sequence(flow), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Error(problem(WorkflowResultMissing("1"))), [Loaded(first)]),
+      )
+      |> or_fail_with(
+        "Expected the stage driver to keep removed intermediate content from recreating a stage",
+      )
+    }),
+
+    it(
+      "advance a standalone agent through a typed integer intermediate without a runtime",
+      fn() {
+        // Arrange
+        let state = create_state(summary(), input: "draft", reference: "here")
+        // Act
+        let assert Ok(next) = stage_reply(state, int(5))
+        let assert Ok(NeedStage(request)) = get_plan(next)
+        let assert Ok(done) = stage_reply(next, string("five"))
+        let actual = #(
+          get_plan(done),
+          get_request_position(request),
+          get_request_input(request),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok(Produced("five")),
+          StepPosition("here", 1),
+          StageWork(describe_count().version, "2", "describe", int(5)),
+        ))
+        |> or_fail_with(
+          "Expected the stage driver to advance a standalone agent through a typed integer intermediate without a runtime",
+        )
+      },
+    ),
+    it(
+      "preserve the parent projection when the first stage follows a model reply",
+      fn() {
+        // Arrange
+        let registry = stage_registry(model_then_stage())
+        let state = restore(registry)
+        // Act
+        let assert Ok(next) = read_model(state)
+        let assert Ok(NeedStage(request)) = get_plan(next)
+        let assert Ok(done) = stage_reply(next, string("five"))
+        let actual = #(
+          get_request_position(request),
+          get_request_input(request),
+          get_plan(done),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          StepPosition(uuid_to_string(namespace_dns), 1),
+          StageWork(describe_count().version, "1", "describe", int(5)),
+          Ok(Produced(StoredOutput(parent().run.pin, encode("five")))),
+        ))
+        |> or_fail_with(
+          "Expected the stage driver to preserve the parent projection when the first stage follows a model reply",
+        )
+      },
+    ),
+    it(
+      "keep the positional stage key distinct from every named workflow key",
+      fn() {
+        // Arrange
+        let plan = first_stage()
+        let input = StoredInput(plan.agent, encode("draft"))
+        let call = Begin(plan.step, Stage, input)
+        // Act
+        let actual = journal_keys(plan, call)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#("[[\"1\"]]", "[[\"1\"],null]"))
+        |> or_fail_with(
+          "Expected the stage driver to keep the positional stage key distinct from every named workflow key",
+        )
+      },
+    ),
+    it(
+      "stop after committing one stage and losing the next admission acknowledgement",
+      fn() {
+        // Arrange
+        let first = first_stage()
+        let child = RunId(namespace_oid)
+        let saved = completed_stage(first, child, "5")
+        let second = second_stage()
+        let events = new_subject()
+        let flow =
+          stage_flow(
+            [
+              stage_snapshot(first, Unstarted),
+              saved,
+              stage_snapshot(second, Unstarted),
+            ],
+            events,
+          )
+        let start =
+          Begin(first.step, Stage, StoredInput(first.agent, encode("draft")))
+        let next = Begin(second.step, Stage, StoredInput(second.agent, "5"))
+        let answer = Report(child, Ok(StoredOutput(first.agent, "5")))
+        // Act
+        let actual = observe(sequence(flow), events)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Error(failure()), [
+            Loaded(first),
+            Dispatched(parent(), start),
+            Committed(parent(), start, answer),
+            Loaded(first),
+            Loaded(second),
+            Dispatched(parent(), next),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected the stage driver to stop after committing one stage and losing the next admission acknowledgement",
+        )
+      },
+    ),
+    it(
+      "resume only the admitted second child under the new owner and original tree budget",
+      fn() {
+        // Arrange
+        let first = first_stage()
+        let child = RunId(namespace_oid)
+        let saved = completed_stage(first, child, "5")
+        let second = second_stage()
+        let last = RunId(namespace_url)
+        let events = new_subject()
+        let original =
+          stage_flow(
+            [
+              saved,
+              stage_snapshot(second, Started(last)),
+              completed_stage(second, last, encode("five")),
+            ],
+            events,
+          )
+        let claim =
+          TreeClaim(
+            ..original.parent.claim,
+            owner: namespace_url,
+            generation: 2,
+          )
+        let current = Parent(..original.parent, claim:)
+        let flow = Workflow(..original, parent: current)
+        let next =
+          Continue(second.step, Stage, StoredInput(second.agent, "5"), last)
+        let answer =
+          Report(last, Ok(StoredOutput(second.agent, encode("five"))))
+        // Act
+        let actual = observe(sequence(flow), events)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Ok(Produced(StoredOutput(parent().run.pin, encode("five")))), [
+            Loaded(first),
+            Loaded(second),
+            Dispatched(current, next),
+            Committed(current, next, answer),
+            Loaded(second),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected the stage driver to resume only the admitted second child under the new owner and original tree budget",
+        )
+      },
+    ),
+    it("read both committed stages without starting either child again", fn() {
+      // Arrange
+      let first = first_stage()
+      let child = RunId(namespace_oid)
+      let saved = completed_stage(first, child, "5")
+      let second = second_stage()
+      let last = RunId(namespace_url)
+      let events = new_subject()
+      let flow =
+        stage_flow(
+          [saved, completed_stage(second, last, encode("five"))],
+          events,
+        )
+      // Act
+      let actual = observe(sequence(flow), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(Produced(StoredOutput(parent().run.pin, encode("five")))), [
+          Loaded(first),
+          Loaded(second),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected the stage driver to read both committed stages without starting either child again",
+      )
+    }),
+    it("refuse a named step grant for the same positional key", fn() {
+      // Arrange
+      let first = first_stage()
+      let child = RunId(namespace_oid)
+      let saved = completed_stage(first, child, "5")
+      let access =
+        Authorized(WorkflowInvocation(
+          first.step.workflow.agent,
+          first.step.workflow.version,
+          "1",
+        ))
+      let flow = stage_flow([Snapshot(..saved, access:)], new_subject())
+      // Act
+      let actual = sequence(flow)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowUnavailable("1", access))))
+      |> or_fail_with(
+        "Expected the stage driver to refuse a named step grant for the same positional key",
+      )
+    }),
+    it("refuse the correct body from a differently pinned child", fn() {
+      // Arrange
+      let result = StoredOutput(second_stage().agent, "5")
+      let flow =
+        stage_flow(
+          [
+            stage_snapshot(
+              first_stage(),
+              Recorded(RunId(namespace_oid), Available(Ok(result))),
+            ),
+          ],
+          new_subject(),
+        )
+      // Act
+      let actual = sequence(flow)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("1"))))
+      |> or_fail_with(
+        "Expected the stage driver to refuse the correct body from a differently pinned child",
+      )
+    }),
+    it(
+      "prevent an invalid intermediate value from reaching the next child",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let flow =
+          stage_flow(
+            [completed_stage(first_stage(), RunId(namespace_oid), "")],
+            events,
+          )
+        // Act
+        let actual = observe(sequence(flow), events)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(
+            Error(
+              agent_error_to_dream_error(AgentError(
+                None,
+                None,
+                StoredOutputInvalid(UnexpectedEndOfInput),
+              )),
+            ),
+            [Loaded(first_stage())],
+          ),
+        )
+        |> or_fail_with(
+          "Expected the stage driver to prevent an invalid intermediate value from reaching the next child",
+        )
+      },
+    ),
+    it(
+      "reject a state restored for a different execution before reading the journal",
+      fn() {
+        // Arrange
+        let flow = stage_flow([], new_subject())
+        let state = restore(flow.registry)
+        let other = Run(..flow.parent.run, id: RunId(max))
+        let changed =
+          Workflow(..flow, parent: Parent(..flow.parent, run: other))
+        // Act
+        let actual = advance_stage(state, changed)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(
+            agent_error_to_dream_error(AgentError(
+              Some(other.id),
+              None,
+              WorkflowFailed(WorkflowChanged("1")),
+            )),
+          ),
+        )
+        |> or_fail_with(
+          "Expected the stage driver to reject a state restored for a different execution before reading the journal",
+        )
+      },
+    ),
+    it(
+      "reject a different registered parent definition with the same pin",
+      fn() {
+        // Arrange
+        let flow = stage_flow([], new_subject())
+        let state = restore(flow.registry)
+        let changed =
+          Workflow(..flow, registry: stage_registry(model_then_stage()))
+        // Act
+        let actual = advance_stage(state, changed)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(invalid_registration()))
+        |> or_fail_with(
+          "Expected the stage driver to reject a different registered parent definition with the same pin",
+        )
+      },
+    ),
+    it("withhold managed dispatch from an unregistered local stage", fn() {
+      // Arrange
+      let state = create_state(summary(), input: "draft", reference: "here")
+      let flow = stage_flow([], new_subject())
+      // Act
+      let actual = advance_stage(state, flow)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            None,
+            InvalidStepReply(WrongStep),
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the stage driver to withhold managed dispatch from an unregistered local stage",
+      )
+    }),
+    it("require every child registration before starting a sequence", fn() {
+      // Arrange
+      let config = stage_config(summary())
+      // Act
+      let actual = validate_config(config)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(invalid_registration()))
+      |> or_fail_with(
+        "Expected the stage driver to require every child registration before starting a sequence",
+      )
+    }),
+    it(
+      "reject a same-version child registration with a changed input codec",
+      fn() {
+        // Arrange
+        let other =
+          Definition(
+            ..describe_count(),
+            input: Codec(fn(value) { int(value + 1) }, decode.int),
+          )
+        let config =
+          stage_config(summary())
+          |> add_agent(report_agent(), definition: other)
+        // Act
+        let actual = validate_config(config)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(invalid_registration()))
+        |> or_fail_with(
+          "Expected the stage driver to reject a same-version child registration with a changed input codec",
+        )
+      },
+    ),
+    it("preserve a refusal at the parent input before the first stage", fn() {
+      // Arrange
+      let definition =
+        summary()
+        |> add_guardrail(
+          input_guardrail(name: "entry", check: fn(_) { Trip("private") }),
+        )
+      let state = create_state(definition, input: "draft", reference: "here")
+      // Act
+      let actual = get_plan(state)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            Some("summary"),
+            GuardrailRejected("entry", "private"),
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the stage driver to preserve a refusal at the parent input before the first stage",
+      )
+    }),
+    it("recheck the parent output guardrail on committed child results", fn() {
+      // Arrange
+      let first = first_stage()
+      let child = RunId(namespace_oid)
+      let saved = completed_stage(first, child, "5")
+      let second = second_stage()
+      let last = RunId(namespace_url)
+      let original =
+        stage_flow(
+          [saved, completed_stage(second, last, encode("five"))],
+          new_subject(),
+        )
+      let root =
+        summary()
+        |> add_guardrail(
+          output_guardrail(name: "release", check: fn(_) { Trip("private") }),
+        )
+      let flow = Workflow(..original, registry: stage_registry(root))
+      // Act
+      let actual = sequence(flow)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            Some("summary"),
+            GuardrailRejected("release", "private"),
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the stage driver to recheck the parent output guardrail on committed child results",
+      )
+    }),
+    it(
+      "refuse a model adapter that would silently replace existing child stages",
+      fn() {
+        // Arrange
+        let changed =
+          summary() |> model(Model("example", "local", ModelOptions([])))
+        let state = create_state(changed, input: "draft", reference: "here")
+        // Act
+        let actual = get_plan(state)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(
+            agent_error_to_dream_error(AgentError(
+              None,
+              Some("summary"),
+              ConfigInvalid(MissingExecution),
+            )),
+          ),
+        )
+        |> or_fail_with(
+          "Expected the stage driver to refuse a model adapter that would silently replace existing child stages",
+        )
+      },
+    ),
+    it(
+      "require a model when a typed description precedes a child assignment",
+      fn() {
+        // Arrange
+        let changed =
+          agent(name: "draft")
+          |> input(int_to_string)
+          |> add_stage(binding(), definition: definition())
+        let state = create_state(changed, input: 1, reference: "here")
+        // Act
+        let actual = get_plan(state)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(
+            agent_error_to_dream_error(AgentError(
+              None,
+              Some("draft"),
+              ConfigInvalid(MissingExecution),
+            )),
+          ),
+        )
+        |> or_fail_with(
+          "Expected the stage driver to require a model when a typed description precedes a child assignment",
+        )
+      },
+    ),
+
     it("separate the group and sequential keys without joining strings", fn() {
       // Arrange
       let plan = single()
@@ -1038,4 +1627,175 @@ fn run_pair() -> #(Result(List(String), Error(AgentError)), List(Fact)) {
     receive_forever(completed)
   }
   observe(research(Workflow(..base, runner:, schedule:)), events)
+}
+
+fn count_agent() -> AgentBinding(String, String, Int) {
+  agent(name: "count")
+  |> model(Model("example", "local", ModelOptions([])))
+  |> output(integer_schema())
+  |> create_binding(reference: create_agent_ref(namespace_oid))
+}
+
+fn report_agent() -> AgentBinding(String, Int, String) {
+  agent(name: "describe")
+  |> model(Model("example", "local", ModelOptions([])))
+  |> input(int_to_string)
+  |> create_binding(reference: create_agent_ref(namespace_url))
+}
+
+fn measure() -> Definition(String, Int) {
+  Definition(
+    DefinitionVersion("measure-v1"),
+    Codec(string, decode.string),
+    Codec(int, decode.int),
+  )
+}
+
+fn describe_count() -> Definition(Int, String) {
+  Definition(
+    DefinitionVersion("describe-v1"),
+    Codec(int, decode.int),
+    Codec(string, decode.string),
+  )
+}
+
+fn summary() -> Agent(String, String, String) {
+  typed_stages(count_agent(), measure(), report_agent(), describe_count())
+}
+
+fn stage_config(root: Agent(String, String, String)) -> Config(String) {
+  let lead = create_binding(root, reference: parent().run.pin.agent)
+  create_config()
+  |> add_provider(adapter())
+  |> add_agent(lead, definition: text_definition(parent().run.pin.version))
+  |> add_agent(count_agent(), definition: measure())
+}
+
+fn stage_registry(root: Agent(String, String, String)) -> Registry(String) {
+  let assert Ok(registry) =
+    stage_config(root)
+    |> add_agent(report_agent(), definition: describe_count())
+    |> validate_config
+  registry
+}
+
+fn restore(registry: Registry(String)) -> State(String, StoredOutput) {
+  let assert Ok(state) =
+    restore_state(
+      StoredInput(parent().run.pin, encode("draft")),
+      registry,
+      reference: uuid_to_string(namespace_dns),
+    )
+  state
+}
+
+fn first_stage() -> Plan {
+  Plan(step("1"), Pin(create_agent_ref(namespace_oid), measure().version), [
+    #(Stage, encode("draft")),
+  ])
+}
+
+fn second_stage() -> Plan {
+  Plan(
+    step("2"),
+    Pin(create_agent_ref(namespace_url), describe_count().version),
+    [#(Stage, "5")],
+  )
+}
+
+fn stage_snapshot(plan: Plan, progress: Progress) -> Snapshot {
+  let pin = plan.step.workflow
+  Snapshot(
+    plan,
+    Authorized(StageInvocation(pin.agent, pin.version, plan.step.key)),
+    [progress],
+  )
+}
+
+fn completed_stage(plan: Plan, child: RunId, body: String) -> Snapshot {
+  stage_snapshot(
+    plan,
+    Recorded(child, Available(Ok(StoredOutput(plan.agent, body)))),
+  )
+}
+
+fn stage_flow(
+  history: List(Snapshot),
+  events: Subject(Fact),
+) -> Workflow(String) {
+  let queue = new_subject()
+  each(history, fn(item) { send(queue, item) })
+  send(queue, stage_snapshot(single(), Unstarted))
+  Workflow(
+    parent(),
+    stage_registry(summary()),
+    fn(_, plan) {
+      send(events, Loaded(plan))
+      Ok(receive_forever(queue))
+    },
+    Runner(
+      fn(owner, call) {
+        send(events, Dispatched(owner, call))
+        execute_stage(call)
+      },
+      fn(owner, call, answer) {
+        send(events, Committed(owner, call, answer))
+        Ok(Nil)
+      },
+    ),
+    fn(_, _) { panic as "Sequential work reached the scheduler" },
+  )
+}
+
+fn execute_stage(call: Invocation) -> Result(Report, Error(AgentError)) {
+  case call {
+    Begin(step, Stage, input) if step.key == "1" ->
+      Ok(Report(RunId(namespace_oid), Ok(StoredOutput(input.pin, "5"))))
+    Begin(_, Stage, _) -> Error(failure())
+    Continue(_, Stage, input, child) ->
+      Ok(Report(child, Ok(StoredOutput(input.pin, encode("five")))))
+    _ -> panic as "Unexpected workflow position"
+  }
+}
+
+fn sequence(
+  flow: Workflow(String),
+) -> Result(PlanResult(StoredOutput), Error(AgentError)) {
+  use second <- try(advance_stage(restore(flow.registry), flow))
+  use done <- try(advance_stage(second, flow))
+  get_plan(done)
+}
+
+fn invalid_registration() -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(None, None, DefinitionUnavailable))
+}
+
+fn stage_reply(
+  state: State(String, output),
+  value: Json,
+) -> Result(State(String, output), Error(AgentError)) {
+  let assert Ok(NeedStage(request)) = get_plan(state)
+  let work = get_request_input(request)
+  let reply = StageResult(work.definition, work.key, value)
+  apply_reply(state, create_reply(request, result: Ok(reply)))
+}
+
+fn model_then_stage() -> Agent(String, String, String) {
+  agent(name: "draft")
+  |> model(Model("example", "local", ModelOptions([])))
+  |> output(integer_schema())
+  |> add_stage(report_agent(), definition: describe_count())
+}
+
+fn read_model(
+  state: State(String, value),
+) -> Result(State(String, value), Error(AgentError)) {
+  let assert Ok(NeedModel(request)) = get_plan(state)
+  let answer =
+    create_text_reply(
+      "5",
+      message_id: "response",
+      usage: Usage(1, 2, 0, 0, 1, 0),
+    )
+  apply_reply(state, create_reply(request, result: Ok(answer)))
 }

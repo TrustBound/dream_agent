@@ -14,6 +14,8 @@ pub type Binding {
   AgentDefinition(agent: AgentRef, version: DefinitionVersion)
   /// An invocation in a pinned workflow definition.
   WorkflowInvocation(agent: AgentRef, version: DefinitionVersion, key: String)
+  /// A positional child in a typed sequence. Keep separate from named steps.
+  StageInvocation(agent: AgentRef, version: DefinitionVersion, key: String)
 }
 
 /// Result of the host checking the current run and audience. Supply this

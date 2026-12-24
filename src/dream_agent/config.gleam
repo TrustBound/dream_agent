@@ -3,13 +3,18 @@
 
 import dream_access.{type AgentRef}
 import dream_agent/agent.{
-  type AgentBinding, type ModelDefinition, get_agent, get_agent_ref, get_tools,
+  type Agent, type AgentBinding, add_link, get_agent, get_agent_ref,
+  get_compactions, get_name as get_agent_name, get_path, get_tools,
   validate_agent,
 }
+import dream_agent/compaction.{validate_compactions}
 import dream_agent/error.{type AgentError}
 import dream_agent/failure.{DuplicateAgentName, DuplicateProvider}
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
+import dream_agent/internal/agent/stages.{
+  type Link, type Target, Child, Direct, Linked, Target,
+}
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/limit.{
   type Budget, type InheritedBudget, type Limits, type ResolvedControls,
@@ -24,7 +29,7 @@ import dream_agent/provider.{
   type Model, type Provider, add_header_secrets, get_name,
 }
 import dream_agent/tool.{type Tool}
-import dream_agent/turn.{type State, create_mapped_state}
+import dream_agent/turn.{type State, create_registered_state}
 import dream_errors.{type Error}
 import gleam/dict.{type Dict, get, has_key, insert, new}
 import gleam/dynamic/decode.{type Decoder}
@@ -116,7 +121,9 @@ type Candidate(services) {
   Candidate(
     selection: Selection,
     pin: Pin,
-    model: Result(ModelDefinition, Error(AgentError)),
+    name: String,
+    model: Result(Option(Model), Error(AgentError)),
+    targets: List(Target),
     entry: Entry(services),
   )
 }
@@ -132,6 +139,48 @@ type Entry(services) {
 
 type Index(services) {
   Index(names: Set(String), registry: Registry(services))
+}
+
+/// Append a child by value. Its input must accept the preceding typed result.
+/// Set any parent model and its input and output adapters before adding stages.
+/// Register each exact child binding and version with the managed registry.
+///
+/// ### Compose typed stages on an agent <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/typed_stages.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, type AgentBinding, agent}
+/// import dream_agent/config.{type Definition, add_stage}
+///
+/// pub fn typed_stages(
+///   count: AgentBinding(services, String, Int),
+///   measure: Definition(String, Int),
+///   describe: AgentBinding(services, Int, String),
+///   report: Definition(Int, String),
+/// ) -> Agent(services, String, String) {
+///   agent(name: "summary")
+///   |> add_stage(count, definition: measure)
+///   |> add_stage(describe, definition: report)
+/// }
+/// ```
+pub fn add_stage(
+  agent: Agent(services, input, middle),
+  child: AgentBinding(services, middle, output),
+  definition definition: Definition(middle, output),
+) -> Agent(services, input, output) {
+  let target =
+    Target(
+      get_agent_name(get_agent(child)),
+      get_agent_ref(child),
+      definition.version,
+      create_contract(child, definition),
+    )
+  // Retain this exact result codec with the local stage.
+  add_link(
+    agent,
+    Child(target, definition.input.encode, fn(body) {
+      parse_output(body, definition.output)
+    }),
+  )
 }
 
 /// Begin a pure registration builder. Starting a server is a separate step.
@@ -493,7 +542,12 @@ pub fn validate_config(
       Registry(providers, new(), new(), config.secrets, config.defaults),
     )
   use complete <- try(try_fold(reverse(config.candidates), index, add_entry))
-  Ok(complete.registry)
+  use registry <- try(try_fold(
+    config.candidates,
+    complete.registry,
+    require_targets,
+  ))
+  Ok(registry)
 }
 
 /// Select the version for new work by the current stable reference.
@@ -665,9 +719,7 @@ pub fn deserialize_output(
 ) -> Result(output, Error(AgentError)) {
   case value.pin == Pin(get_agent_ref(binding), definition.version) {
     False -> Error(create_error(DefinitionUnavailable))
-    True ->
-      parse(value.body, definition.output.decode)
-      |> map_error(output_failure_to_error)
+    True -> parse_output(value.body, definition.output)
   }
 }
 
@@ -947,7 +999,9 @@ fn create_candidate(
   Candidate(
     selection,
     Pin(get_agent_ref(binding), definition.version),
-    validate_agent(get_agent(binding)),
+    get_agent_name(get_agent(binding)),
+    validate_execution(get_agent(binding)),
+    get_targets(get_agent(binding)),
     create_entry(binding, definition),
   )
 }
@@ -973,8 +1027,9 @@ fn restore_turn(
   use value <- try(parse_input(body, definition.input))
   // The turn stores the output conversion until a typed result exists.
   Ok(
-    create_mapped_state(
+    create_registered_state(
       get_agent(binding),
+      parent: create_contract(binding, definition),
       input: value,
       reference: reference,
       transform: fn(result) { serialize_output(result, binding, definition) },
@@ -1017,8 +1072,8 @@ fn add_entry(
   candidate: Candidate(services),
 ) -> Result(Index(services), Error(AgentError)) {
   use model <- try(candidate.model)
-  use _ <- try(find_provider(model.model, index.registry))
-  use checked <- try(add_selection(index, candidate, model.name))
+  use Nil <- try(require_provider(model, index.registry))
+  use checked <- try(add_selection(index, candidate, candidate.name))
   let registry = checked.registry
   case has_key(registry.definitions, candidate.pin) {
     True -> Error(create_error(AmbiguousAgent(candidate.pin.agent)))
@@ -1078,11 +1133,89 @@ pub fn require_definition(
   of binding: AgentBinding(services, input, output),
   definition definition: Definition(input, output),
 ) -> Result(Nil, Error(AgentError)) {
+  require_contract(pin, registry, create_contract(binding, definition))
+}
+
+/// Compare the local binding and both codecs under the registered pin.
+@internal
+pub fn require_contract(
+  pin: Pin,
+  registry: Registry(services),
+  contract: LocalContract,
+) -> Result(Nil, Error(AgentError)) {
   use registered <- try(find_entry(pin, registry))
-  case registered.contract == create_contract(binding, definition) {
+  case registered.contract == contract {
     True -> Ok(Nil)
     False -> Error(create_error(DefinitionUnavailable))
   }
+}
+
+fn parse_output(
+  body: String,
+  codec: Codec(output),
+) -> Result(output, Error(AgentError)) {
+  parse(body, codec.decode) |> map_error(output_failure_to_error)
+}
+
+fn validate_execution(
+  agent: Agent(services, input, output),
+) -> Result(Option(Model), Error(AgentError)) {
+  case get_path(agent) {
+    Linked(Direct(_), _) -> {
+      use Nil <- try(validate_compactions(get_compactions(agent)))
+      Ok(None)
+    }
+    _ -> {
+      use model <- try(validate_agent(agent))
+      Ok(Some(model.model))
+    }
+  }
+}
+
+fn require_provider(
+  model: Option(Model),
+  registry: Registry(services),
+) -> Result(Nil, Error(AgentError)) {
+  case model {
+    None -> Ok(Nil)
+    Some(selected) -> {
+      use _ <- try(find_provider(selected, registry))
+      Ok(Nil)
+    }
+  }
+}
+
+fn get_targets(agent: Agent(services, input, output)) -> List(Target) {
+  case get_path(agent) {
+    Linked(_, sequence) -> [
+      sequence.target,
+      ..map(reverse(sequence.reversed), get_target)
+    ]
+    _ -> []
+  }
+}
+
+fn get_target(link: Link) -> Target {
+  link.target
+}
+
+fn require_targets(
+  registry: Registry(services),
+  candidate: Candidate(services),
+) -> Result(Registry(services), Error(AgentError)) {
+  try_fold(candidate.targets, registry, require_target)
+}
+
+fn require_target(
+  registry: Registry(services),
+  target: Target,
+) -> Result(Registry(services), Error(AgentError)) {
+  use Nil <- try(require_contract(
+    Pin(target.agent, target.version),
+    registry,
+    target.contract,
+  ))
+  Ok(registry)
 }
 
 fn find_entry(

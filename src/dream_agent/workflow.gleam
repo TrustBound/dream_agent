@@ -6,7 +6,8 @@
 import dream_agent/agent.{type AgentBinding, get_agent_ref}
 import dream_agent/config.{
   type Definition, type Pin, type Registry, type StoredInput, type StoredOutput,
-  Pin, StoredInput, deserialize_output, require_definition, serialize_input,
+  Pin, StoredInput, deserialize_output, require_contract, require_definition,
+  serialize_input,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
@@ -15,15 +16,17 @@ import dream_agent/failure.{
   type WorkflowFailure, WorkflowChanged, WorkflowIncomplete,
   WorkflowResultMissing, WorkflowUnavailable,
 }
-import dream_agent/identity.{type RunId}
+import dream_agent/identity.{type RunId, RunId}
 import dream_agent/outcome.{WorkflowFailed}
 import dream_agent/replay.{
-  type Access, type Content, Available, Finished, Removed, UseRecorded,
-  WorkflowInvocation, build_replay,
+  type Access, type Binding, type Content, Available, Finished, Removed,
+  StageInvocation, UseRecorded, WorkflowInvocation, build_replay,
 }
 import dream_agent/subagent.{type Parent}
+import dream_agent/turn.{type State, get_child}
 import dream_errors.{type Error}
-import gleam/json.{int, null, preprocessed_array, string, to_string}
+import dream_uuid.{to_string as uuid_to_string}
+import gleam/json.{type Json, int, null, preprocessed_array, string, to_string}
 import gleam/list.{first, index_map, map, reverse, strict_zip, try_fold, try_map}
 import gleam/option.{None, Some}
 import gleam/result.{map_error, try}
@@ -40,6 +43,8 @@ pub type StepKey {
 pub type Position {
   /// A sequential invocation.
   Single
+  /// A child at a typed stage position, separate from user-supplied names.
+  Stage
   /// An original input position, independent of completion order.
   Parallel(index: Int)
 }
@@ -151,7 +156,7 @@ type Pending {
 /// }
 /// ```
 pub fn plan_to_key(plan: Plan) -> String {
-  preprocessed_array([string(plan.step.key)]) |> to_string
+  preprocessed_array([step_to_json(plan.step, is_stage(plan))]) |> to_string
 }
 
 /// Store the child position independently of the group and the child's
@@ -170,10 +175,51 @@ pub fn plan_to_key(plan: Plan) -> String {
 /// ```
 pub fn invocation_to_key(call: Invocation) -> String {
   let position = case call.position {
-    Single -> null()
+    Single | Stage -> null()
     Parallel(index) -> int(index)
   }
-  preprocessed_array([string(call.step.key), position]) |> to_string
+  preprocessed_array([step_to_json(call.step, call.position == Stage), position])
+  |> to_string
+}
+
+/// Advance a managed child stage from its own committed receipt. Restore
+/// the parent state with its run UUID as the execution reference. Supply
+/// the current authorized workflow and tree claim on each advance.
+///
+/// ### Advance one registered child stage <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/advance_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/turn.{type State}
+/// import dream_agent/workflow.{type Workflow, run_stage}
+/// import dream_errors.{type Error}
+///
+/// pub fn advance_stage(
+///   state: State(services, output),
+///   flow: Workflow(services),
+/// ) -> Result(State(services, output), Error(AgentError)) {
+///   run_stage(state, flow)
+/// }
+/// ```
+pub fn run_stage(
+  state: State(services, output),
+  flow: Workflow(services),
+) -> Result(State(services, output), Error(AgentError)) {
+  use work <- try(get_child(state))
+  let run = flow.parent.run
+  let step = StepKey(run.organization, run.id, run.pin, work.key)
+  let pin = Pin(work.target.agent, work.target.version)
+  use Nil <- try(require_execution(step, work.execution))
+  use Nil <- try(require_contract(run.pin, flow.registry, work.parent))
+  use Nil <- try(require_contract(pin, flow.registry, work.target.contract))
+  let plan = Plan(step, pin, [#(Stage, to_string(work.input))])
+  use results <- try(run_group(flow, plan))
+  use progress <- try(first(results) |> map_error(invalid_group(_, step)))
+  use result <- try(get_report(progress, step))
+  case result.pin == pin {
+    True -> work.advance(result.body)
+    False -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
 }
 
 /// Execute one named child or recover its committed output.
@@ -259,6 +305,31 @@ pub fn run_parallel_steps(
   run_plan(flow, plan, target)
 }
 
+fn require_execution(
+  step: StepKey,
+  reference: String,
+) -> Result(Nil, Error(AgentError)) {
+  let RunId(id) = step.run
+  case reference == uuid_to_string(id) {
+    True -> Ok(Nil)
+    False -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn is_stage(plan: Plan) -> Bool {
+  case plan.inputs {
+    [#(Stage, _)] -> True
+    _ -> False
+  }
+}
+
+fn step_to_json(step: StepKey, stage: Bool) -> Json {
+  case stage {
+    True -> preprocessed_array([string(step.key)])
+    False -> string(step.key)
+  }
+}
+
 fn create_argument(value: input, index: Int) -> #(Position, input) {
   #(Parallel(index), value)
 }
@@ -295,10 +366,26 @@ fn run_plan(
   plan: Plan,
   target: Target(services, input, output),
 ) -> Result(List(output), Error(AgentError)) {
+  use outputs <- try(run_group(flow, plan))
+  try_map(outputs, deserialize_report(_, plan.step, target))
+}
+
+fn run_group(
+  flow: Workflow(services),
+  plan: Plan,
+) -> Result(List(Progress), Error(AgentError)) {
   use before <- try(load_progress(flow, plan))
   use pending <- try(build_pending(flow, plan, before))
-  use final <- try(run_pending(flow, plan, before, pending.jobs))
-  try_map(final, deserialize_report(_, plan.step, target))
+  run_pending(flow, plan, before, pending.jobs)
+}
+
+fn create_replay_binding(plan: Plan) -> Binding {
+  let key = plan.step
+  case is_stage(plan) {
+    True -> StageInvocation(key.workflow.agent, key.workflow.version, key.key)
+    False ->
+      WorkflowInvocation(key.workflow.agent, key.workflow.version, key.key)
+  }
 }
 
 fn load_progress(
@@ -307,8 +394,7 @@ fn load_progress(
 ) -> Result(List(Progress), Error(AgentError)) {
   use snapshot <- try(flow.load(flow.parent, plan))
   let key = plan.step
-  let binding =
-    WorkflowInvocation(key.workflow.agent, key.workflow.version, key.key)
+  let binding = create_replay_binding(plan)
   let replay =
     build_replay(
       Finished(Available(snapshot)),
@@ -442,7 +528,9 @@ fn run_workers(
   jobs: List(Work),
 ) -> Result(Nil, Error(AgentError)) {
   case jobs {
-    [work] if work.invocation.position == Single -> run_worker(work)
+    [work]
+      if work.invocation.position == Single || work.invocation.position == Stage
+    -> run_worker(work)
     _ -> flow.schedule(reverse(jobs), run_worker)
   }
 }
@@ -495,9 +583,16 @@ fn deserialize_report(
   step: StepKey,
   target: Target(services, input, output),
 ) -> Result(output, Error(AgentError)) {
+  use output <- try(get_report(progress, step))
+  deserialize_output(output, target.binding, definition: target.definition)
+}
+
+fn get_report(
+  progress: Progress,
+  step: StepKey,
+) -> Result(StoredOutput, Error(AgentError)) {
   case progress {
-    Recorded(_, Available(Ok(output))) ->
-      deserialize_output(output, target.binding, definition: target.definition)
+    Recorded(_, Available(Ok(output))) -> Ok(output)
     Recorded(_, Available(Error(failure))) -> Error(failure)
     _ -> Error(workflow_error(step, WorkflowIncomplete(step.key)))
   }

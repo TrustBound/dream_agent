@@ -11,6 +11,10 @@ import dream_agent/guardrail.{
   OutputGuardrail, OutputText, Pass, Trip,
 }
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
+import dream_agent/internal/agent/stages.{
+  type Child, type Path, FromModel, Initial, Invalid, Linked, ModelOnly,
+  Sequence, add_child, apply_codec,
+}
 import dream_agent/outcome.{
   type Reason, AmbiguousAgent, ConfigInvalid, GuardrailCrashed,
   GuardrailRejected, UnknownAgent,
@@ -40,6 +44,7 @@ pub opaque type Agent(services, input, output) {
     guardrails: List(Guardrail),
     describe: Option(fn(input) -> String),
     reader: Option(Reader(output)),
+    path: Path(input, output),
   )
 }
 
@@ -93,7 +98,7 @@ pub opaque type AgentBinding(services, input, output) {
 /// }
 /// ```
 pub fn agent(name name: String) -> Agent(services, input, input) {
-  Agent(name, None, [], [], [], [], [], None, None)
+  Agent(name, None, [], [], [], [], [], None, None, Initial(identity))
 }
 
 /// Add a model-input transformation. The driver applies these rules in order.
@@ -362,6 +367,7 @@ pub fn model(
   Agent(
     ..agent,
     model: Some(model),
+    path: build_model_path(agent.path),
     describe: Some(unwrap(agent.describe, identity)),
     reader: Some(unwrap(agent.reader, Reader(Ok(None), Ok))),
   )
@@ -414,7 +420,7 @@ pub fn input(
   agent: Agent(services, input, output),
   describe: fn(new_input) -> String,
 ) -> Agent(services, new_input, output) {
-  Agent(..agent, describe: Some(describe))
+  Agent(..agent, describe: Some(describe), path: build_model_path(agent.path))
 }
 
 /// Use the same schema when advertising and reading a structured response.
@@ -447,7 +453,7 @@ pub fn output(
     Reader(map(schema_to_json(schema), Some), fn(raw) {
       parse_input(raw, using: schema)
     })
-  Agent(..agent, reader: Some(reader))
+  Agent(..agent, reader: Some(reader), path: build_model_path(agent.path))
 }
 
 /// Attach a tool whose services match those of the agent. This grants
@@ -598,8 +604,7 @@ pub fn validate_agent(
   use Nil <- try(validate_compactions(get_compactions(agent)))
   use model <- try(require_model(agent))
   use tools <- try(try_map(get_tools(agent), get_definition))
-  use reader <- try(require_reader(agent))
-  use format <- try(reader.format)
+  use format <- try(require_format(agent))
   Ok(ModelDefinition(
     agent.name,
     model,
@@ -727,6 +732,53 @@ pub fn parse_output(
   reader.parse(answer)
 }
 
+/// Keep the typed link inside the opaque agent, independent of storage.
+@internal
+pub fn add_link(
+  agent: Agent(services, input, middle),
+  child: Child(middle, output),
+) -> Agent(services, input, output) {
+  let path = case agent.path, agent.reader {
+    ModelOnly, Some(reader) -> {
+      // Save the model's own parser before changing the final output type.
+      let start =
+        FromModel(reader.format, fn(raw) {
+          apply_codec(raw, reader.parse, child.encode)
+        })
+      Linked(start, Sequence(child.target, [], child.read))
+    }
+    _, _ -> add_child(agent.path, child)
+  }
+  Agent(..agent, reader: None, path:)
+}
+
+/// Share the local plan with the registry and pure transition driver.
+@internal
+pub fn get_path(agent: Agent(services, input, output)) -> Path(input, output) {
+  agent.path
+}
+
+fn build_model_path(
+  path: Path(input, output),
+) -> Path(next_input, next_output) {
+  case path {
+    Initial(_) | ModelOnly -> ModelOnly
+    Linked(..) | Invalid -> Invalid
+  }
+}
+
+fn require_format(
+  agent: Agent(services, input, output),
+) -> Result(Option(Json), Error(AgentError)) {
+  case agent.path {
+    Linked(FromModel(format, _), _) -> format
+    _ -> {
+      use reader <- try(require_reader(agent))
+      reader.format
+    }
+  }
+}
+
 fn validate_formatted_input(
   agent: Agent(services, input, output),
   text: String,
@@ -810,9 +862,9 @@ fn require_model(
 fn require_reader(
   agent: Agent(services, input, output),
 ) -> Result(Reader(output), Error(AgentError)) {
-  case agent.model, agent.reader {
-    Some(_), Some(reader) -> Ok(reader)
-    _, _ -> Error(create_missing_execution(agent.name))
+  case agent.model, agent.reader, agent.path {
+    Some(_), Some(reader), ModelOnly -> Ok(reader)
+    _, _, _ -> Error(create_missing_execution(agent.name))
   }
 }
 

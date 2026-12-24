@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Compose stages](#typed-stages) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
 
 <a id="usage"></a>
 
@@ -4144,6 +4144,68 @@ Install migration 30 for managed workflows. Use the exact strings from the key h
 For `Begin`, validate the selected slot and registration against that committed plan. Call `agent_start_workflow_child` with its group and position keys, authenticated parent version and current ownership. This creates the child, its private journal, the parent spawn record and the link to the position in one transaction. Finish the spawn record separately after commit. On a competing claim, read the existing admission before making any further decision. For `Continue`, recover only the linked child. The runner must recheck permission at each effect.
 
 Use `agent_finish_workflow_child` with the checked terminal child version and result sequence. It references the child's own committed result. Keep typed failures and results in the protected store. Rebuild each position from `agent_workflow_children` and the scoped journal. Supply `Recorded(child, Removed)` if content has gone. Finish the parent group through the ordinary journal writer once all positions have a recorded outcome. Commit audit, charges and required triggers with the corresponding transitions.
+
+<a id="typed-stages"></a>
+
+## Compose stages
+
+Use `config.add_stage` to attach each child binding and definition to an ordinary agent. The first child accepts the parent input or the typed result of the parent's model. Each later child accepts the preceding output. Set the parent model, input description and output reader before appending children. The final child determines the parent's output type. The parent does not need a model to run a sequence.
+
+### Compose typed stages on an agent <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/typed_stages.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent, type AgentBinding, agent}
+import dream_agent/config.{type Definition, add_stage}
+
+pub fn typed_stages(
+  count: AgentBinding(services, String, Int),
+  measure: Definition(String, Int),
+  describe: AgentBinding(services, Int, String),
+  report: Definition(Int, String),
+) -> Agent(services, String, String) {
+  agent(name: "summary")
+  |> add_stage(count, definition: measure)
+  |> add_stage(describe, definition: report)
+}
+```
+
+For a local harness, use `create_state`, `get_plan`, `create_reply` and `apply_reply`. On `NeedStage`, select the child by its opaque reference and the definition version in `StageWork`. The operation name is descriptive. Send the request's JSON through the child's registered input codec and return a `StageResult` with that version, positional key and encoded output. A standalone operation created with `create_stage_state` has no child identity. The harness owns local authorization and persistence.
+
+### Read the bound child reference <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stage_reference.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AgentRef}
+import dream_agent/turn.{type State, get_stage_agent}
+import gleam/option.{type Option}
+
+pub fn stage_reference(state: State(services, output)) -> Option(AgentRef) {
+  get_stage_agent(state)
+}
+```
+
+At a stage-only parent, input checks inspect the first encoded input. Output checks inspect the final encoded body before decoding and returning it. A parent with a model also checks its formatted prompt and model reply. Each child enforces its own rules. Keep these values private.
+
+For managed execution, register the parent and all child bindings and codecs in the same registry. Change the parent version when stage order, child pins or conversions change. Use `restore_state` with the trusted stored input and the parent run UUID rendered by `dream_uuid.to_string` as the execution reference. On each `NeedStage` supply the current `Workflow` and use `run_stage`. It returns the next state after reading the authorized child result. Inspect that state for more work or the final typed value.
+
+### Advance one registered child stage <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/advance_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/turn.{type State}
+import dream_agent/workflow.{type Workflow, run_stage}
+import dream_errors.{type Error}
+
+pub fn advance_stage(
+  state: State(services, output),
+  flow: Workflow(services),
+) -> Result(State(services, output), Error(AgentError)) {
+  run_stage(state, flow)
+}
+```
+
+Use the workflow journal above with `Stage` positions. Supply `Authorized(StageInvocation(...))` only after checking current permission for the registered parent and positional key. The first stage uses key `1`. Its serialized group and slot keys are `[["1"]]` and `[["1"],null]`. Named steps such as `1` keep their earlier keys and `WorkflowInvocation` grants.
+
+Commit the selected plan before admitting its child. Maintain the parent's tree claim, current budget and separate child journal. After takeover restore the parent from its pinned input. Read each finished result again under current authority and continue the original unfinished child. Stop on a missing body, incompatible registration, changed input or refused access. If a driver loses an acknowledgement, reconcile from the protected store before issuing further work. A local reply alone provides no proof of a managed child commit.
 
 <a id="message-a-helper"></a>
 
