@@ -8,6 +8,12 @@ pub type RunId {
   RunId(Uuid)
 }
 
+/// A saved set of named entries within the caller's organization.
+pub type RuleId {
+  /// Keep the ID stable when replacing the entries.
+  RuleId(Uuid)
+}
+
 /// The conversation to which a run belongs.
 pub type SessionId {
   /// Stable across handoffs in the same session.

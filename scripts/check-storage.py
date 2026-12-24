@@ -375,6 +375,50 @@ def check_runtime_versions(versions, files, env, psql):
     print("Verified runtime preflight across committed upgrades, rollback and reinstallation")
 
 
+def check_organization_rules(psql, env, support):
+    """Commit the actual checked bytes and restore them in another VM."""
+    command = ["gleam", "run", "-m", "rule_fixture"]
+    body = subprocess.check_output(command, cwd=ROOT, env=env, text=True).strip()
+    scope = support + """
+        BEGIN;
+        SET LOCAL ROLE fixture_writer;
+        SET LOCAL dream_agent.organization = 'red';
+    """
+    def query(statement, *args):
+        return subprocess.check_output(
+            [*psql, *args], env=env, text=True, input=scope + statement + "\nCOMMIT;\n"
+        ).strip()
+
+    def apply(change, event, *args):
+        query("""
+            WITH edit AS (SELECT """ + change + """::agent_rule_change AS proposed)
+            SELECT agent_apply_rule(proposed,ROW(agent_lock_rules(true),
+              ROW('red','lee',NULL,'{}')::agent_respondent,proposed,'allow',pg_temp.id(18012))::agent_rule_authority,
+              pg_temp.id(:event)) FROM edit;
+        """, "-v", f"event={event}", *args)
+
+    identity = '00000000-0000-0000-0000-000000000000'
+    catalog = 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+    apply("ROW('save',:'id',:'catalog',:'body')", 18010,
+          "-v", f"id={identity}", "-v", f"catalog={catalog}", "-v", f"body={body}")
+    saved = query("""
+        SELECT body FROM agent_load_rules(agent_lock_rules(false))
+          WHERE rule_id=:'id' AND catalog_id=:'catalog';
+    """, "-v", f"id={identity}", "-v", f"catalog={catalog}")
+    if saved != body:
+        raise SystemExit("Stored organization rule changed during the round trip")
+    action = subprocess.check_output([*command, "--", saved], cwd=ROOT, env=env, text=True)
+    if action.strip() != "delete":
+        raise SystemExit("Expected a current authorized deletion after loading the denial")
+    apply("ROW('delete',:'id',NULL,NULL)", 18011, "-v", f"id={identity}")
+    query("""
+        SELECT pg_temp.verify(NOT EXISTS(SELECT FROM agent_load_rules(agent_lock_rules(false)))
+          AND (SELECT array_agg(event ORDER BY id)=ARRAY['rule.save','rule.delete']
+          FROM agent_audit WHERE actor='lee' AND target=:'id'), 'managed edits and actor');
+    """, "-v", f"id={identity}")
+    print("Verified checked rule bytes, effective denial and authorized deletion in a new VM")
+
+
 def check_model_step(psql, env, support):
     """A separate Gleam VM drives each step against committed PostgreSQL facts."""
     # The synthetic codec stores the complete scoped request and the sole
@@ -800,10 +844,12 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/decision_audit.sql").read_text())
     execute(support + (ROOT / "test/sql/conversation_view.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_audience.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_rules.sql").read_text())
     execute(support + (ROOT / "test/sql/helper_questions.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_helper_questions.sql").read_text())
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
     check_protected_outputs(psql, env, support)
+    check_organization_rules(psql, env, support)
     check_model_step(psql, env, support)
     for file, (_, down) in zip(reversed(files), reversed(migrations), strict=True):
         migrate(down)

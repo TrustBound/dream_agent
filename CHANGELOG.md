@@ -8,6 +8,7 @@
 
 ### Added
 
+- Add scoped organization rules and audited changes with migration 29. Use `organization_rules`, `load_rule_authority`, `save_rule` and `delete_rule`. Exhaustive failure handlers need `InvalidRule`, `RuleBindingChanged`, `RuleScopeMismatch` and `RuleNotFound`.
 - Report worker activity with `run_with_activity`. Read local `LiveRun` snapshots through `get_live_runs` with current operator authority, audit and organization isolation.
 - Require opaque `ReleasedText` in `CheckedText`. Produce updates through `create_checked_text` and read the reviewed value with `get_text`.
 - Add named input and output guardrails, `validate_content` for rewrites, `create_checked_text` for display and `handle_tripwire` for terminal outcomes. Match the new `GuardrailRejected` and `GuardrailCrashed` reasons in exhaustive handlers.

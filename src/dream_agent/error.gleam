@@ -19,12 +19,13 @@ import dream_agent/outcome.{
   DecisionChanged, DecisionClosed, DecisionNotFound, DefinitionUnavailable,
   EditDoesNotFit, ExposureUnbounded, FeedMismatch, GuardrailCrashed,
   GuardrailRejected, HistoryDenied, InvalidAllowance, InvalidRateHeader,
-  InvalidStepReply, InvalidUsage, IsolationFailed, LimitReached, MessageInvalid,
-  MigrationConflict, ModelStepMismatch, ModelStepUnavailable, OutputPending,
-  OwnershipLost, PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped,
-  PriceNotSet, ProviderFailed, ProviderGateMissing, ProviderGateStopped,
-  ProviderTurnClosed, RealModelCallRefused, ReceiptConflict, RecordingMismatch,
-  RepeatedRateHeader, RunChanged, RunFinished, RunNotFound, RuntimeNotFound,
+  InvalidRule, InvalidStepReply, InvalidUsage, IsolationFailed, LimitReached,
+  MessageInvalid, MigrationConflict, ModelStepMismatch, ModelStepUnavailable,
+  OutputPending, OwnershipLost, PlaybackExhausted, PlaybackKeyConflict,
+  PlaybackStopped, PriceNotSet, ProviderFailed, ProviderGateMissing,
+  ProviderGateStopped, ProviderTurnClosed, RealModelCallRefused, ReceiptConflict,
+  RecordingMismatch, RepeatedRateHeader, RuleBindingChanged, RuleNotFound,
+  RuleScopeMismatch, RunChanged, RunFinished, RunNotFound, RuntimeNotFound,
   RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid,
   StoredOutputInvalid, SubscriberUnavailable, ToolBindingMismatch,
   ToolRunnerFailed, TrippedGuardrail, UnknownAgent, UnknownProvider,
@@ -101,6 +102,10 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     ConfigInvalid(_) -> Invalid("Invalid schema definition", error)
     AnswerInvalid(_) -> Invalid("Invalid schema input", error)
     MessageInvalid(_) -> Invalid("Invalid journal message", error)
+    InvalidRule(_, _) -> Invalid("Invalid organization rule", error)
+    RuleBindingChanged(_) -> Conflict("Rule registration changed", error)
+    RuleScopeMismatch -> Failed("Rule scope mismatch", error)
+    RuleNotFound(_) -> NotFound("Organization rule not found", error)
     RunNotFound -> NotFound("Run not found", error)
     DecisionNotFound -> NotFound("Decision not found", error)
     OutputPending -> Conflict("Run output pending", error)
