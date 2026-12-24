@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree)
 
 <a id="usage"></a>
 
@@ -10,7 +10,7 @@ Standalone turns require no database. For durable integration, the package inclu
 
 The second migration, `2_decisions_timers.sql`, records a role or a versioned harness review policy. The caller supplies the timeline. An empty timeline creates no timer. Each decision timer identifies the decision version it was scheduled against. Before firing, the driver must compare that version with the locked current decision. A new proposal can refer to a new revision without transferring an earlier approval. The schema records evidence references. The application and driver must still verify that evidence and recheck current authority before acting.
 
-The third migration, `3_usage_audit_outbox.sql`, ties each billable attempt to the step that requested it. Record the attempt before dispatch. A missing receipt may leave an unknown cost. When a budget applies, its owner must choose `reported_spend` or `reservation`. The migration creates no budget and performs no admission checks.
+The third migration, `3_usage_audit_outbox.sql`, ties each billable attempt to the step that requested it. Record the attempt before dispatch. A missing receipt may leave an unknown cost. For each cost or token cap, its owner must choose `reported_spend` or `reservation`. The migration creates no budget and performs no admission checks.
 
 Audit records and feed entries point to removable content. A feed position orders the lead and its children together. The writer must allocate positions under the feed lock through commit. A step number identifies the source within a session. The visibility field distinguishes public updates from developer diagnostics. Readers must still check authorization before returning any content.
 
@@ -2788,5 +2788,116 @@ pub fn tool_batch(
   read_capacity capacity: Int,
 ) -> Result(List(Record), Error(AgentError)) {
   run_batch(request, controls, services, read_capacity: capacity)
+}
+```
+
+<a id="account-for-a-run-tree"></a>
+
+## Account for a run tree
+
+Start one ledger for a new tree. Pass the latest committed value to each later transition along with the complete controls for that caller. Include the helper and its ancestors where applicable. Keep the same budget identities and terms. The tree ledger tracks this tree’s share of an organization budget. A shared budget needs an additional transaction spanning all affected trees.
+
+In the provider admission callback, call `start_model` after acquiring the turn. An error refuses the dispatch. Commit the new ledger, attempt and journal start atomically before returning the budget entries. Apply the same rule to `start_tool` inside the final authorization transaction. A request or tool cap counts a committed start once, even when its reply is lost. A denied proposal consumes no tool slot. Reported requests and proposed tool counts remain on the receipt for audit.
+
+For each token and cost cap specify `ReportedSpend` or `Reservation`. A reported cap can overshoot during overlapping work. Each pending report increments the unknown count. Reservation requires a trustworthy bound for the exact category or monetary unit, including rounding and conversion. Return `None` for an unproven bound. Only reserve work whose charges can be established. This ledger prices the four disjoint token categories using the supplied catalog. Integrations must account for other provider fees separately.
+
+Use `apply_receipt` for completed or late evidence. Return a typed error with `ReturnInvalid` or provide a trusted `VerifyUsage` reader for invalid counts. A failed correction leaves the original state intact. A successful correction preserves the original and verified counts. Inspect the returned record for initial exposure and breached bounds. Keep the original conversion terms in the journal. Persist data, never callbacks or the live ledger. No receipt means no settlement. A cancellation or interruption leaves outstanding exposure in place.
+
+These are pure transitions. The host owns serialization, persistence and matching each receipt to the original dispatch. Two writers independently applying a stale ledger cannot enforce a shared cap.
+
+### Prepare the first model dispatch in a new tree <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tree_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/accounting.{
+  type Bounds, type Ledger, type Meter, create_ledger, start_model,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type RunId}
+import dream_agent/limit.{type ResolvedControls}
+import dream_agent/provider.{type BudgetEntry, type ModelAttempt}
+import dream_agent/usage.{type Prices}
+import dream_errors.{type Error}
+import dream_uuid.{type Uuid}
+
+pub fn tree_budget(
+  root: RunId,
+  attempt: ModelAttempt,
+  controls: ResolvedControls(Uuid),
+  prices: Prices,
+  bounds: Bounds,
+) -> Result(#(Ledger, List(BudgetEntry(Meter))), Error(AgentError)) {
+  create_ledger(root)
+  |> start_model(attempt, controls, prices, bounds)
+}
+```
+
+### Count a committed tool start <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tool_dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/accounting.{type Ledger, start_tool}
+import dream_agent/action.{type AttemptId}
+import dream_agent/error.{type AgentError}
+import dream_agent/limit.{type ResolvedControls}
+import dream_errors.{type Error}
+import dream_uuid.{type Uuid}
+
+pub fn tool_dispatch(
+  ledger: Ledger,
+  attempt: AttemptId,
+  controls: ResolvedControls(Uuid),
+) -> Result(Ledger, Error(AgentError)) {
+  start_tool(ledger, attempt, controls)
+}
+```
+
+### Reconcile the original attempt <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/reconcile_usage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/accounting.{
+  type Correction, type Ledger, type Record, apply_receipt, get_record,
+}
+import dream_agent/action.{type AttemptId}
+import dream_agent/error.{type AgentError}
+import dream_agent/provider.{type ModelReceipt}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+import gleam/result.{try}
+
+pub fn reconcile_usage(
+  ledger: Ledger,
+  receipt: ModelReceipt,
+  attempt id: AttemptId,
+  on_invalid policy: Correction,
+) -> Result(#(Ledger, Option(Record)), Error(AgentError)) {
+  use updated <- try(apply_receipt(
+    ledger,
+    receipt,
+    attempt: id,
+    on_invalid: policy,
+  ))
+  Ok(#(updated, get_record(updated, id)))
+}
+```
+
+### Read the balance of every cap in one scope <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_usage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/accounting.{type Balance, type Ledger, get_balances}
+import dream_agent/limit.{type BudgetScope}
+
+pub fn check_usage(ledger: Ledger, scope: BudgetScope) -> List(Balance) {
+  get_balances(ledger, scope)
+}
+```
+
+### Choose the accounting mode for each token cap <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/token_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/limit.{
+  type Budget, type SpendMode, TokenCap, TotalTokens, create_budget,
+}
+
+pub fn token_budget(tokens: Int, mode mode: SpendMode) -> Budget {
+  create_budget(TokenCap(mode:, kind: TotalTokens, tokens:))
 }
 ```

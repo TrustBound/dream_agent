@@ -442,7 +442,7 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Failed("Cost exposure has no trustworthy bound", cause))
+      |> be_equal(Failed("Exposure has no trustworthy bound", cause))
       |> or_fail_with(
         "Expected the operation to preserve the exposure unbounded cause in the failed category",
       )

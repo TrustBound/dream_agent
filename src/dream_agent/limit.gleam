@@ -2,13 +2,15 @@
 //// Limit reports a boundary already reached. Cap describes a proposed
 //// budget constraint. Resolution alone does not authorize a charge.
 
+import dream_agent/identity.{type RunId}
 import dream_agent/money.{type Conversion, type Microdollars}
+import dream_uuid.{type Uuid}
 import gleam/list.{reverse}
 import gleam/option.{type Option, None, Some, or, unwrap}
 
-/// The accounting method explicitly chosen with the cost cap.
+/// The accounting method explicitly chosen with each cost or token cap.
 pub type SpendMode {
-  /// Measure reported charges, including work that finishes after the cap.
+  /// Measure reported usage, including work that finishes after the cap.
   ReportedSpend
   /// Reserve a trustworthy upper bound before covered work starts.
   Reservation
@@ -20,7 +22,7 @@ pub type TokenKind {
   InputTokens
   /// Generated output.
   OutputTokens
-  /// The combined total.
+  /// The sum of ordinary input, output, cache reads and cache writes.
   TotalTokens
   /// Cached input read by the provider.
   CacheReadTokens
@@ -41,7 +43,7 @@ pub type Limit {
   /// Cost in the caller’s unit.
   ConvertedCostLimit(cap: Int, unit: String, mode: SpendMode)
   /// Tokens in one category.
-  TokenLimit(kind: TokenKind, cap: Int)
+  TokenLimit(kind: TokenKind, cap: Int, mode: SpendMode)
   /// Provider requests.
   RequestLimit(cap: Int)
   /// Tool uses.
@@ -68,17 +70,17 @@ pub type Shape {
   Shape(depth: Int, concurrent_agents: Int, turns: Int)
 }
 
-/// One budget constraint. Each monetary amount names its own accounting mode.
+/// One budget constraint. Every token and cost cap has its own accounting mode.
 pub type Cap {
   /// An exact amount in microdollars.
   CostCap(mode: SpendMode, amount: Microdollars)
   /// Preserve the unit, rate version and conversion function together.
   ConvertedCostCap(mode: SpendMode, amount: Int, conversion: Conversion)
-  /// A count in the specified category.
-  TokenCap(kind: TokenKind, tokens: Int)
-  /// Count provider requests.
+  /// A count in the specified category with an explicit accounting mode.
+  TokenCap(mode: SpendMode, kind: TokenKind, tokens: Int)
+  /// Count committed provider dispatches, even without a reply.
   RequestCap(requests: Int)
-  /// Count tool uses.
+  /// Count committed tool dispatches, independent of model proposals.
   ToolUseCap(uses: Int)
 }
 
@@ -86,6 +88,16 @@ pub type Cap {
 pub opaque type Budget {
   /// Keep every supplied cap, including overlapping categories.
   Budget(reversed: List(Cap))
+}
+
+/// The durable owner of a constraint in a run tree.
+pub type BudgetScope {
+  /// All work in this tree.
+  TreeScope(root: RunId)
+  /// Work under the designated helper budget.
+  HelperScope(id: Uuid)
+  /// The tree's contribution to a shared organization budget.
+  OrganizationScope(id: Uuid)
 }
 
 /// Additional scopes are independent of the selected tree budget.

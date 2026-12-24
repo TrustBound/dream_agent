@@ -6,7 +6,7 @@ import dream_agent/failure.{
   type ConfigFault, type MigrationFault, type ProviderFailure, type SchemaFault,
 }
 import dream_agent/identity.{type DecisionId, type RunId}
-import dream_agent/limit.{type Limit}
+import dream_agent/limit.{type BudgetScope, type Limit}
 import gleam/dynamic.{type Dynamic}
 import gleam/json.{type DecodeError, type Json}
 import gleam/otp/actor.{type StartError}
@@ -248,7 +248,19 @@ pub type Reason {
   ModelStepMismatch
   /// The transition is waiting for something other than a model reply.
   ModelStepUnavailable
-  /// Cost exposure has no trustworthy bound.
+  /// A scoped cap prevented dispatch.
+  BudgetReached(scope: BudgetScope, limit: Limit)
+  /// One scope supplied incompatible terms during accounting.
+  BudgetChanged(scope: BudgetScope)
+  /// An attempt identity has already been committed.
+  AttemptConflict
+  /// No model dispatch corresponds to this receipt.
+  AttemptNotFound
+  /// The receipt changed or belongs to another attempt.
+  ReceiptConflict
+  /// A negative usage count cannot reconcile a dispatch.
+  InvalidUsage
+  /// Cost or token exposure has no trustworthy bound.
   ExposureUnbounded
   /// Execution reached a limit.
   LimitReached(Limit)
