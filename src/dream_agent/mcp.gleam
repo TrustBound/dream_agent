@@ -34,6 +34,7 @@ import dream_agent/sandbox.{
   create_monitor, run_operation, start_session as open_sandbox,
   stop_session as close_sandbox,
 }
+import dream_agent/schema.{type Schema, parse_input}
 import dream_errors.{type Error}
 import gleam/bit_array.{concat, to_string as bytes_to_string}
 import gleam/dict.{
@@ -53,6 +54,7 @@ import gleam/erlang/process.{
   receive_forever, select, select_map, select_monitors, select_specific_monitor,
   selector_receive_forever, self, send, spawn, spawn_unlinked,
 }
+import gleam/erlang/reference.{type Reference, new as new_reference}
 import gleam/function.{identity}
 import gleam/json.{
   type Json, array as json_array, dict as json_dict, object, parse as parse_json,
@@ -236,6 +238,25 @@ pub type LegacyAnswer {
   Cancel
 }
 
+/// A transport-local revision captured before resolving the authorized catalog.
+pub opaque type ToolRevision {
+  /// A list-change notification invalidates outstanding reads and prepared calls.
+  ToolRevision(session: Session, stamp: Reference)
+}
+
+/// The harness resolves the current trusted declaration for the selected server.
+/// Bind an authorized tool name to a checked schema, independently of peer hints.
+pub type ToolCall(value) {
+  /// Resolve and recheck current authority for the effective typed values.
+  ToolCall(
+    id: RpcId,
+    name: String,
+    arguments: Dict(String, Json),
+    schema: Schema(value),
+    authorize: fn(String, value) -> Result(Nil, Error(AgentError)),
+  )
+}
+
 /// Describe the authorized client's preferred modern version and metadata.
 pub type Discovery {
   /// Use a fresh wire ID. The HTTP adapter must mirror the method and version.
@@ -400,6 +421,8 @@ type Startup {
 type Command {
   Start(Call, Subject(Answer))
   Discover(Discovery, Subject(Answer))
+  ReadToolRevision(Subject(Result(ToolRevision, Error(AgentError))))
+  ModernCall(Reference, Call, Subject(Answer))
   Initialize(Discovery, Subject(Answer))
   Respond(RpcId, LegacyAnswer, Subject(Result(Nil, Error(AgentError))))
   ReadProtocol(Subject(Result(Protocol, Error(AgentError))))
@@ -425,6 +448,8 @@ type State {
     outbound: Subject(Outbound),
     requests: Dict(RpcId, Option(Subject(Answer))),
     protocol: Protocol,
+    client: Option(Discovery),
+    stamp: Reference,
     elicitations: Dict(RpcId, Option(PromptMode)),
     callbacks: Dict(RpcId, PeerStatus),
     offered: Dict(String, Json),
@@ -917,6 +942,148 @@ pub fn save_legacy_answer(
   run_command(request.session, Respond(request.id, answer, _))
 }
 
+/// Capture the connection revision before acquiring the effective tool list.
+///
+/// ### Use the negotiated client for tool requests <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/modern_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RpcId}
+/// import dream_agent/mcp.{
+///   type Pending, type Session, type ToolCall, type ToolRevision,
+///   load_tool_revision, start_tool_call, start_tool_list,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/dict.{type Dict}
+/// import gleam/json.{type Json}
+///
+/// pub fn discover_tools(
+///   revision: ToolRevision,
+///   id: RpcId,
+///   parameters: Dict(String, Json),
+/// ) -> Pending {
+///   start_tool_list(revision, id, parameters)
+/// }
+///
+/// pub fn invoke_tool(
+///   revision: ToolRevision,
+///   tool: ToolCall(value),
+/// ) -> Result(Pending, Error(AgentError)) {
+///   start_tool_call(revision, tool)
+/// }
+///
+/// pub fn read_revision(
+///   session: Session,
+/// ) -> Result(ToolRevision, Error(AgentError)) {
+///   load_tool_revision(session)
+/// }
+/// ```
+pub fn load_tool_revision(
+  session: Session,
+) -> Result(ToolRevision, Error(AgentError)) {
+  run_command(session, ReadToolRevision)
+}
+
+/// Send a tools list request using the metadata retained during discovery.
+///
+/// ### Use the negotiated client for tool requests <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/modern_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RpcId}
+/// import dream_agent/mcp.{
+///   type Pending, type Session, type ToolCall, type ToolRevision,
+///   load_tool_revision, start_tool_call, start_tool_list,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/dict.{type Dict}
+/// import gleam/json.{type Json}
+///
+/// pub fn discover_tools(
+///   revision: ToolRevision,
+///   id: RpcId,
+///   parameters: Dict(String, Json),
+/// ) -> Pending {
+///   start_tool_list(revision, id, parameters)
+/// }
+///
+/// pub fn invoke_tool(
+///   revision: ToolRevision,
+///   tool: ToolCall(value),
+/// ) -> Result(Pending, Error(AgentError)) {
+///   start_tool_call(revision, tool)
+/// }
+///
+/// pub fn read_revision(
+///   session: Session,
+/// ) -> Result(ToolRevision, Error(AgentError)) {
+///   load_tool_revision(session)
+/// }
+/// ```
+pub fn start_tool_list(
+  revision: ToolRevision,
+  id: RpcId,
+  parameters: Dict(String, Json),
+) -> Pending {
+  start_pending(revision.session, ModernCall(
+    revision.stamp,
+    Call(id, "tools/list", Some(parameters)),
+    _,
+  ))
+}
+
+/// Check the trusted tool schema and current authority before queuing a call.
+///
+/// ### Use the negotiated client for tool requests <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/modern_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RpcId}
+/// import dream_agent/mcp.{
+///   type Pending, type Session, type ToolCall, type ToolRevision,
+///   load_tool_revision, start_tool_call, start_tool_list,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/dict.{type Dict}
+/// import gleam/json.{type Json}
+///
+/// pub fn discover_tools(
+///   revision: ToolRevision,
+///   id: RpcId,
+///   parameters: Dict(String, Json),
+/// ) -> Pending {
+///   start_tool_list(revision, id, parameters)
+/// }
+///
+/// pub fn invoke_tool(
+///   revision: ToolRevision,
+///   tool: ToolCall(value),
+/// ) -> Result(Pending, Error(AgentError)) {
+///   start_tool_call(revision, tool)
+/// }
+///
+/// pub fn read_revision(
+///   session: Session,
+/// ) -> Result(ToolRevision, Error(AgentError)) {
+///   load_tool_revision(session)
+/// }
+/// ```
+pub fn start_tool_call(
+  revision: ToolRevision,
+  tool: ToolCall(value),
+) -> Result(Pending, Error(AgentError)) {
+  let encoded_arguments = json_dict(tool.arguments, identity, identity)
+  use input <- try(parse_input(json_text(encoded_arguments), using: tool.schema))
+  use _ <- try(tool.authorize(tool.name, input))
+  let params =
+    from_list([
+      #("name", json_string(tool.name)),
+      #("arguments", encoded_arguments),
+    ])
+  let call = Call(tool.id, "tools/call", Some(params))
+  Ok(start_pending(revision.session, ModernCall(revision.stamp, call, _)))
+}
+
 /// Claim the peer request and ask the selected sandbox for authorized file URIs.
 ///
 /// ### Authorize a legacy callback <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/peer_callbacks.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
@@ -1006,6 +1173,36 @@ pub fn run_sampling(
       Ok(Sampled(result, save_sample(request, sampling.release(receipt))))
     _ -> Ok(Withheld(result))
   }
+}
+
+fn handle_modern(
+  state: State,
+  stamp: Reference,
+  call: Call,
+  reply: Subject(Answer),
+) -> State {
+  case state.protocol, state.client, call.params, state.stamp == stamp {
+    Modern(_, _), Some(client), Some(params), True -> {
+      let effective = insert(params, "_meta", build_metadata(client))
+      handle_start(state, Call(..call, params: Some(effective)), reply)
+    }
+    _, _, _, _ -> {
+      send(reply, Error(build_error(DiscoveryConflict, state.session.server)))
+      state
+    }
+  }
+}
+
+fn handle_revision(
+  state: State,
+  reply: Subject(Result(ToolRevision, Error(AgentError))),
+) -> State {
+  case state.protocol {
+    Modern(_, _) -> send(reply, Ok(ToolRevision(state.session, state.stamp)))
+    _ ->
+      send(reply, Error(build_error(DiscoveryConflict, state.session.server)))
+  }
+  state
 }
 
 fn save_sample(
@@ -1489,6 +1686,8 @@ fn start_router(
       outbound,
       new(),
       Undiscovered,
+      None,
+      new_reference(),
       new(),
       new(),
       new(),
@@ -1513,6 +1712,10 @@ fn run_router(selector: Selector(Command), state: State) -> Nil {
       run_router(selector, handle_initialize(state, client, reply))
     Respond(id, answer, reply) ->
       run_router(selector, handle_decision(state, id, answer, reply))
+    ReadToolRevision(reply) ->
+      run_router(selector, handle_revision(state, reply))
+    ModernCall(stamp, call, reply) ->
+      run_router(selector, handle_modern(state, stamp, call, reply))
     Discover(probe, reply) ->
       run_router(selector, handle_discovery(state, probe, reply))
     ReadProtocol(reply) -> run_router(selector, handle_read(state, reply))
@@ -1552,11 +1755,21 @@ fn start_probe(
   let next = handle_start(state, build_probe(probe), reply)
   case has_key(state.requests, probe.id) {
     True -> state
-    False -> State(..next, protocol: Discovering(probe.id, probe.version))
+    False ->
+      State(
+        ..next,
+        client: Some(probe),
+        protocol: Discovering(probe.id, probe.version),
+      )
   }
 }
 
 fn build_probe(probe: Discovery) -> Call {
+  let meta = build_metadata(probe)
+  Call(probe.id, "server/discover", Some(from_list([#("_meta", meta)])))
+}
+
+fn build_metadata(probe: Discovery) -> Json {
   let client =
     object([
       #("name", json_string(probe.client_name)),
@@ -1571,7 +1784,7 @@ fn build_probe(probe: Discovery) -> Call {
         json_dict(probe.capabilities, identity, identity),
       ),
     ])
-  Call(probe.id, "server/discover", Some(from_list([#("_meta", meta)])))
+  meta
 }
 
 fn is_probe(protocol: Protocol, id: RpcId) -> Bool {
@@ -1745,6 +1958,10 @@ fn route_input(
     Request(id, "elicitation/create", params) ->
       route_elicitation(state, id, params)
     Request(id, method, params) -> #(state, Ok(PeerRequest(id, method, params)))
+    Notice("notifications/tools/list_changed", params) -> #(
+      State(..state, stamp: new_reference()),
+      Ok(Notification("notifications/tools/list_changed", params)),
+    )
     Notice(method, params) -> #(state, Ok(Notification(method, params)))
     Response(id, answer) -> route_response(state, id, answer)
   }

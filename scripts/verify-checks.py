@@ -193,6 +193,15 @@ def main():
                           ["Type mismatch", "RootRequest", "SamplingRequest"],
                           "import dream_agent/mcp.{type SamplingRequest, run_roots}\n"
                           "import dream_agent/sandbox.{type Session, type Request}")
+        expect_type_error(copy, "a session substituted for a modern tool revision",
+                          'fn(session: Session) { start_tool_list(session, TextId("next"), new()) }',
+                          ["Type mismatch", "ToolRevision", "Session"],
+                          "import dream_agent/mcp.{type Session, start_tool_list}\n"
+                          "import dream_agent/identity.{TextId}\nimport gleam/dict.{new}")
+        expect_type_error(copy, "an unvalidated wire call used as a checked tool",
+                          'fn(revision: ToolRevision, call: Call) { start_tool_call(revision, call) }',
+                          ["Type mismatch", "ToolCall", "Call"],
+                          "import dream_agent/mcp.{type ToolRevision, type Call, start_tool_call}")
         expect_type_error(copy, "a wire ID substituted for an elicitation handle",
                           'save_legacy_answer(TextId("request"), Decline)',
                           ["Type mismatch", "Elicitation", "RpcId"],

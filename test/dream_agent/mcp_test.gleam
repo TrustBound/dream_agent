@@ -16,12 +16,12 @@ import dream_agent/limit.{Reservation}
 import dream_agent/mcp.{
   type Answer, type Discovery, type HttpResponse, type HttpTransport,
   type Incoming, type Outbound, type Pending, type RootRequest, type Session,
-  type Transport, Accept, Call, Cancel, Decline, Discovering, Discovery,
-  ElicitationModes, ElicitationRequested, HttpResponse, HttpTransport,
+  type ToolCall, type Transport, Accept, Call, Cancel, Decline, Discovering,
+  Discovery, ElicitationModes, ElicitationRequested, HttpResponse, HttpTransport,
   Inconclusive, Initializing, InvalidDiscovery, InvalidInitialization,
   InvalidOffer, Legacy, LegacyHandshake, Matched, Modern, ModernRejected,
   Notification, PeerRequest, Post, PostNotice, Primed, RootsRequested, Sampled,
-  Sampling, SamplingRequested, Undiscovered, VersionRequired, Withheld,
+  Sampling, SamplingRequested, ToolCall, Undiscovered, VersionRequired, Withheld,
   start_request,
 }
 import dream_agent/message.{UserMessage, UserText}
@@ -34,6 +34,7 @@ import dream_agent/provider.{
 import dream_agent/sandbox.{
   type Sandbox, Request, Sandbox, Scope, start_session, stop_session,
 }
+import dream_agent/schema.{build_schema, field, string_schema}
 import dream_agent/usage.{Usage}
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable,
@@ -60,12 +61,196 @@ import snippets/mcp_legacy.{answer_peer, expects_reply, initialize_peer}
 import snippets/mcp_post.{read_document, send_request}
 import snippets/mcp_request.{start_ping}
 import snippets/mcp_transport.{accept_document, close_transport, open_transport}
+import snippets/modern_tools.{discover_tools, invoke_tool, read_revision}
 import snippets/peer_callbacks.{sample_model, share_paths}
 import snippets/scenario.{scenario}
 import snippets/scripted_model.{scripted_model}
 
 pub fn tests() -> TestSuite {
   describe("MCP connection", [
+    it("preserve negotiated metadata on tools/list", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let assert Ok(expected) =
+        parse_json(
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"Harness\",\"version\":\"1.0\"},\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+          dynamic,
+        )
+      // Act
+      let pending =
+        discover_tools(
+          revision,
+          IntegerId(8),
+          from_list([#("_meta", json_string("untrusted"))]),
+        )
+      let #(id, document) = read_document(receive_forever(wire))
+      let assert Ok(decoded) = parse_json(document, dynamic)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\"}}",
+        )
+      let assert Ok(_) = load_answer(pending)
+      let actual = #(id, decoded)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(IntegerId(8), expected))
+      |> or_fail_with(
+        "Expected the negotiated client to preserve negotiated metadata on tools/list",
+      )
+    }),
+    it("preserve negotiated metadata on tools/call", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let assert Ok(expected) =
+        parse_json(
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup\",\"arguments\":{\"query\":\"York\"},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"Harness\",\"version\":\"1.0\"},\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+          dynamic,
+        )
+      // Act
+      let assert Ok(pending) = invoke_tool(revision, build_checked_tool())
+      let #(id, document) = read_document(receive_forever(wire))
+      let assert Ok(decoded) = parse_json(document, dynamic)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\"}}",
+        )
+      let assert Ok(_) = load_answer(pending)
+      let actual = #(id, decoded)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(IntegerId(8), expected))
+      |> or_fail_with(
+        "Expected the negotiated client to preserve negotiated metadata on tools/call",
+      )
+    }),
+    it("reject a missing required field", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let call = ToolCall(..build_checked_tool(), arguments: new())
+      // Act
+      let assert Error(_) = invoke_tool(revision, call)
+      let ping = start_ping(session, IntegerId(8))
+      let actual = read_document(receive_forever(wire))
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}",
+        )
+      let assert Ok(_) = load_answer(ping)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        IntegerId(8),
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}",
+      ))
+      |> or_fail_with(
+        "Expected the negotiated client to reject a missing required field",
+      )
+    }),
+    it("reject an unauthorized effective tool", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let call = ToolCall(..build_checked_tool(), name: "remove")
+      // Act
+      let assert Error(_) = invoke_tool(revision, call)
+      let ping = start_ping(session, IntegerId(8))
+      let actual = read_document(receive_forever(wire))
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}",
+        )
+      let assert Ok(_) = load_answer(ping)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        IntegerId(8),
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}",
+      ))
+      |> or_fail_with(
+        "Expected the negotiated client to reject an unauthorized effective tool",
+      )
+    }),
+    it("reject an unauthorized effective input", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let call =
+        ToolCall(
+          ..build_checked_tool(),
+          arguments: from_list([#("query", json_string("secret"))]),
+        )
+      // Act
+      let assert Error(_) = invoke_tool(revision, call)
+      let ping = start_ping(session, IntegerId(8))
+      let actual = read_document(receive_forever(wire))
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}",
+        )
+      let assert Ok(_) = load_answer(ping)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        IntegerId(8),
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}",
+      ))
+      |> or_fail_with(
+        "Expected the negotiated client to reject an unauthorized effective input",
+      )
+    }),
+    it("keep a modern method off a legacy connection", fn() {
+      // Arrange
+      let #(session, transport, _wire) = open_legacy()
+      // Act
+      let actual = read_revision(session) |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the negotiated client to keep a modern method off a legacy connection",
+      )
+    }),
+    it("invalidate prepared tools on a list change", fn() {
+      // Arrange
+      let #(session, transport, _wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      // Act
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+        )
+      let assert Ok(pending) = invoke_tool(revision, build_checked_tool())
+      let actual = load_answer(pending) |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the negotiated client to invalidate prepared tools on a list change",
+      )
+    }),
     it("refuse callbacks the client did not advertise", fn() {
       // Arrange
       let #(_session, transport, wire) = open_initialized()
@@ -4027,4 +4212,45 @@ fn share_selected(
     share_paths(request, workspace, Request(RunId(nil), actor, allowed))
   let assert Ok(Nil) = stop_session(workspace)
   result
+}
+
+fn open_modern() -> #(Session, Transport, Subject(Outbound)) {
+  let #(session, transport, wire) = open_transport("catalog")
+  let pending =
+    probe_server(
+      session,
+      Discovery(IntegerId(7), "2026-07-28", "Harness", "1.0", new()),
+    )
+  let _sent = receive_forever(wire)
+  let assert Ok(Matched(IntegerId(7))) =
+    accept_document(
+      transport,
+      "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{\"tools\":{}},\"ttlMs\":3000,\"cacheScope\":\"private\"}}",
+    )
+  let assert Ok(_) = load_answer(pending)
+  #(session, transport, wire)
+}
+
+fn build_checked_tool() -> ToolCall(String) {
+  let schema = {
+    use query <- field("query", string_schema(), "Search term")
+    build_schema(query)
+  }
+  ToolCall(
+    IntegerId(8),
+    "lookup",
+    from_list([#("query", json_string("York"))]),
+    schema,
+    authorize_lookup,
+  )
+}
+
+fn authorize_lookup(
+  name: String,
+  query: String,
+) -> Result(Nil, Error(AgentError)) {
+  case name, query {
+    "lookup", "York" -> Ok(Nil)
+    _, _ -> Error(Invalid("Permission denied", cause(InvalidEnvelope)))
+  }
 }
