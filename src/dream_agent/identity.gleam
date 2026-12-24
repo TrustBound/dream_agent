@@ -46,3 +46,9 @@ pub type RpcId {
   /// A JSON integer, including zero.
   IntegerId(Int)
 }
+
+/// Stable identity reserved by the integration for one remote workspace.
+pub type RemoteJobId {
+  /// Provider-specific job identifier in the configured service.
+  RemoteJobId(value: String)
+}

@@ -51,6 +51,7 @@ import dream_agent/question_test
 import dream_agent/rate_test
 import dream_agent/recorder_test
 import dream_agent/recovery_test
+import dream_agent/remote_sandbox_test
 import dream_agent/replay_test
 import dream_agent/rule_test
 import dream_agent/runtime_test
@@ -134,6 +135,7 @@ pub fn main() {
     rule_test.tests(),
     runtime_test.tests(),
     sandbox_test.tests(),
+    remote_sandbox_test.tests(),
     schema_test.tests(),
     reading(),
     scripted_loop_test.tests(),

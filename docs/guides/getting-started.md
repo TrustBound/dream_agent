@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
 
 <a id="usage"></a>
 
@@ -3881,6 +3881,42 @@ The supervised run owner opens the session with a `Scope` from the authenticated
 Call `run_operation` only after scheduling and durable admission. The session checks the run and organization. The authorization callback must check current permissions for that exact operation. The backend must check business preconditions and maintain isolation throughout execution. Each admitted call runs in a linked worker. Keep backend state in a resource that its workers can safely use. The harness controls scheduling and interruption.
 
 Close the session when the run ends. Explicit shutdown and owner loss interrupt active workers before calling the backend's cleanup function on the process that opened the resource. A failed close returns a typed failure. Callers interrupted by owner loss retain any cleanup failure inside `SandboxInterrupted`. A backend must also handle abrupt loss of its resource process and reconcile external resources independently. Keep private diagnostics out of public events. Reconcile uncertain effects before dispatching again.
+
+<a id="remote-sandbox"></a>
+
+## Use a remote sandbox
+
+Build a `RemoteTransport` for the service's authenticated control API. Pass its URL and credential separately from the restrictions, job and operation. Keep the key out of the sandbox, model requests and logs. Use ordinary comparable policy data for the exact restrictions the service must enforce.
+
+### Attach a remote workspace to a run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/remote_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/sandbox.{
+  type RemoteTransport, type Scope, remote_sandbox, start_session,
+}
+
+pub fn connect_workspace(
+  transport: RemoteTransport(policy, operation, output),
+  restrictions: policy,
+  scope: Scope,
+  url: String,
+  api_key: String,
+) {
+  remote_sandbox(
+    transport,
+    restrictions: restrictions,
+    url: url,
+    api_key: api_key,
+  )
+  |> start_session(scope: scope)
+}
+```
+
+Reserve the job identity for this scope before opening the workspace. Use a distinct job for each workspace. Supply the acknowledged job ID, scope and effective restrictions from the service response. The adapter must obtain the actual values from trusted service evidence. Copying request fields into a reply would defeat these checks. The service must authorize the exact job, run, organization and restrictions when applying each operation and releasing the workspace.
+
+Run authorized operations through `run_operation`. Each dispatch carries the actor, job, operation and a distinct `AttemptId`. Keep any action reference and revision stable across attempts as appropriate. A result from a different attempt cannot settle this operation.
+
+On connection loss, return `RemoteDisconnected` with the reserved job and a private cause. Reconcile unknown effects with the service. On open errors the transport owns partial resource cleanup. On a mismatched acknowledgement the adapter requests release only for the original scoped job. A `RemoteSetupFailed` preserves both rejection and cleanup failure. Inspect failed teardown even if the operation appeared to succeed.
 
 <a id="mcp-messages"></a>
 

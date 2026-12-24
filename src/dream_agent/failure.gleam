@@ -1,7 +1,8 @@
 //// Machine-readable causes of definition, input and provider errors.
 
 import dream_access.{type ReviewPolicyRef}
-import dream_agent/identity.{type RpcId}
+import dream_agent/action.{type AttemptId}
+import dream_agent/identity.{type RemoteJobId, type RpcId}
 import dream_agent/replay.{type Access}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{type DecodeError as TypeError}
@@ -11,6 +12,18 @@ import gleam/option.{type Option}
 /// Private evidence from a sandbox backend or session. Never include
 /// backend diagnostics in public progress or model input.
 pub type SandboxFailure {
+  /// The response came from a different remote job.
+  RemoteJobChanged(expected: RemoteJobId, received: RemoteJobId)
+  /// The service reported a different run or organization for this job.
+  RemoteScopeChanged(job: RemoteJobId)
+  /// The service reported a different configuration for this job.
+  RemoteRestrictionsChanged(job: RemoteJobId)
+  /// Another operation's reply cannot confirm this attempt.
+  RemoteAttemptChanged(expected: AttemptId, received: AttemptId)
+  /// Reconcile any effects directly with the remote service.
+  RemoteDisconnected(job: RemoteJobId, reason: Dynamic)
+  /// The service accepted a different job and cleanup was also unconfirmed.
+  RemoteSetupFailed(problem: SandboxFailure, cleanup: SandboxFailure)
   /// The selected backend cannot provide the requested isolation.
   BackendUnavailable(reason: String)
   /// A different run or organization attempted to use the session.

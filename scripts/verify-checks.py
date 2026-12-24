@@ -124,6 +124,16 @@ def main():
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.start_run(execution.create_request(agent: helper), commands, by: Principal("lee", "lab", [])) }',
                           ["Type mismatch", "RunRequest", "RequestDraft"], command_imports)
+        expect_type_error(copy, "a run identifier substituted for a remote job",
+                          'fn(scope: Scope) { RemoteJob(RunId(nil), scope, Nil) }',
+                          ["Type mismatch", "RemoteJobId", "RunId"],
+                          "import dream_agent/sandbox.{type Scope, RemoteJob}\n"
+                          "import dream_agent/identity.{RunId}")
+        expect_type_error(copy, "an action reference substituted for a remote attempt",
+                          'fn(job: RemoteJob(Nil)) { RemoteReply(job, ActionRef(nil), Nil) }',
+                          ["Type mismatch", "ActionRef", "AttemptId"],
+                          "import dream_agent/sandbox.{type RemoteJob, RemoteReply}\n"
+                          "import dream_agent/action.{ActionRef}")
         expect_type_error(copy, "a sandbox operation for the wrong backend",
                           'fn(session: Session(String, Int), work: Request(Int)) { run_operation(session, work) }',
                           ["Type mismatch", "Request", "String", "Int"],
