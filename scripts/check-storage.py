@@ -806,6 +806,35 @@ def compete_for_work(psql, env, connection, first, second):
             raise SystemExit("Competing work transactions failed")
 
 
+def check_competing_grants(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        BEGIN;
+        SET LOCAL dream_agent.organization='red';
+    """
+
+    def authority(label):
+        return f"""SELECT (agent_require_stand_in(
+          ROW('red','{label}','dana',pg_temp.id(29000)))).withdrawn_at IS NULL"""
+
+    def withdraw(label, event):
+        return f"""WITH change AS (
+            SELECT ROW('withdraw',ROW('red','{label}','dana',pg_temp.id(29000))::agent_stand_in_key,
+              NULL)::agent_stand_in_change AS request
+          ) SELECT (agent_apply_stand_in(request,
+            ROW(pg_current_xact_id(),'dana',request,'allow',pg_temp.id(29001)),
+            pg_temp.id({event}))).withdrawn_at IS NOT NULL FROM change"""
+
+    compete_for_work(psql, env, connection, authority("use-first") + ";",
+                     withdraw("use-first", 29008) + "; COMMIT;")
+    refused = "SELECT pg_temp.reject($q$" + authority("withdraw-first") + "$q$,'42501');"
+    compete_for_work(psql, env, connection, withdraw("withdraw-first", 29009) + ";",
+                     refused + " COMMIT;")
+    after = connection + refused + "SELECT pg_temp.reject($q$" + authority("use-first") + "$q$,'42501'); COMMIT;"
+    subprocess.run(psql, input=after, text=True, env=env, check=True)
+    print("Verified both lock orders for stand-in withdrawal and a competing authority check")
+
+
 def check_competing_exits(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -1045,6 +1074,8 @@ def check_schema(psql, env):
     execute(mail_support + (ROOT / "test/sql/reload_team_mail.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_runtime_drain.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_process_recovery.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_stand_in_grants.sql").read_text())
+    check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
     check_competing_team_mail(psql, env, mail_support)

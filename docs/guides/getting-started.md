@@ -5270,6 +5270,16 @@ In the trusted writer only, map `SaveRule` to a save with the exact catalog and 
 
 ## Managed authority
 
+### Bind stand-in consent to the owner and agent
+
+Install migration 39. Give the trusted adapter read and insert access to `agent_stand_in_grants` and update access to its withdrawal fields, together with the existing audit write permission. Keep these privileges and the authority records away from untrusted clients. Use a non-bypass role and transaction-local organization scope.
+
+Resolve the authenticated owner and registered agent. Bind the organization's grant ID, owner ID and stable agent reference in `agent_stand_in_key`. For a grant, record the expiry supplied by the owner. For withdrawal use the exact grant identity with no replacement expiry. With the current consent and policy locked through commit, construct `agent_stand_in_authority` for this transaction, owner, exact change and authority evidence. Call `agent_apply_stand_in` with that change, its authority and a fresh audit event ID. A reused grant ID cannot resurrect a withdrawal. Keep the two event IDs with the grant to reconstruct the owner and agent.
+
+Before each managed use, bind the authenticated organization, owner, original grant ID and first agent in the path. Call `agent_require_stand_in` in the authorizing transaction. It holds a shared row lock and checks withdrawal and expiry against the database clock after locking. A concurrent withdrawal takes the conflicting lock. A missing, withdrawn, expired or mismatched grant cannot authorize a use. Treat a rejected lookup as a refusal and retain the operation's scoped refusal audit through the managed authorization path.
+
+Apply the owner's current rules and every delegation check as well. A live grant conveys no role and grants no specific operation. Keep the locks through the protected database operation or dispatch admission. Recheck external preconditions at the destination. A previously returned row carries no authority into a new transaction.
+
 Use `run_authorized` inside the harness transaction for a protected operation. A trusted `ManagedStore` resolves the caller and target, records each scoped verdict and performs the local change on allowance. Bind the same transaction to all three steps. Lock the live facts or validate their versions at commit. A failed lookup, audit write or local change returns its typed error. Roll back on error. Keep the protected result private until commit.
 
 ### Check access at dispatch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
