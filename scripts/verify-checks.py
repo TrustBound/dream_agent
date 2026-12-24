@@ -124,6 +124,18 @@ def main():
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.start_run(execution.create_request(agent: helper), commands, by: Principal("lee", "lab", [])) }',
                           ["Type mismatch", "RunRequest", "RequestDraft"], command_imports)
+        expect_type_error(copy, "an unbound agent used for workflow execution",
+                          'fn(flow: Workflow(Nil), codecs: Definition(String, String)) { '
+                          'run_agent_step(flow, key: "review", agent: definition, definition: codecs, input: "draft") }',
+                          ["Type mismatch", "AgentBinding", "Agent"],
+                          "import dream_agent/workflow.{type Workflow, run_agent_step}\n"
+                          "import dream_agent/config.{type Definition}")
+        expect_type_error(copy, "incompatible inputs for a parallel workflow",
+                          'fn(flow: Workflow(Nil), codecs: Definition(String, String)) { '
+                          'run_parallel_steps(flow, key: "research", agent: helper, definition: codecs, inputs: [4]) }',
+                          ["Type mismatch", "String", "Int"],
+                          "import dream_agent/workflow.{type Workflow, run_parallel_steps}\n"
+                          "import dream_agent/config.{type Definition}")
         expect_type_error(copy, "a run identifier used to delete a saved rule",
                           'fn(source: OrganizationRules(Nil)) { '
                           'delete_rule(RunId(nil), source, by: Principal("lee", "lab", [])) }',

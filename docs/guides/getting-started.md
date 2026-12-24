@@ -3839,6 +3839,84 @@ Persist the resolved `depth`, `concurrent_agents` and `agent_counting` in the ro
 
 Use `agent_resume_member` to change a ready or waiting run to running. A wake-up alone cannot reserve capacity. Starting and resuming use the same tree row. They update that row without changing ownership so an older transaction cannot reuse a slot that a competitor just acquired. Propagate a database conflict to the harness. The framework does not select a retry policy.
 
+<a id="workflow-steps"></a>
+
+## Journal workflow steps
+
+Build a `Workflow` from an authorized parent, registry, journal loader, runner and scheduler. The harness selects the workflow and admits work under the current tree claim, limits, permissions and budget. Keep code between steps deterministic. Include the iteration in the key when repeating a step.
+
+### Reuse a named workflow result <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_review.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/workflow.{type Workflow, run_agent_step}
+import dream_errors.{type Error}
+
+pub fn run_review(
+  flow: Workflow(services),
+  reviewer: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+  draft: input,
+) -> Result(output, Error(AgentError)) {
+  run_agent_step(
+    flow,
+    key: "review",
+    agent: reviewer,
+    definition:,
+    input: draft,
+  )
+}
+```
+
+The child needs an `AgentBinding` and its exact registered `Definition`. The library checks the input and output codecs against that registration before encoding. Resolve the parent from the committed run with its original pin. When `load` receives a plan, open it once or return the original stored plan. Verify the whole scope and current audience before returning any bodies. Include the exact `WorkflowInvocation` binding in authorized replay. Withhold inaccessible data. An absent payload, revoked access or unknown definition must never turn a completed position into new work.
+
+### Journal parallel results independently <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_research.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/workflow.{type Workflow, run_parallel_steps}
+import dream_errors.{type Error}
+
+pub fn run_research(
+  flow: Workflow(services),
+  researcher: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+  questions: List(input),
+) -> Result(List(output), Error(AgentError)) {
+  run_parallel_steps(
+    flow,
+    key: "research",
+    agent: researcher,
+    definition:,
+    inputs: questions,
+  )
+}
+```
+
+Supply a scheduler that calls the provided worker for each item and joins its completions. It selects when to start each job under application scheduling and admission policy. A child failure is a typed `Report`. Save it like a success. Each worker commits its own result before returning. A runner or storage error outside a report carries no proof of completion. Reconcile the journal before acting again. The step reads back the committed outcomes under current authority, in input order. A finished position never goes back to the runner.
+
+### Derive separate group and child journal keys <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_keys.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/workflow.{
+  type Invocation, type Plan, invocation_to_key, plan_to_key,
+}
+
+pub fn journal_keys(plan: Plan, call: Invocation) -> #(String, String) {
+  #(plan_to_key(plan), invocation_to_key(call))
+}
+```
+
+Install migration 30 for managed workflows. Use the exact strings from the key helpers under the scoped run and definition version. Persist the full plan as protected content in a parent `workflow_step` with `agent_start_step`. Commit that record before admitting children, even for an empty group. Preserve the relative order of issued positions and distinguish equal inputs.
+
+For `Begin`, validate the selected slot and registration against that committed plan. Call `agent_start_workflow_child` with its group and position keys, authenticated parent version and current ownership. This creates the child, its private journal, the parent spawn record and the link to the position in one transaction. Finish the spawn record separately after commit. On a competing claim, read the existing admission before making any further decision. For `Continue`, recover only the linked child. The runner must recheck permission at each effect.
+
+Use `agent_finish_workflow_child` with the checked terminal child version and result sequence. It references the child's own committed result. Keep typed failures and results in the protected store. Rebuild each position from `agent_workflow_children` and the scoped journal. Supply `Recorded(child, Removed)` if content has gone. Finish the parent group through the ordinary journal writer once all positions have a recorded outcome. Commit audit, charges and required triggers with the corresponding transitions.
+
 <a id="background-reports"></a>
 
 ## Background reports
