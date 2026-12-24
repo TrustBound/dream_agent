@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Restore section navigation and the Getting started link in the generated guides.
+
 ### Added
 
 - Read scoped Anthropic and OpenAI rate headers while keeping configured allowances independent.

@@ -41,6 +41,21 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         copy = Path(directory) / package
         shutil.copytree(".", copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        guide = copy / "build/dev/docs" / package / "guides/index.html"
+        rendered = guide.read_text()
+        guide.write_text(rendered.replace("</body>", (
+            '<a href="#missing-section">Missing section</a>'
+            '<a href="missing-guide.html">Missing guide</a></body>'
+        )))
+        broken = subprocess.run(["python3", "scripts/check-guide-links.py"],
+                                cwd=copy, text=True, capture_output=True)
+        if broken.returncode != 1 or not all(
+            target in broken.stderr for target in ("-> #missing-section", "-> missing-guide.html")
+        ):
+            raise SystemExit(f"Expected both broken links in the guide report\n{broken.stderr}")
+        guide.write_text(rendered)
+        print("Detected a missing guide page and a missing section")
+
         suite = copy / "test/dream_agent/money_test.gleam"
         original = suite.read_text()
         expected, wrong = 'be_equal(5_000_000)', 'be_equal(5_000_001)'

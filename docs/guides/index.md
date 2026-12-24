@@ -2,6 +2,8 @@
 
 [Contents](#guides)
 
+<a id="guides"></a>
+
 ## Guides
 
-[Getting started](getting-started.md) explains how to use the public API.
+[Getting started](getting-started.html) explains how to use the public API.

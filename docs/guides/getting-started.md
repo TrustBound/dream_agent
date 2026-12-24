@@ -2,6 +2,8 @@
 
 [Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls)
 
+<a id="usage"></a>
+
 ## Usage
 
 Standalone turns require no database. For durable integration, the package includes the Dream Migrate file `priv/migrations/1_sessions_runs_steps.sql`. The host controls migration and supplies the effective session order, run driver, definition version and authority. Create the run tree and its root in the same transaction. Its actual root is checked at commit. Store the initial step payload reference separately from its eventual result reference. A finish can supply the result and finish time once. Removing a body leaves the journal fact intact.
@@ -49,6 +51,8 @@ The host still owns admission, collection, caller notification and reconciliatio
 Keep the organization predicate in each user query. Bind `dream_agent.organization` transaction-locally on connections without superuser or row-security bypass privileges. Only the trusted `agent_runtime` role with transaction-local `dream_agent.scope` set to `runtime` receives the cross-organization path. The application provisions its roles and grants. The host must confine journal writes to trusted code. Direct table writes do not validate worker ownership. See [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
 
 One dollar is 1,000,000 microdollars. Add charges before converting. The sample conversion counts whole credits and discards a partial credit by integer division. Supply a different function to choose different rounding. Persist the original amount alongside the converted result for audit.
+
+<a id="examples"></a>
 
 ## Examples
 
@@ -880,6 +884,8 @@ pub fn order_question(reference reference: String) -> State(Nil, Int) {
 }
 ```
 
+<a id="install-the-durable-schema"></a>
+
 ## Install the durable schema
 
 Run `gleam run -m dream_agent/migration -- copy --to priv/migrations` in the host project with its migration folder in place. Review and commit the new files, then use Dream Migrate to apply them. The command never connects to a database. Each new file gets the next UTC second in package order, starting at the time of the copy. It identifies previous copies by their Dream Agent number and leaves their bytes alone. A future stamp or a collision with the first new stamp produces a typed error before writing. Dream Migrate requires unique timestamps.
@@ -938,6 +944,8 @@ pub fn command_copy(folder: String) -> Result(List(String), Error(AgentError)) {
 }
 ```
 
+<a id="plan-recovery-without-dispatch"></a>
+
 ## Plan recovery without dispatch
 
 Read each journal fact under current permissions. Use the original registration and definition version, including the invocation key for workflow steps. Resolve that binding independently against the trusted registry. Pass the resulting access check to `build_replay`. Never accept these facts or grants from an untrusted request.
@@ -963,6 +971,8 @@ pub fn recover_effect(
   build_replay(PendingEffect(effect, evidence), pinned: binding, under: access)
 }
 ```
+
+<a id="register-versioned-agents"></a>
 
 ## Register versioned agents
 
@@ -1130,6 +1140,8 @@ pub fn mapped_turn(
 }
 ```
 
+<a id="read-a-provider-event-stream"></a>
+
 ## Read a provider event stream
 
 Make one reader per request. Pass each transport chunk to `apply_chunk` as it arrives. The example folds a list to simulate a connection. A live adapter can pass the returned stream directly to the next read. Keep received text and tool arguments private.
@@ -1169,6 +1181,8 @@ fn handle_event(
 }
 ```
 
+<a id="rebuild-authorized-history"></a>
+
 ## Rebuild authorized history
 
 For each request, call `dream_access.authorize_audience` with the accountable actor and the current membership of every intended reader. The harness supplies these identities. A missing reader or a denied audience stops the read. Keep the resulting history private to this request. Repeat the read after a fork, recovery, handoff or audience change.
@@ -1201,6 +1215,8 @@ pub fn authorized_input(
 }
 ```
 
+<a id="describe-operations-for-tracing"></a>
+
 ## Describe operations for tracing
 
 The `trace` module builds metadata for your own instrumentation. It uses [OpenTelemetry GenAI v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0/docs/gen-ai) for [agent runs](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/gen-ai-agent-spans.md), [model calls](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md) and [tool calls](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/execute-tool.md). Run ID, agent path and cost are Dream Agent extensions. Your harness controls span lifetime, nesting, export and access.
@@ -1230,6 +1246,8 @@ pub fn span_metadata(
   |> set_cost(cost)
 }
 ```
+
+<a id="prepare-an-anthropic-request"></a>
 
 ## Prepare an Anthropic request
 
@@ -1273,6 +1291,8 @@ pub fn anthropic_request(
 }
 ```
 
+<a id="read-a-streamed-anthropic-response"></a>
+
 ## Read a streamed Anthropic response
 
 Begin a fresh reader for each [Messages response](https://platform.claude.com/docs/en/build-with-claude/streaming). The example uses recorded chunks. With a live transport, feed each incoming byte fragment to `apply_response_chunk`. If the transport fails, propagate that failure. Read the response only after a clean close. Neither an unchecked delta nor a complete content block is a receipt.
@@ -1307,6 +1327,8 @@ pub fn streamed_message(
 }
 ```
 
+<a id="use-structured-replies-and-strict-tools"></a>
+
 ## Use structured replies and strict tools
 
 Declare the answer schema with `agent.output`. Copy `ModelWork.output` from the model plan to `ModelRequest.output`. The Anthropic encoder puts that schema in [output_config.format](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) alongside effort. Use `set_strict_input` independently on each [strict tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use). Other tools keep their existing declarations. Choose compatible models and [schemas](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules). The encoder preserves the supplied schema and leaves provider-specific compatibility checks to the service.
@@ -1336,6 +1358,8 @@ pub fn strict_lookup(
   |> set_strict_input
 }
 ```
+
+<a id="plan-a-review"></a>
 
 ## Plan a review
 
@@ -1408,6 +1432,8 @@ pub fn review_plan(
   build_review_plan(approval, schedules, opened_at: opened)
 }
 ```
+
+<a id="ask-for-data"></a>
 
 ## Ask for data
 
@@ -1544,6 +1570,8 @@ pub fn multiple_selection(raw: String) -> Result(Bool, Error(AgentError)) {
 }
 ```
 
+<a id="admit-a-model-attempt"></a>
+
 ## Admit a model attempt
 
 Use `run_attempt` for each billable invocation. Supply a new `AttemptId` even when the logical request is unchanged. The standalone `run_request` calls an adapter directly and has no accounting or scheduling. The application supplies the following operations through `Admission`.
@@ -1576,6 +1604,8 @@ pub fn admitted_request(
   run_attempt(ModelAttempt(attempt, request), provider, admission, events:)
 }
 ```
+
+<a id="encode-responses-input"></a>
 
 ## Encode Responses input
 
@@ -1663,6 +1693,8 @@ pub fn responses_continuation(
 }
 ```
 
+<a id="read-a-responses-stream"></a>
+
 ## Read a Responses stream
 
 Supply a private event subject and pass the transport bytes in order. [Responses streaming events](https://developers.openai.com/api/docs/guides/streaming-responses) use an output position and item ID. The reader correlates those separately from the function call ID and verifies the accumulated fragments against terminal output. Keep unchecked text and tool arguments off public feeds.
@@ -1690,6 +1722,8 @@ pub fn streamed_response(
   get_response(final)
 }
 ```
+
+<a id="resume-a-stored-response"></a>
 
 ## Resume a stored response
 
@@ -1724,6 +1758,8 @@ pub fn held_response(
   get_response(final)
 }
 ```
+
+<a id="clear-old-tool-output"></a>
 
 ## Clear old tool output
 
@@ -1762,6 +1798,8 @@ pub fn smaller_input(
 }
 ```
 
+<a id="fork-a-session-with-an-edit"></a>
+
 ## Fork a session with an edit
 
 Use a single fork request for plain and edited branches. The harness authenticates the editor. Its store reads the step at the requested history position with the current audience and preserves gaps in that history. An incompatible or incomplete step returns `EditDoesNotFit` before the writer is called. A plain fork may retain an unfinished start. The new branch excludes all later positions.
@@ -1794,6 +1832,8 @@ pub fn correct_observation(
   |> create_fork(store, by: editor)
 }
 ```
+
+<a id="summarize-authorized-history"></a>
 
 ## Summarize authorized history
 
@@ -1832,6 +1872,8 @@ pub fn source_chain(view: History) -> List(Source) {
 }
 ```
 
+<a id="sign-a-bedrock-request"></a>
+
 ## Sign a Bedrock request
 
 Select the trusted Bedrock runtime host and AWS region in application configuration. Pass the raw model ID and the exact JSON bytes. The driver gets current keys from its own credential or role provider. Supply the matching session token for temporary keys. The signer uses the timestamp supplied by the caller, the `bedrock` service scope and OTP crypto. A missing identity or invalid key material returns `CredentialsRejected` before sending.
@@ -1865,6 +1907,8 @@ pub fn sign_request(
   run_signed_request(request, at:, credentials: fn() { Some(identity) }, send:)
 }
 ```
+
+<a id="read-a-bedrock-event-stream"></a>
 
 ## Read a Bedrock event stream
 
@@ -1904,6 +1948,8 @@ fn handle_event(
   }
 }
 ```
+
+<a id="use-claude-on-bedrock"></a>
 
 ## Use Claude on Bedrock
 
@@ -1973,6 +2019,8 @@ pub fn streamed_bedrock_claude(
 }
 ```
 
+<a id="run-a-bedrock-provider"></a>
+
 ## Run a Bedrock provider
 
 Supply a Runtime for the trusted endpoint. Its profile callback selects ClaudeMessages or ConverseMessages and reports actual context size, tool, structured output and explicit checkpoint support per model. For Converse, the fields callback maps each effort to that model’s additionalModelRequestFields or returns UnsupportedEffort. A successful empty list explicitly requests no extra fields. Map only documented settings for the selected model. Keep credentials in the credential source.
@@ -2001,6 +2049,8 @@ pub fn bedrock_provider(
   run_request(request, provider, events:)
 }
 ```
+
+<a id="discover-durable-wake-ups"></a>
 
 ## Discover durable wake-ups
 
@@ -2037,6 +2087,8 @@ pub fn revisit(
   handle_signal(listener, signal)
 }
 ```
+
+<a id="protect-complete-text-fields"></a>
 
 ## Protect complete text fields
 
@@ -2105,6 +2157,8 @@ pub fn protected_span(
   remove_span_secrets(span, get_secrets(registry))
 }
 ```
+
+<a id="resolve-run-controls"></a>
 
 ## Resolve run controls
 
@@ -2186,6 +2240,8 @@ pub fn managed_controls(
   create_controls() |> set_limits(run) |> require_controls(registry, inherited:)
 }
 ```
+
+<a id="record-and-play-model-calls"></a>
 
 ## Record and play model calls
 

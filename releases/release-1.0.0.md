@@ -86,6 +86,8 @@ This will be the first release.
 
 ## Documentation
 
+The generated guide index opens Getting started, and each contents link leads to its section. The package checks verify these links in the built HTML.
+
 Read the [getting started guide](../docs/guides/getting-started.md).
 
 ## Community
