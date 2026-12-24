@@ -493,13 +493,48 @@ def check_stale_snapshot(psql, env, setup, competing, attempt):
             stale.stdin.write(setup)
             stale.stdin.flush()
             if stale.stdout.readline().strip() != "1":
-                raise SystemExit("Unexpected initial state for helper race")
+                raise SystemExit("Unexpected initial state for competing transactions")
             subprocess.run(psql, input=competing, text=True, env=env, check=True)
             stale.stdin.write(attempt)
         finally:
             stale.stdin.close()
         if stale.wait():
             raise SystemExit("Stale transaction did not reject the change")
+
+
+def check_competing_decisions(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        CREATE FUNCTION pg_temp.propose(n integer) RETURNS agent_decisions LANGUAGE sql AS $$
+          SELECT agent_open_decision('red',pg_temp.id(9100),pg_temp.id(401),2,
+            pg_temp.id(9103),pg_temp.id(n+1),
+            ROW(pg_temp.id(n),pg_temp.id(n+2),'plan',NULL,pg_temp.id(n+3),NULL,NULL,NULL,
+              'editor',NULL,NULL,NULL,pg_temp.id(n+4))::agent_decision_proposal,
+            '{}',ROW(pg_temp.id(n+5),pg_temp.id(9119),'lee',NULL)::agent_opening_event)
+        $$;
+    """
+    setup = connection + """
+        BEGIN ISOLATION LEVEL READ COMMITTED;
+        SELECT count(*) FROM agent_runs WHERE organization='red'
+          AND id=pg_temp.id(9100) AND run_version=pg_temp.id(9103);
+    """
+    winner = connection + "SELECT FROM pg_temp.propose(9150);"
+    stale = """
+        SELECT pg_temp.reject('SELECT pg_temp.propose(9160)','55000');
+        ROLLBACK;
+    """
+    check_stale_snapshot(psql, env, setup, winner, stale)
+    inspect = connection + """
+        SELECT pg_temp.verify(EXISTS(SELECT FROM agent_decisions WHERE id=pg_temp.id(9150))
+          AND NOT EXISTS(SELECT FROM agent_decisions WHERE id=pg_temp.id(9160))
+          AND NOT EXISTS(SELECT FROM agent_audit WHERE id=pg_temp.id(9165))
+          AND (SELECT array_agg(position ORDER BY position)=ARRAY[1,2,3]::bigint[]
+               FROM agent_feed_entries WHERE feed_id=pg_temp.id(9119)),
+          'a stale competing proposal adds no decision or extra feed position');
+    """
+    subprocess.run(psql, input=inspect, text=True, env=env, check=True)
+    print("Verified a stale competing decision cannot publish or park the new run version")
 
 
 def check_schema(psql, env):
@@ -537,6 +572,8 @@ def check_schema(psql, env):
             execute(support + (ROOT / "test/sql/reload_budget.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_recovery.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_report.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_opening.sql").read_text())
+    check_competing_decisions(psql, env, support)
     check_competing_park(psql, env, support)
     check_helper_admission(psql, env, support)
     check_wakeup_listener(psql, env, support)

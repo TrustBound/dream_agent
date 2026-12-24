@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Open a durable review, question or plan with `agent_open_decision` in migration 19. Save the versioned reviewer binding, pending journal step, timers, audit and safe feed entry in one transaction.
 - Calculate reservation bounds for disjoint token categories, provider fees and a verified conversion with `build_bounds`. Check rates with `has_nonnegative_rates`. A missing proof leaves exposure unknown.
 - Recover a scoped run journal and count unexpected process deaths with PostgreSQL migration 18. Supply an explicit positive crash threshold for managed recovery. Exhaustive matches on `ConfigFault` and `Reason` must handle `InvalidCrashThreshold` and `CrashThresholdReached`.
 - Commit background reports with durable parent wake-ups. Use `save_helper_wait` and `apply_report` with PostgreSQL migration 17 to recover a missed notification without advancing a manual run.
