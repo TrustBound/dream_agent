@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage)
 
 <a id="usage"></a>
 
@@ -3567,3 +3567,47 @@ Use a trusted store and a consistent read transaction. `agent_recovery_sources` 
 Use `agent_recovery_journal` with the same run version to read original step positions, attempt IDs and outstanding exposure. A stale or inaccessible version cannot be interpreted as an empty history. Resolve protected content, current audience, pinned bindings and effect evidence in the adapter. Carry the stable action reference and revision separately from provider call IDs. Keep exposure of unknown size unresolved.
 
 `restore_run` validates scope and order and calls the replay planner for each step without dispatch. Inspect every instruction. A receipt can resolve a write, a removed body stays unavailable and a pending effect may need an authorized status check. Readiness describes scheduling only. An eligible automatic run still needs reconciliation, fresh authority, ownership and admission. A manual run needs an explicit advance. With no eligible work a waiting run stays parked.
+
+<a id="prove-reservation-coverage"></a>
+
+## Prove reservation coverage
+
+Use `build_bounds` with `start_model` for an effective request whose provider terms the integration can verify. The functions you supply must be pure. Evaluate them against the actual request, pinned catalog and exact conversion. Dispatch only after the authorized admission commits.
+
+- Return a `TokenBounds` value for the actual attempt. Include ordinary input, output, cache writes and cache reads separately. Use `None` when a quantity is unknown. Use `Some(0)` only when you can prove the category contributes nothing. An output setting alone cannot bound a bill.
+- Return `Some` with the list of additional charges, each bounded in whole microdollars under the same pricing basis. Include every provider fee with its own rounding. An empty list certifies there are no extra charges. Return `None` if the schedule or a fee is unknown. Do not count an uncertain credit as a reduction.
+- Verify that the pinned conversion is nonnegative and nondecreasing over the covered range. This means a larger dollar bill cannot produce a smaller converted charge. Convert the combined total once with the budget's rounding function. If those assumptions do not match the provider's billing rules, supply a custom `Bounds` proof or leave coverage unknown.
+
+### Compute upper bounds for the effective attempt <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bound_attempt.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/accounting.{type Bounds, type TokenBounds, build_bounds}
+import dream_agent/money.{type Conversion, type Microdollars}
+import dream_agent/provider.{type ModelAttempt}
+import dream_agent/usage.{type Prices}
+import gleam/option.{type Option}
+
+pub fn bound_attempt(
+  measure: fn(ModelAttempt) -> TokenBounds,
+  fees: fn(ModelAttempt, Prices) -> Option(List(Microdollars)),
+  verified: fn(Conversion) -> Bool,
+) -> Bounds {
+  build_bounds(tokens: measure, charges: fees, is_nondecreasing: verified)
+}
+```
+
+For example, with the example catalog, four ordinary input tokens, two output tokens, three cache writes and seven cache reads cost at most 12, 30, 12 and 3 microdollars respectively. Fees of 2 and 4 bring the reservation to 63. A conversion that rounds up per 10 microdollars reserves 7 credits.
+
+### Check every token rate before using a price as a bound <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/price_proof.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/usage.{type Price, has_nonnegative_rates}
+
+pub fn price_proof(price: Price) -> Bool {
+  has_nonnegative_rates(price)
+}
+```
+
+A missing monetary price returns `PriceNotSet`. Missing proof for a reserved meter returns `ExposureUnbounded` without admitting the attempt. A token-only meter needs evidence only for its category. A total token meter needs all four categories. Reported spend continues to track unknown exposure.
+
+The helper calculates an upper bound for admission. The existing `apply_receipt` settles token charges only. When a provider charges additional fees, keep their exposure in the durable accounting transaction until all charges have been reconciled. A token receipt alone cannot release that reservation.

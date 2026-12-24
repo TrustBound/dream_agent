@@ -16,7 +16,8 @@ import dream_agent/limit.{
   TokenLimit, ToolUseCap, ToolUseLimit, TotalTokens, TreeScope, get_caps,
 }
 import dream_agent/money.{
-  type Conversion, type Microdollars, apply_conversion, microdollars_to_int,
+  type Conversion, type Microdollars, add_cost, apply_conversion,
+  microdollars_to_int,
 }
 import dream_agent/outcome.{
   type Reason, AttemptConflict, AttemptNotFound, BudgetChanged, BudgetReached,
@@ -27,14 +28,38 @@ import dream_agent/provider.{
   type BudgetEntry, type ModelAttempt, type ModelReceipt, BudgetEntry,
 }
 import dream_agent/usage.{
-  type Cost, type Prices, type Usage, PriceNotSet, Priced, Usage, usage_to_cost,
+  type Cost, type Price, type Prices, type Usage, PriceNotSet, Priced, Usage,
+  has_nonnegative_rates, usage_to_cost,
 }
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
 import gleam/dict.{type Dict, get, has_key, insert, new}
-import gleam/list.{all, contains, index_map, map, reverse, try_fold, unique}
-import gleam/option.{type Option, None, Some, map as map_option}
+import gleam/list.{
+  all, contains, fold, index_map, map, reverse, try_fold, unique,
+}
+import gleam/option.{type Option, None, Some, map as map_option, then}
 import gleam/result.{try, unwrap}
+
+/// Proven ceilings for disjoint token categories on the exact request.
+/// None means the integration has no reliable evidence for this category.
+/// Some(0) means the integration knows there is no such charge.
+pub type TokenBounds {
+  /// Count cache reads and writes separately from ordinary input.
+  TokenBounds(
+    input: Option(Int),
+    output: Option(Int),
+    cache_write: Option(Int),
+    cache_read: Option(Int),
+  )
+}
+
+type Sources {
+  Sources(
+    tokens: fn(ModelAttempt) -> TokenBounds,
+    charges: fn(ModelAttempt, Prices) -> Option(List(Microdollars)),
+    is_nondecreasing: fn(Conversion) -> Bool,
+  )
+}
 
 /// Supply trustworthy upper bounds in each covered unit for this exact
 /// model request. Unknown coverage is explicit. No estimate is a fallback.
@@ -165,6 +190,49 @@ type Settlement {
 
 type ResultFor(value) =
   Result(value, Error(AgentError))
+
+/// Build reservation callbacks for an exact, effective provider request.
+/// Supply pure evidence functions. Include every additional charge at its
+/// rounded upper amount. Some([]) certifies there are no additional fees.
+/// Confirm the exact conversion is nonnegative and nondecreasing across
+/// the covered amounts before using it on an upper bound.
+///
+/// This computes admission evidence only. Retain reservations for any
+/// additional fees until the integration has verified the full bill.
+///
+/// ### Compute upper bounds for the effective attempt <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/bound_attempt.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/accounting.{type Bounds, type TokenBounds, build_bounds}
+/// import dream_agent/money.{type Conversion, type Microdollars}
+/// import dream_agent/provider.{type ModelAttempt}
+/// import dream_agent/usage.{type Prices}
+/// import gleam/option.{type Option}
+///
+/// pub fn bound_attempt(
+///   measure: fn(ModelAttempt) -> TokenBounds,
+///   fees: fn(ModelAttempt, Prices) -> Option(List(Microdollars)),
+///   verified: fn(Conversion) -> Bool,
+/// ) -> Bounds {
+///   build_bounds(tokens: measure, charges: fees, is_nondecreasing: verified)
+/// }
+/// ```
+pub fn build_bounds(
+  tokens tokens: fn(ModelAttempt) -> TokenBounds,
+  charges charges: fn(ModelAttempt, Prices) -> Option(List(Microdollars)),
+  is_nondecreasing is_nondecreasing: fn(Conversion) -> Bool,
+) -> Bounds {
+  let sources = Sources(tokens, charges, is_nondecreasing)
+  // The ledger stores these callbacks to evaluate each applicable meter
+  // against the actual attempt, price table and pinned conversion.
+  Bounds(
+    cost: fn(attempt, prices) { build_cost_bound(attempt, prices, sources) },
+    converted: fn(attempt, prices, rate) {
+      build_converted_bound(attempt, prices, rate, sources)
+    },
+    tokens: fn(attempt, kind) { get_token_bound(attempt, kind, sources) },
+  )
+}
 
 /// Create an empty ledger for a new tree. Resume with the existing state.
 ///
@@ -380,6 +448,92 @@ pub fn get_record(ledger: Ledger, attempt: AttemptId) -> Option(Record) {
   }
 }
 
+fn get_token_bound(
+  attempt: ModelAttempt,
+  kind: TokenKind,
+  sources: Sources,
+) -> Option(Int) {
+  get_token_amount(sources.tokens(attempt), kind)
+}
+
+fn get_token_amount(bounds: TokenBounds, kind: TokenKind) -> Option(Int) {
+  case kind {
+    InputTokens -> get_count(bounds.input)
+    OutputTokens -> get_count(bounds.output)
+    CacheReadTokens -> get_count(bounds.cache_read)
+    CacheWriteTokens -> get_count(bounds.cache_write)
+    TotalTokens -> map_option(build_usage_bound(bounds), count_tokens(_, kind))
+  }
+}
+
+fn get_count(count: Option(Int)) -> Option(Int) {
+  case count {
+    Some(value) if value >= 0 -> count
+    _ -> None
+  }
+}
+
+fn build_usage_bound(bounds: TokenBounds) -> Option(Usage) {
+  use input <- then(get_count(bounds.input))
+  use output <- then(get_count(bounds.output))
+  use write <- then(get_count(bounds.cache_write))
+  use read <- then(get_count(bounds.cache_read))
+  Some(Usage(input, output, write, read, 0, 0))
+}
+
+fn build_cost_bound(
+  attempt: ModelAttempt,
+  prices: Prices,
+  sources: Sources,
+) -> Option(Microdollars) {
+  use usage <- then(build_usage_bound(sources.tokens(attempt)))
+  let model = attempt.request.model
+  let cost =
+    usage_to_cost(usage, prices, provider: model.provider, model: model.id)
+  use amount <- then(get_priced_bound(cost))
+  use fees <- then(sources.charges(attempt, prices))
+  case all(fees, is_nonnegative) {
+    True -> Some(fold(fees, amount, add_cost))
+    False -> None
+  }
+}
+
+fn get_priced_bound(cost: Cost) -> Option(Microdollars) {
+  case cost {
+    PriceNotSet(..) -> None
+    Priced(price: price, amount: amount, ..) -> get_rate_bound(price, amount)
+  }
+}
+
+fn get_rate_bound(price: Price, amount: Microdollars) -> Option(Microdollars) {
+  case has_nonnegative_rates(price) {
+    True -> Some(amount)
+    False -> None
+  }
+}
+
+fn is_nonnegative(amount: Microdollars) -> Bool {
+  is_count(microdollars_to_int(amount))
+}
+
+fn build_converted_bound(
+  attempt: ModelAttempt,
+  prices: Prices,
+  rate: Conversion,
+  sources: Sources,
+) -> Option(Int) {
+  case sources.is_nondecreasing(rate) {
+    False -> None
+    True ->
+      get_count(
+        map_option(build_cost_bound(attempt, prices, sources), count_units(
+          _,
+          rate,
+        )),
+      )
+  }
+}
+
 fn create_entry(charge: Charge) -> BudgetEntry(Meter) {
   case charge.exposure {
     Covered(meter, _) -> BudgetEntry(meter, Reservation)
@@ -590,9 +744,9 @@ fn add_charge(plan: Plan, balance: Balance, charge: Charge) -> Plan {
 }
 
 fn require_bound(ledger: Ledger, bound: Option(Int)) -> ResultFor(Int) {
-  case bound {
-    Some(value) if value >= 0 -> Ok(value)
-    _ -> Error(create_problem(ledger, ExposureUnbounded))
+  case get_count(bound) {
+    Some(value) -> Ok(value)
+    None -> Error(create_problem(ledger, ExposureUnbounded))
   }
 }
 

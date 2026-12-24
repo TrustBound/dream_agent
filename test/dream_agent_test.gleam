@@ -22,6 +22,7 @@ import dream_agent/evaluation_test
 import dream_agent/event_stream_test
 import dream_agent/event_test
 import dream_agent/execution_test
+import dream_agent/exposure_test
 import dream_agent/gate_test
 import dream_agent/history_test
 import dream_agent/limit_test
@@ -78,6 +79,7 @@ pub fn main() {
     admission_test.tests(),
     access_test.tests(),
     accounting_test.tests(),
+    exposure_test.tests(),
     driver_test.tests(),
     authorization_test.tests(),
     batch_test.tests(),
