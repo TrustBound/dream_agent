@@ -1,7 +1,7 @@
 import dream_access.{type Principal}
 import dream_agent/error.{type AgentError}
 import dream_agent/execution.{
-  type ReturnWhen, type Run, type RunRequest, type RunStore, run_until,
+  type ReturnWhen, type Run, type RunRequest, type RunStore, run_agent_until,
 }
 import dream_errors.{type Error}
 
@@ -11,5 +11,5 @@ pub fn observe_run(
   by person: Principal,
   return_when choice: ReturnWhen,
 ) -> Result(Run, Error(AgentError)) {
-  run_until(request, commands, by: person, return_when: choice)
+  run_agent_until(request, commands, by: person, return_when: choice)
 }

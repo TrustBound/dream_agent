@@ -646,7 +646,9 @@ pub fn create_run(
   start(request, commands, person, Manual)
 }
 
-/// Observe the first pause or finish using the same automatic command.
+/// Observe the first pause or finish. Pass this function directly to a harness
+/// that takes a three-argument driver. Use run_agent_until for a caller-selected
+/// return condition.
 ///
 /// ### Observe the first pause or finish <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/pause_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
@@ -671,10 +673,11 @@ pub fn run_agent(
   commands: RunStore(store, services, input, output),
   by person: Principal,
 ) -> Result(Run, Error(AgentError)) {
-  run_until(request, commands, by: person, return_when: OnPauseOrFinish)
+  run_agent_until(request, commands, by: person, return_when: OnPauseOrFinish)
 }
 
 /// Wait for the requested committed transition from the acceptance point.
+/// OnFinish waits through pauses. OnPauseOrFinish returns as run_agent does.
 ///
 /// ### Wait for the selected transition <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/observe_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
@@ -682,7 +685,7 @@ pub fn run_agent(
 /// import dream_access.{type Principal}
 /// import dream_agent/error.{type AgentError}
 /// import dream_agent/execution.{
-///   type ReturnWhen, type Run, type RunRequest, type RunStore, run_until,
+///   type ReturnWhen, type Run, type RunRequest, type RunStore, run_agent_until,
 /// }
 /// import dream_errors.{type Error}
 ///
@@ -692,10 +695,10 @@ pub fn run_agent(
 ///   by person: Principal,
 ///   return_when choice: ReturnWhen,
 /// ) -> Result(Run, Error(AgentError)) {
-///   run_until(request, commands, by: person, return_when: choice)
+///   run_agent_until(request, commands, by: person, return_when: choice)
 /// }
 /// ```
-pub fn run_until(
+pub fn run_agent_until(
   request: RunRequest(services, input, output),
   commands: RunStore(store, services, input, output),
   by person: Principal,
