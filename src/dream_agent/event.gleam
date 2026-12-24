@@ -4,10 +4,12 @@
 
 import dream_access.{type Principal}
 import dream_agent/action.{type ActionRef, type AttemptId}
+import dream_agent/agent.{type Agent, validate_content}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/goal.{type GoalRef}
+import dream_agent/guardrail.{OutputText}
 import dream_agent/identity.{type DecisionId, type RunId}
 import dream_agent/message.{type ToolOutcome}
 import dream_agent/outcome.{
@@ -115,6 +117,41 @@ pub opaque type Subscription(payload) {
     authorize: fn(Principal, AccessCheck(payload)) ->
       Result(Nil, Error(AgentError)),
   )
+}
+
+/// Check the complete display value before live delivery or replay.
+/// Call this after rendering and before making a public entry. The reader
+/// must also have current access to the content and all its sources.
+///
+/// ### Release a checked reply or a safe disposition <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/display_reply.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent}
+/// import dream_agent/error.{type AgentError, handle_tripwire}
+/// import dream_agent/event.{type Update, RunFinished, create_checked_text}
+/// import dream_agent/outcome.{outcome_to_summary}
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn display_reply(
+///   agent: Agent(services, input, output),
+///   text: String,
+/// ) -> Result(Update, Error(AgentError)) {
+///   case create_checked_text(agent, text) {
+///     Ok(update) -> Ok(update)
+///     Error(problem) -> {
+///       use outcome <- try(handle_tripwire(problem))
+///       Ok(RunFinished(outcome_to_summary(outcome)))
+///     }
+///   }
+/// }
+/// ```
+pub fn create_checked_text(
+  agent: Agent(services, input, output),
+  text: String,
+) -> Result(Update, Error(AgentError)) {
+  use Nil <- try(validate_content(agent, OutputText(text)))
+  Ok(CheckedText(text))
 }
 
 /// Open a public channel for one authenticated reader. The trusted check

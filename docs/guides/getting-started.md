@@ -2725,11 +2725,93 @@ pub fn durable_model(
 
 <a id="deliver-run-events"></a>
 
+## Guard inputs and replies
+
+Attach pure checks to the definition. Each check returns `Pass` or `Trip(reason)`. A callback exception also trips the guardrail. Keep the reason and any exception details private. The first trip stops the checks in that direction. The following example checks literal markers to illustrate the callbacks.
+
+### Check incoming requests and outgoing replies <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/guarded_agent.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent, add_guardrail, agent, model}
+import dream_agent/guardrail.{
+  type Verdict, Pass, Trip, input_guardrail, output_guardrail,
+}
+import dream_agent/provider.{type Model}
+import gleam/string.{contains}
+
+pub fn guarded_agent(selected: Model) -> Agent(Nil, String, String) {
+  agent(name: "help")
+  |> model(selected)
+  |> add_guardrail(input_guardrail(name: "credentials", check: check_request))
+  |> add_guardrail(output_guardrail(name: "links", check: check_reply))
+}
+
+fn check_request(text: String) -> Verdict {
+  case contains(text, "api_key=") {
+    True -> Trip("Remove credentials")
+    False -> Pass
+  }
+}
+
+fn check_reply(text: String) -> Verdict {
+  case contains(text, "internal.example") {
+    True -> Trip("Private link")
+    False -> Pass
+  }
+}
+```
+
+`format_input` checks the complete formatted value before the turn offers a model call. This applies to every new input, including restored inputs. If your harness changes a value afterward, run the checks again on the effective text before sending it.
+
+### Validate the effective input after a rewrite <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_rewrite.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent, validate_content}
+import dream_agent/error.{type AgentError}
+import dream_agent/guardrail.{InputText}
+import dream_errors.{type Error}
+
+pub fn check_rewrite(
+  agent: Agent(services, input, output),
+  text: String,
+) -> Result(Nil, Error(AgentError)) {
+  validate_content(agent, InputText(text))
+}
+```
+
+Keep provider fragments private. A phrase that spans several fragments may trip a check only once assembled. `parse_output` checks the complete response before handing it to the reader. After rendering, use `create_checked_text` on the complete display value and authorize its sources for the actual audience. Apply the same checks again when reading stored content. If a historical reply fails a current check, withhold it and preserve the original disposition.
+
+For an active run, `handle_tripwire` converts a rejection or crash to `TrippedGuardrail` and passes through unrelated errors unchanged. Store the disposition and the authorized audit together. Publish the summary after commit. The following function prepares the public update for an active run.
+
+### Release a checked reply or a safe disposition <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/display_reply.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent}
+import dream_agent/error.{type AgentError, handle_tripwire}
+import dream_agent/event.{type Update, RunFinished, create_checked_text}
+import dream_agent/outcome.{outcome_to_summary}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn display_reply(
+  agent: Agent(services, input, output),
+  text: String,
+) -> Result(Update, Error(AgentError)) {
+  case create_checked_text(agent, text) {
+    Ok(update) -> Ok(update)
+    Error(problem) -> {
+      use outcome <- try(handle_tripwire(problem))
+      Ok(RunFinished(outcome_to_summary(outcome)))
+    }
+  }
+}
+```
+
 ## Deliver run events
 
 Give each reader a subject for public updates and a separately authorized subject if they also need developer diagnostics. Keep raw drafts, arguments and tool reports on the diagnostic channel. Map an execution outcome with `outcome_to_summary` before creating `RunFinished`. A goal assessment is its own event.
 
-The harness chooses who receives the events. Supply trusted checks for `OpenFeed` and `DeliverEntry`. Resolve current access within the reader's organization at each check, including diagnostic permission on the private channel. Verify the originating run, every source and any display labels before sending. Only construct `CheckedText` from content already approved for release. The constructor cannot perform that review. Use separate subjects for separate audiences. A named subject stays bound to the process that opened the subscription. Open a new subscription after a change of owner. A send cannot prove that a process received the entry.
+The harness chooses who receives the events. Supply trusted checks for `OpenFeed` and `DeliverEntry`. Resolve current access within the reader's organization at each check, including diagnostic permission on the private channel. Verify the originating run, every source and any display labels before sending. Use `create_checked_text` on the final authorized display value. Direct construction of `CheckedText` relies on the harness to have performed all checks. Use separate subjects for separate audiences. A named subject stays bound to the process that opened the subscription. Open a new subscription after a change of owner. A send cannot prove that a process received the entry.
 
 Pass entries in committed order. For example, a parent and a child can each finish step 4. The envelope names the producing run once and retains the event ID and cursor assigned by the journal. A child ID in `AgentSpawned` names the newly created run. This local delivery helper sends the supplied entry. The store owns position allocation, durable replay and recovery.
 
