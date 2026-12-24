@@ -8,6 +8,7 @@
 
 ### Added
 
+- Share optional team tasks with atomic claims and dependency checks through `TaskStore`. Install migration 35 and handle `TeamChanged` in exhaustive error matches.
 - Recover workflow waits, answers, time, random bytes and tool evidence with `StepJournal`. Install migration 34. Workflow writers need read access to `agent_workflow_observations`, and observation writers need insert access.
 - Draw standalone and nested agents with `agent_to_mermaid`. Follow stage order, route choices, joins and distinct handoffs without running a handler.
 - Use `recovery.restore_fork` to check authorized source links and recover typed input and completed facts under the recorded definition before continuing a branch.

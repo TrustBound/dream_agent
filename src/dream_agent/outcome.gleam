@@ -219,6 +219,8 @@ pub type Reason {
   RunFinished(outcome: Outcome)
   /// Run state changed.
   RunChanged
+  /// An enrollment or task receipt does not match the acting team.
+  TeamChanged
   /// Decision already closed.
   DecisionClosed(outcome: DecisionOutcome)
   /// Decision changed.

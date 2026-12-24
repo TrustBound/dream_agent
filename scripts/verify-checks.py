@@ -184,6 +184,18 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a run substituted for the task being claimed",
+                          'ClaimTask(RunId(nil))', ["Type mismatch", "RunId", "TaskId"],
+                          "import dream_agent/team.{ClaimTask}\n"
+                          "import dream_agent/identity.{RunId}")
+        expect_type_error(copy, "a task substituted for its team",
+                          'fn(store: TaskStore) { load_tasks(TaskId(nil), store) }',
+                          ["Type mismatch", "TaskId", "TeamId"],
+                          "import dream_agent/team.{type TaskStore, TaskId, load_tasks}")
+        expect_type_error(copy, "a team substituted for a task body",
+                          'CreateTask(TaskId(nil), TeamId(nil), [])',
+                          ["Type mismatch", "TaskBody", "TeamId"],
+                          "import dream_agent/team.{CreateTask, TaskId, TeamId}")
         expect_type_error(copy, "a random observation substituted for workflow time",
                           'let observed: Step(Timestamp) = random_step(key: "observed")\n  observed',
                           ["Type mismatch", "Timestamp", "BitArray"],

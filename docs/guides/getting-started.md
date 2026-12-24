@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Recover workflow observations](#workflow-observations) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Share team tasks](#team-tasks) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Recover workflow observations](#workflow-observations) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
 
 <a id="usage"></a>
 
@@ -4400,6 +4400,73 @@ Run the callbacks in the caller's transaction. Lock the eligible input in the se
 Install migration 32. Grant the trusted journal writer the usual session, run, helper and wake-up access and SELECT and INSERT on `agent_helper_messages`. Writers finishing user inputs also need SELECT on this table for the wake-up trigger. Pass the stable reference of the removable message payload to `agent_save_helper_message`. Preserve the original reference on redelivery. The function records both journal starts and one immutable receipt. A different action uses a different reference. A changed revision or payload cannot reuse the receipt.
 
 For a finished helper, supply a fresh continuation run, version and report trigger. The store checks capacity and preserves the helper session, agent, driver and tree. For an active child the existing run receives the message. Complete the journal starts with `agent_finish_step` in a later transaction. The child input queues its own `agent.message` wake-up on completion. Recheck current authority, lease, session order, other waits and capacity before advancing. Manual drivers still require an explicit advance.
+
+<a id="team-tasks"></a>
+
+## Share team tasks
+
+Use this adapter when a group of runs needs a shared task list. A standalone agent can still run with no team registration. A harness with an existing work queue can keep using it directly.
+
+Build a `TaskStore` from the current run and trusted transactions. The acting run supplies its organization and tree claim. Check current application policy inside every transaction. A display name, prior team membership or task reference does not grant access.
+
+### Register the lead and team members <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/register_team.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type RunId}
+import dream_agent/team.{type Roster, type TaskStore, type TeamId, save_team}
+import dream_errors.{type Error}
+
+pub fn register_team(
+  team: TeamId,
+  members: List(RunId),
+  store: TaskStore,
+) -> Result(Roster, Error(AgentError)) {
+  save_team(team, store, members:)
+}
+```
+
+Install migration 35. Grant the enrollment writer read and insert access to `agent_teams` and `agent_team_members`. Task writers read the membership and task tables, insert tasks and dependencies and update task status and claimant. They also need the existing worker lock permissions. Restrict writes to trusted adapters.
+
+Use `agent_register_team` with the current lead version, owner and generation. Enroll the lead and selected member runs from its tree. The adapter returns the committed roster including the lead. Construct `agent_team_actor` from current trusted state for each task change.
+
+### Change a team task <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/team_change.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/team.{
+  type Task, type TaskChange, type TaskStore, type TeamId, save_task,
+}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn team_change(
+  change: TaskChange,
+  team: TeamId,
+  store: TaskStore,
+) -> Result(Option(Task), Error(AgentError)) {
+  save_task(change, store, team:)
+}
+```
+
+Map `CreateTask` to `agent_create_team_task` and write the body separately using the same transaction. Keep the task identity and its original prerequisites on redelivery. Map `ClaimTask` and `CompleteTask` to `agent_claim_team_task` and `agent_complete_team_task`. Return `None` when the conditional update made no change. Only the winner of a committed claim may start work. A lost response requires a fresh authorized read before proceeding.
+
+### Read team work <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/team_work.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/team.{type Task, type TaskStore, type TeamId, load_tasks}
+import dream_errors.{type Error}
+
+pub fn team_work(
+  team: TeamId,
+  store: TaskStore,
+) -> Result(List(Task), Error(AgentError)) {
+  load_tasks(team, store)
+}
+```
+
+Use `agent_load_team_tasks` for the authorized member and team, resolving only permitted content. A pending task remains blocked until every prerequisite is completed. The dependency edges remain available after they stop blocking. A completed task keeps the original claimant. A mismatched enrollment, change receipt or task scope yields the typed conflict `TeamChanged`.
 
 <a id="background-reports"></a>
 
