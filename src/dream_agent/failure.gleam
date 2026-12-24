@@ -29,6 +29,8 @@ pub type SandboxFailure {
 
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
+  /// The subprocess closed stdout with an unfinished JSON-RPC line.
+  UnfinishedLine
   /// The request-scoped exchange ended before a final reply.
   PostInterrupted(id: RpcId)
   /// The transport returned a response from another request.

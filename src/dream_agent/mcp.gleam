@@ -2,31 +2,39 @@
 //// lifetime and credentials. The caller owns its wait policy. Only send
 //// authorized requests. No ID here is an approval or an action reference.
 
+import dream_access.{type Actor}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{
-  type McpFailure, ConnectionLost, InvalidDocument, InvalidEnvelope,
-  InvalidEvent, InvalidHttpResponse, PostFailed, PostInterrupted, RejectedPost,
-  ReusedRequest, UnmatchedResponse, WrongResponse,
+  type McpFailure, type SandboxFailure, ConnectionLost, InvalidDocument,
+  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, PostFailed,
+  PostInterrupted, RejectedPost, ReusedRequest, UnfinishedLine,
+  UnmatchedResponse, WrongResponse,
 }
-import dream_agent/identity.{type RpcId, IntegerId, TextId}
+import dream_agent/identity.{type RpcId, type RunId, IntegerId, TextId}
+import dream_agent/internal/agent/authority.{get_organization}
 import dream_agent/internal/mcp/json_rpc.{
   type Packet, Notice, Request, Response, parse_packet,
 }
 import dream_agent/internal/provider/sse.{
   type Frame, type Reader, create_reader, parse_frame, validate_end,
 }
-import dream_agent/outcome.{McpFailed}
+import dream_agent/outcome.{McpFailed, SandboxFailed}
+import dream_agent/sandbox.{
+  type Sandbox, type Session as Workspace, Request as Operation, Scope,
+  create_monitor, run_operation, start_session as open_sandbox,
+  stop_session as close_sandbox,
+}
 import dream_errors.{type Error}
 import gleam/bit_array.{concat, to_string as bytes_to_string}
 import gleam/dict.{type Dict, delete, get, has_key, insert, new}
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{
-  type Down, type Monitor, type Pid, type Selector, type Subject,
-  demonitor_process, monitor, new_selector, new_subject, receive_forever, select,
-  select_monitors, select_specific_monitor, selector_receive_forever, self, send,
-  spawn,
+  type Down, type ExitReason, type Monitor, type Pid, type Selector,
+  type Subject, demonitor_process, monitor, new_selector, new_subject,
+  receive_forever, select, select_map, select_monitors, select_specific_monitor,
+  selector_receive_forever, self, send, spawn, spawn_unlinked,
 }
 import gleam/function.{identity}
 import gleam/json.{type Json, dict, int, object, string, to_string}
@@ -121,6 +129,105 @@ type Exchange {
   Exchange(watch: Monitor, caller: Subject(Answer))
 }
 
+/// A command and argument vector bound to the selected sandbox.
+pub opaque type StdioServer(settings, resource) {
+  /// No implicit shell or host execution.
+  StdioServer(
+    name: String,
+    command: String,
+    arguments: List(String),
+    inside: Sandbox(settings, resource, StdioOperation, Nil),
+  )
+}
+
+/// The backend starts and owns the child for the lifetime of its resource.
+/// Keep stderr separate and tie child exit to the end of stdout.
+pub type StdioOperation {
+  /// Forward raw output in order and report closure. Keep the child alive
+  /// beyond the return of this operation.
+  Launch(command: String, arguments: List(String), output: Subject(ChildOutput))
+  /// Write the complete line to this resource's child and report the result.
+  WriteLine(bytes: BitArray)
+}
+
+/// Messages from the selected sandbox. Send these from one ordered producer.
+pub type ChildOutput {
+  /// A chunk can contain partial or multiple documents.
+  Stdout(bytes: BitArray)
+  /// All stdout has been delivered.
+  ChildClosed
+  /// The backend could no longer supply the stream.
+  ChildFailed(reason: SandboxFailure)
+}
+
+/// Private evidence for the transport owner. The ordinary request selector
+/// still carries each caller's answer.
+pub type StdioEvent {
+  /// Inspect the incoming message under the negotiated protocol and policy.
+  Received(message: Incoming)
+  /// A failure of the transport or sandbox. Inspect the cause privately.
+  StdioFailed(error: Error(AgentError))
+  /// The resource process exited unexpectedly.
+  SandboxLost(reason: ExitReason)
+  /// The sandbox has finished releasing its child, or reported a failure.
+  StdioStopped(cleanup: Result(Nil, Error(AgentError)))
+}
+
+/// The process that starts a server owns its lifetime. Share only Session
+/// with request callers and retain this handle for explicit shutdown.
+pub opaque type Stdio {
+  /// Scoped to this instance of the child.
+  Stdio(name: String, owner: Pid, stop: Subject(Closed))
+}
+
+type Closed =
+  Subject(Result(Nil, Error(AgentError)))
+
+type LaunchContext {
+  LaunchContext(
+    owner: Pid,
+    run: RunId,
+    actor: Actor,
+    events: Subject(StdioEvent),
+    ready: Subject(Result(#(Session, Stdio), Error(AgentError))),
+  )
+}
+
+type Channel {
+  Channel(
+    backend: Workspace(StdioOperation, Nil),
+    context: LaunchContext,
+    failures: Subject(Error(AgentError)),
+  )
+}
+
+type StdioSignal {
+  OwnerLeft(Down)
+  BackendLeft(Down)
+  Shutdown(Closed)
+  Output(ChildOutput)
+  WriteFailed(Error(AgentError))
+}
+
+type WriterSignal {
+  Document(Outbound)
+  Disconnected(Down)
+}
+
+type Stream {
+  Stream(transport: Transport, events: Subject(StdioEvent), run: RunId)
+}
+
+type End {
+  Requested(Closed)
+  Ended
+}
+
+type Startup {
+  Started(Result(Nil, Error(AgentError)))
+  Abandoned(Down)
+}
+
 type Command {
   Start(Call, Subject(Answer))
   Claim(RpcId, Pid, Subject(Result(Exchange, Error(AgentError))))
@@ -138,6 +245,141 @@ type State {
     outbound: Subject(Outbound),
     requests: Dict(RpcId, Option(Subject(Answer))),
   )
+}
+
+/// Define the command, argument vector and required isolation backend.
+/// The backend authorizes both launch and writes for the supplied actor.
+///
+/// ### Run a stdio server in the selected sandbox <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_stdio.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Actor}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RunId}
+/// import dream_agent/mcp.{
+///   type Session, type Stdio, type StdioEvent, type StdioOperation, start_stdio,
+///   stdio_server, stop_stdio,
+/// }
+/// import dream_agent/sandbox.{type Sandbox}
+/// import dream_errors.{type Error}
+/// import gleam/erlang/process.{type Subject}
+///
+/// pub fn open_files(
+///   backend: Sandbox(settings, resource, StdioOperation, Nil),
+///   run: RunId,
+///   actor: Actor,
+///   events: Subject(StdioEvent),
+/// ) -> Result(#(Session, Stdio), Error(AgentError)) {
+///   stdio_server(
+///     name: "files",
+///     command: "mcp-files",
+///     arguments: ["/workspace"],
+///     inside: backend,
+///   )
+///   |> start_stdio(run: run, by: actor, events: events)
+/// }
+///
+/// pub fn close_files(handle: Stdio) -> Result(Nil, Error(AgentError)) {
+///   stop_stdio(handle)
+/// }
+/// ```
+pub fn stdio_server(
+  name name: String,
+  command command: String,
+  arguments arguments: List(String),
+  inside inside: Sandbox(settings, resource, StdioOperation, Nil),
+) -> StdioServer(settings, resource) {
+  StdioServer(name, command, arguments, inside)
+}
+
+/// Start one sandboxed child and one connection. The calling process owns
+/// this lifetime. Observe transport and cleanup failures via a private subject.
+///
+/// ### Run a stdio server in the selected sandbox <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_stdio.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Actor}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RunId}
+/// import dream_agent/mcp.{
+///   type Session, type Stdio, type StdioEvent, type StdioOperation, start_stdio,
+///   stdio_server, stop_stdio,
+/// }
+/// import dream_agent/sandbox.{type Sandbox}
+/// import dream_errors.{type Error}
+/// import gleam/erlang/process.{type Subject}
+///
+/// pub fn open_files(
+///   backend: Sandbox(settings, resource, StdioOperation, Nil),
+///   run: RunId,
+///   actor: Actor,
+///   events: Subject(StdioEvent),
+/// ) -> Result(#(Session, Stdio), Error(AgentError)) {
+///   stdio_server(
+///     name: "files",
+///     command: "mcp-files",
+///     arguments: ["/workspace"],
+///     inside: backend,
+///   )
+///   |> start_stdio(run: run, by: actor, events: events)
+/// }
+///
+/// pub fn close_files(handle: Stdio) -> Result(Nil, Error(AgentError)) {
+///   stop_stdio(handle)
+/// }
+/// ```
+pub fn start_stdio(
+  server: StdioServer(settings, resource),
+  run run: RunId,
+  by actor: Actor,
+  events events: Subject(StdioEvent),
+) -> Result(#(Session, Stdio), Error(AgentError)) {
+  let ready = new_subject()
+  let context = LaunchContext(self(), run, actor, events, ready)
+  let pid = spawn_unlinked(fn() { start_child(server, context) })
+  load_reply(pid, server.name, ready)
+}
+
+/// Stop dispatch and wait for sandbox teardown, including any blocked write.
+/// Pending callers see connection loss. Check the private cleanup result.
+///
+/// ### Run a stdio server in the selected sandbox <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_stdio.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Actor}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RunId}
+/// import dream_agent/mcp.{
+///   type Session, type Stdio, type StdioEvent, type StdioOperation, start_stdio,
+///   stdio_server, stop_stdio,
+/// }
+/// import dream_agent/sandbox.{type Sandbox}
+/// import dream_errors.{type Error}
+/// import gleam/erlang/process.{type Subject}
+///
+/// pub fn open_files(
+///   backend: Sandbox(settings, resource, StdioOperation, Nil),
+///   run: RunId,
+///   actor: Actor,
+///   events: Subject(StdioEvent),
+/// ) -> Result(#(Session, Stdio), Error(AgentError)) {
+///   stdio_server(
+///     name: "files",
+///     command: "mcp-files",
+///     arguments: ["/workspace"],
+///     inside: backend,
+///   )
+///   |> start_stdio(run: run, by: actor, events: events)
+/// }
+///
+/// pub fn close_files(handle: Stdio) -> Result(Nil, Error(AgentError)) {
+///   stop_stdio(handle)
+/// }
+/// ```
+pub fn stop_stdio(handle: Stdio) -> Result(Nil, Error(AgentError)) {
+  let reply = new_subject()
+  send(handle.stop, reply)
+  load_reply(handle.owner, handle.name, reply)
 }
 
 /// Start one session per connection in the owning transport process. Only this process can read the outgoing documents. Losing that process closes the session.
@@ -354,12 +596,20 @@ fn run_command(
   command: fn(Subject(Result(a, Error(AgentError)))) -> Command,
 ) -> Result(a, Error(AgentError)) {
   let reply = new_subject()
-  let watch = monitor(session.pid)
+  send(session.inbox, command(reply))
+  load_reply(session.pid, session.server, reply)
+}
+
+fn load_reply(
+  pid: Pid,
+  server: String,
+  reply: Subject(Result(a, Error(AgentError))),
+) -> Result(a, Error(AgentError)) {
+  let watch = monitor(pid)
   let selector =
     new_selector()
     |> select(reply)
-    |> select_specific_monitor(watch, handle_exit(_, session.server))
-  send(session.inbox, command(reply))
+    |> select_specific_monitor(watch, handle_exit(_, server))
   let result = selector_receive_forever(selector)
   demonitor_process(watch)
   result
@@ -752,4 +1002,244 @@ fn handle_exit(_down: Down, server: String) -> Result(a, Error(AgentError)) {
 
 fn build_error(reason: McpFailure, server: String) -> Error(AgentError) {
   agent_error_to_dream_error(AgentError(None, None, McpFailed(server, reason)))
+}
+
+fn start_child(
+  server: StdioServer(settings, resource),
+  context: LaunchContext,
+) -> Nil {
+  let scope = Scope(get_organization(context.actor), context.run)
+  case open_sandbox(server.inside, scope:) {
+    Error(reason) -> send(context.ready, Error(reason))
+    Ok(backend) ->
+      start_channel(server, Channel(backend, context, new_subject()))
+  }
+}
+
+fn start_channel(
+  server: StdioServer(settings, resource),
+  channel: Channel,
+) -> Nil {
+  let output = new_subject()
+  let command = Launch(server.command, server.arguments, output)
+  let launched = new_subject()
+  let owner = monitor(channel.context.owner)
+  let selector =
+    new_selector()
+    |> select_map(launched, Started)
+    |> select_specific_monitor(owner, Abandoned)
+  let _launcher = spawn(fn() { run_launch(channel, command, launched) })
+  let result = selector_receive_forever(selector)
+  demonitor_process(owner)
+  handle_launch(result, channel, server.name, output)
+}
+
+fn run_launch(channel: Channel, command: StdioOperation, reply: Closed) -> Nil {
+  send(reply, run_child_operation(channel, command))
+}
+
+fn handle_launch(
+  result: Startup,
+  channel: Channel,
+  name: String,
+  output: Subject(ChildOutput),
+) -> Nil {
+  case result {
+    Started(Ok(Nil)) -> run_channel(name, channel, output)
+    Started(Error(reason)) -> handle_refusal(channel, reason)
+    Abandoned(_) -> stop_channel(channel, Ended)
+  }
+}
+
+fn handle_refusal(channel: Channel, reason: Error(AgentError)) -> Nil {
+  stop_channel(channel, Ended)
+  send(channel.context.ready, Error(reason))
+}
+
+fn run_child_operation(
+  channel: Channel,
+  operation: StdioOperation,
+) -> Result(Nil, Error(AgentError)) {
+  let context = channel.context
+  run_operation(
+    channel.backend,
+    Operation(context.run, context.actor, operation),
+  )
+}
+
+fn stop_channel(channel: Channel, status: End) -> Nil {
+  let cleanup = close_sandbox(channel.backend)
+  send(channel.context.events, StdioStopped(cleanup))
+  case status {
+    Requested(reply) -> send(reply, cleanup)
+    Ended -> Nil
+  }
+}
+
+fn run_channel(
+  name: String,
+  channel: Channel,
+  output: Subject(ChildOutput),
+) -> Nil {
+  let stop = new_subject()
+  let ready = new_subject()
+  let signals =
+    new_selector()
+    |> select_map(stop, Shutdown)
+    |> select_map(output, Output)
+    |> select_map(channel.failures, WriteFailed)
+    |> select_specific_monitor(monitor(channel.context.owner), OwnerLeft)
+    |> select_specific_monitor(create_monitor(channel.backend), BackendLeft)
+  let writer = spawn(fn() { start_writer(name, channel, ready) })
+  let exited =
+    new_selector() |> select_specific_monitor(monitor(writer), identity)
+  let #(session, transport) = receive_forever(ready)
+  let stream = Stream(transport, channel.context.events, channel.context.run)
+  send(channel.context.ready, Ok(#(session, Stdio(name, self(), stop))))
+  let status = run_reader(signals, stream, [])
+  stop_session(transport)
+  stop_channel(channel, status)
+  let _down = selector_receive_forever(exited)
+  Nil
+}
+
+fn start_writer(
+  name: String,
+  channel: Channel,
+  ready: Subject(#(Session, Transport)),
+) -> Nil {
+  let #(session, transport, outgoing) = start_session(server: name)
+  let selector =
+    new_selector()
+    |> select_map(outgoing, Document)
+    |> select_specific_monitor(monitor(session.pid), Disconnected)
+  send(ready, #(session, transport))
+  run_writer(channel, selector)
+}
+
+fn run_writer(channel: Channel, selector: Selector(WriterSignal)) -> Nil {
+  case selector_receive_forever(selector) {
+    Disconnected(_) -> Nil
+    Document(outgoing) -> handle_write(channel, selector, outgoing.document)
+  }
+}
+
+fn handle_write(
+  channel: Channel,
+  selector: Selector(WriterSignal),
+  document: String,
+) -> Nil {
+  case run_child_operation(channel, WriteLine(<<document:utf8, 10>>)) {
+    Ok(Nil) -> run_writer(channel, selector)
+    Error(reason) -> send(channel.failures, reason)
+  }
+}
+
+fn run_reader(
+  selector: Selector(StdioSignal),
+  stream: Stream,
+  fragments: List(BitArray),
+) -> End {
+  case selector_receive_forever(selector) {
+    Shutdown(reply) -> Requested(reply)
+    OwnerLeft(_) -> Ended
+    BackendLeft(down) -> handle_end(stream, SandboxLost(down.reason))
+    WriteFailed(reason) -> handle_end(stream, StdioFailed(reason))
+    Output(ChildFailed(reason)) ->
+      handle_end(
+        stream,
+        StdioFailed(
+          agent_error_to_dream_error(AgentError(
+            Some(stream.run),
+            None,
+            SandboxFailed(reason),
+          )),
+        ),
+      )
+    Output(ChildClosed) -> validate_lines(stream, fragments)
+    Output(Stdout(bytes)) ->
+      walk_lines(selector, stream, fragments, <<>>, bytes)
+  }
+}
+
+fn handle_end(stream: Stream, event: StdioEvent) -> End {
+  send(stream.events, event)
+  Ended
+}
+
+fn validate_lines(stream: Stream, fragments: List(BitArray)) -> End {
+  case fragments {
+    [] -> Ended
+    _ ->
+      handle_end(
+        stream,
+        StdioFailed(build_error(UnfinishedLine, stream.transport.session.server)),
+      )
+  }
+}
+
+fn walk_lines(
+  selector: Selector(StdioSignal),
+  stream: Stream,
+  fragments: List(BitArray),
+  line: BitArray,
+  bytes: BitArray,
+) -> End {
+  case bytes {
+    <<>> -> run_reader(selector, stream, add_fragment(line, fragments))
+    <<10, rest:bits>> ->
+      handle_line(selector, stream, concat(reverse([line, ..fragments])), rest)
+    <<byte, rest:bits>> ->
+      walk_lines(selector, stream, fragments, <<line:bits, byte>>, rest)
+    _ ->
+      handle_end(
+        stream,
+        StdioFailed(build_error(
+          InvalidDocument,
+          stream.transport.session.server,
+        )),
+      )
+  }
+}
+
+fn add_fragment(line: BitArray, fragments: List(BitArray)) -> List(BitArray) {
+  case line {
+    <<>> -> fragments
+    _ -> [line, ..fragments]
+  }
+}
+
+fn handle_line(
+  selector: Selector(StdioSignal),
+  stream: Stream,
+  line: BitArray,
+  rest: BitArray,
+) -> End {
+  let event = case parse_line(stream.transport, line) {
+    Ok(message) -> Received(message)
+    Error(reason) -> StdioFailed(reason)
+  }
+  send(stream.events, event)
+  walk_lines(selector, stream, [], <<>>, rest)
+}
+
+fn parse_line(
+  transport: Transport,
+  line: BitArray,
+) -> Result(Incoming, Error(AgentError)) {
+  use text <- try(
+    parse_bytes(line) |> map_error(build_error(_, transport.session.server)),
+  )
+  parse_document_line(transport, text)
+}
+
+fn parse_document_line(
+  transport: Transport,
+  text: String,
+) -> Result(Incoming, Error(AgentError)) {
+  case split_once(text, "\r") {
+    Ok(#(document, "")) -> handle_packet(transport, document)
+    Error(Nil) -> handle_packet(transport, text)
+    Ok(_) -> Error(build_error(InvalidDocument, transport.session.server))
+  }
 }

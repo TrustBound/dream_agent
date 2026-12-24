@@ -1,5 +1,5 @@
 -module(dream_agent_sandbox_ffi).
--export([start_backend/7, run_backend/2, stop_backend/1, start_owner/6, run_worker/4]).
+-export([monitor_backend/1, start_backend/7, run_backend/2, stop_backend/1, start_owner/6, run_worker/4]).
 
 -record(backend, {scope, resource, authorize, execute, close, check}).
 
@@ -12,6 +12,9 @@ start_backend(Settings, Scope, Open, Authorize, Execute, Close, Check) ->
     {Pid, Watch} = spawn_monitor(?MODULE, start_owner,
         [self(), Key, Settings, Scope, Open, Backend]),
     wait_for_reply(Pid, Watch, Key).
+
+monitor_backend({Pid, _}) ->
+    monitor(process, Pid).
 
 run_backend(Handle, Request) ->
     run_command(Handle, {execute, Request}).

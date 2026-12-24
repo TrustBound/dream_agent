@@ -13,8 +13,9 @@ import dream_agent/failure.{
   PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
   RemoteFailure, RepeatedMember, ReusedRequest, SandboxInterrupted,
   SandboxMismatch, ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch,
-  TimestampInUse, UnexpectedRequest, UnmatchedResponse, WorkflowChanged,
-  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
+  TimestampInUse, UnexpectedRequest, UnfinishedLine, UnmatchedResponse,
+  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -90,6 +91,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Unavailable("Sandbox session interrupted", error)
     SandboxFailed(BackendCrashed(_)) -> Failed("Sandbox backend crashed", error)
     SandboxFailed(CleanupFailed(_)) -> Failed("Sandbox cleanup failed", error)
+    McpFailed(_, UnfinishedLine) -> Invalid("Unfinished MCP line", error)
     McpFailed(_, PostInterrupted(_)) ->
       Unavailable("MCP exchange interrupted", error)
     McpFailed(_, WrongResponse(..)) ->
