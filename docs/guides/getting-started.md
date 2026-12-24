@@ -1147,6 +1147,31 @@ pub fn registered(
 }
 ```
 
+### Register a lead and its children <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/register_tree.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{
+  type Config, type Definition, add_child, add_registration, create_registration,
+}
+
+pub fn register_tree(
+  config: Config(services),
+  lead: AgentBinding(services, String, String),
+  text: Definition(String, String),
+  helper: AgentBinding(services, Int, Int),
+  numbers: Definition(Int, Int),
+) -> Config(services) {
+  let child = create_registration(helper, definition: numbers)
+  let tree = create_registration(lead, definition: text) |> add_child(child)
+  add_registration(config, tree)
+}
+```
+
+Build a registration for each managed agent with its own typed binding and definition. Attach a child with `add_child` before adding the root to the configuration. Children can have their own children. All share the service type. Their inputs and outputs can differ.
+
+Call `validate_config` or pass the configuration to the runtime. Validation checks every node against the other active names and references in this scope. Keep earlier versions available with `add_historical_agent` for exact recovery. A historical entry is absent from active routing. Registration neither schedules work nor grants permission to delegate.
+
 ### Look up an active version <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/current_pin.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
@@ -3053,7 +3078,7 @@ pub fn read_run(
 }
 ```
 
-Read output from a snapshot the caller is authorized to see. Pass its scoped registry and the trusted binding and definition used at registration. `get_output` checks that the producing pin is installed and matches the binding and version. Keep the exact locally registered binding and definition. The BEAM checks the registered callback and captured values before decoding. A replacement codec with the same version is refused. On restart register the proper version locally and resolve its pin again. Keep historical registrations available when a fork or a handoff still refers to them.
+Read output from a snapshot the caller is authorized to see. Pass its scoped registry and the trusted binding and definition used at registration. `get_output` checks that the producing pin is installed and matches the binding and version. Keep the exact locally registered binding and definition. The registry compares the actual binding and definition locally before decoding. It never compares the generated wrapper functions. A replacement codec with the same version is refused. On restart register the proper version locally and resolve its pin again. Keep historical registrations available when a fork or a handoff still refers to them.
 
 A text result is a string even if its contents look like JSON. A structured result retains its JSON type. A pending run returns `OutputPending`. A terminal run without output returns `RunFinished` with its outcome. Neither case invokes a decoder. An unavailable registration returns `DefinitionUnavailable` and a malformed value retains its `StoredOutputInvalid` decoding error.
 

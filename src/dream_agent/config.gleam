@@ -28,7 +28,7 @@ import dream_errors.{type Error}
 import gleam/dict.{type Dict, get, has_key, insert, new}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json.{type DecodeError, type Json, parse, to_string}
-import gleam/list.{map, reverse, try_fold}
+import gleam/list.{fold, map, prepend, reverse, try_fold}
 import gleam/option.{type Option, None, Some, or}
 import gleam/result.{map_error, try}
 import gleam/set.{type Set, contains}
@@ -85,6 +85,15 @@ pub opaque type Config(services) {
   )
 }
 
+/// A managed agent and its nested registrations in the same service scope.
+pub opaque type Registration(services) {
+  /// Each node captures its own typed binding and codecs.
+  Registration(
+    candidate: Candidate(services),
+    children: List(Registration(services)),
+  )
+}
+
 /// Immutable lookup tables for a single trusted scope.
 pub opaque type Registry(services) {
   /// Only an active entry can receive new work.
@@ -111,8 +120,12 @@ type Candidate(services) {
   )
 }
 
+// Existential pair for local equality only. Never decode or persist it.
+type LocalContract
+
 type Entry(services) {
   Entry(
+    contract: LocalContract,
     tools: List(Tool(services)),
     prepare: fn(String, String) ->
       Result(State(services, StoredOutput), Error(AgentError)),
@@ -296,7 +309,7 @@ pub fn add_agent(
   binding: AgentBinding(services, input, output),
   definition definition: Definition(input, output),
 ) -> Config(services) {
-  add_candidate(config, binding, definition, Active)
+  add_registration(config, create_registration(binding, definition:))
 }
 
 /// Retain the exact version for recovery without adding a new subscription.
@@ -342,7 +355,95 @@ pub fn add_historical_agent(
   binding: AgentBinding(services, input, output),
   definition definition: Definition(input, output),
 ) -> Config(services) {
-  add_candidate(config, binding, definition, Historical)
+  let candidate = create_candidate(binding, definition, Historical)
+  Config(..config, candidates: [candidate, ..config.candidates])
+}
+
+/// Bind an active agent to its typed storage definition before composing a tree.
+///
+/// ### Register a lead and its children <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/register_tree.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{
+///   type Config, type Definition, add_child, add_registration, create_registration,
+/// }
+///
+/// pub fn register_tree(
+///   config: Config(services),
+///   lead: AgentBinding(services, String, String),
+///   text: Definition(String, String),
+///   helper: AgentBinding(services, Int, Int),
+///   numbers: Definition(Int, Int),
+/// ) -> Config(services) {
+///   let child = create_registration(helper, definition: numbers)
+///   let tree = create_registration(lead, definition: text) |> add_child(child)
+///   add_registration(config, tree)
+/// }
+/// ```
+pub fn create_registration(
+  binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+) -> Registration(services) {
+  Registration(create_candidate(binding, definition, Active), [])
+}
+
+/// Include a child and all its descendants. No work is dispatched here.
+///
+/// ### Register a lead and its children <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/register_tree.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{
+///   type Config, type Definition, add_child, add_registration, create_registration,
+/// }
+///
+/// pub fn register_tree(
+///   config: Config(services),
+///   lead: AgentBinding(services, String, String),
+///   text: Definition(String, String),
+///   helper: AgentBinding(services, Int, Int),
+///   numbers: Definition(Int, Int),
+/// ) -> Config(services) {
+///   let child = create_registration(helper, definition: numbers)
+///   let tree = create_registration(lead, definition: text) |> add_child(child)
+///   add_registration(config, tree)
+/// }
+/// ```
+pub fn add_child(
+  parent: Registration(services),
+  child: Registration(services),
+) -> Registration(services) {
+  Registration(..parent, children: [child, ..parent.children])
+}
+
+/// Add the whole tree for validation alongside every other registration.
+///
+/// ### Register a lead and its children <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/register_tree.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{
+///   type Config, type Definition, add_child, add_registration, create_registration,
+/// }
+///
+/// pub fn register_tree(
+///   config: Config(services),
+///   lead: AgentBinding(services, String, String),
+///   text: Definition(String, String),
+///   helper: AgentBinding(services, Int, Int),
+///   numbers: Definition(Int, Int),
+/// ) -> Config(services) {
+///   let child = create_registration(helper, definition: numbers)
+///   let tree = create_registration(lead, definition: text) |> add_child(child)
+///   add_registration(config, tree)
+/// }
+/// ```
+pub fn add_registration(
+  config: Config(services),
+  tree: Registration(services),
+) -> Config(services) {
+  Config(..config, candidates: walk_registrations([tree], config.candidates))
 }
 
 /// Validate all registrations before handing a registry to a dispatcher.
@@ -824,34 +925,53 @@ pub fn require_controls(
   }
 }
 
-fn add_candidate(
-  config: Config(services),
+// Children and candidates are both accumulated in reverse insertion order.
+// Put children ahead of pending siblings in the order the harness added them.
+fn walk_registrations(
+  pending: List(Registration(services)),
+  candidates: List(Candidate(services)),
+) -> List(Candidate(services)) {
+  case pending {
+    [] -> candidates
+    [node, ..rest] ->
+      walk_registrations(fold(node.children, rest, prepend), [
+        node.candidate,
+        ..candidates
+      ])
+  }
+}
+
+fn create_candidate(
   binding: AgentBinding(services, input, output),
   definition: Definition(input, output),
   selection: Selection,
-) -> Config(services) {
-  let agent = get_agent(binding)
-  let candidate =
-    Candidate(
-      selection,
-      Pin(get_agent_ref(binding), definition.version),
-      validate_agent(agent),
-      create_entry(binding, definition),
-    )
-  Config(..config, candidates: [candidate, ..config.candidates])
+) -> Candidate(services) {
+  Candidate(
+    selection,
+    Pin(get_agent_ref(binding), definition.version),
+    validate_agent(get_agent(binding)),
+    create_entry(binding, definition),
+  )
 }
 
-// Build the same closed entry at registration and at a typed read. The
-// BEAM compares the function and its captures locally. Never persist a
-// callback or compare it with a callback from a previous deployment.
+// Keep the exact typed pair for local comparison. Inlining can produce
+// distinct callback wrappers at separate sites even for identical inputs.
+@external(erlang, "dream_agent_config_ffi", "local_contract")
+fn create_contract(
+  binding: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+) -> LocalContract
+
 fn create_entry(
   binding: AgentBinding(services, input, output),
   definition: Definition(input, output),
 ) -> Entry(services) {
   // The registry stores the heterogeneous binding and its codecs.
-  Entry(get_tools(get_agent(binding)), fn(body, reference) {
-    restore_turn(body, reference, binding, definition)
-  })
+  Entry(
+    create_contract(binding, definition),
+    get_tools(get_agent(binding)),
+    fn(body, reference) { restore_turn(body, reference, binding, definition) },
+  )
 }
 
 fn restore_turn(
@@ -971,7 +1091,7 @@ pub fn require_definition(
   definition definition: Definition(input, output),
 ) -> Result(Nil, Error(AgentError)) {
   use registered <- try(find_entry(pin, registry))
-  case registered == create_entry(binding, definition) {
+  case registered.contract == create_contract(binding, definition) {
     True -> Ok(Nil)
     False -> Error(create_error(DefinitionUnavailable))
   }

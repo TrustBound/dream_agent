@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Register a tree of agents in one configuration step. Check every active name and reference at startup and resolve historical versions separately.
 - Read a completed result with its registered agent reference, definition version and typed storage codec. **Breaking**. Exhaustive matches on `Reason` must also cover `OutputPending`.
 - **Breaking**. Run stores now supply an `assessment` field after `goal` in `Run`. Return overall and per-requirement results with independent evidence. Use `Assessment(NotAssessed, [], [])` before review.
 - Document how child attempts retain each original spending mode through server takeover.

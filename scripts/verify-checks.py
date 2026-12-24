@@ -134,6 +134,19 @@ def main():
                           'execution.get_output(run, registry, of: helper, definition:) }',
                           ["Type mismatch", "AgentBinding(Int, String, String)", "AgentBinding(Nil, String, String)"],
                           reader_imports)
+        tree_imports = "import dream_agent/config.{type Definition, type Registration, type Config}"
+        expect_type_error(copy, "a child using different services from its parent",
+                          'fn(parent: Registration(Nil), child: Registration(Int)) { '
+                          'config.add_child(parent, child) }',
+                          ["Type mismatch", "Registration(Nil)", "Registration(Int)"], tree_imports)
+        expect_type_error(copy, "a registration using different services from its configuration",
+                          'fn(scope: Config(Int), tree: Registration(Nil)) { '
+                          'config.add_registration(scope, tree) }',
+                          ["Type mismatch", "Registration(Int)", "Registration(Nil)"], tree_imports)
+        expect_type_error(copy, "an integer definition for a text child",
+                          'fn(numbers: Definition(Int, Int)) { '
+                          'config.create_registration(helper, definition: numbers) }',
+                          ["Type mismatch", "Definition(String, String)", "Definition(Int, Int)"], tree_imports)
         expect_type_error(copy, "a wait without the requested return behavior",
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.run_until(execution.create_request(agent: helper) |> execution.set_input("hello"), '
