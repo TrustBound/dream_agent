@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Install migration 43 to serialize publication decisions and save messages, deliveries and wake-ups atomically.
 - Offer a fork tool that runs a task on a separately admitted branch of permitted history.
 - Read signed Anthropic summary receipts and context edit observations with history provenance.
 - Check tool input and observations, model input and responses, and compaction with typed callbacks.
