@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Compose a team](#typed-teams) · [Share team tasks](#team-tasks) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Recover workflow observations](#workflow-observations) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Compose a team](#typed-teams) · [Share team tasks](#team-tasks) · [Team mailbox](#team-mail) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Recover workflow observations](#workflow-observations) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
 
 <a id="usage"></a>
 
@@ -4449,7 +4449,7 @@ pub fn for_lead(lead: Pin, registry: Registry(services)) -> List(TeamPlan) {
 }
 ```
 
-When admitting a new lead, use its checked pin with `get_teams` to obtain the registered plans. The member pins retain declaration order. An ordinary agent with no registered team has no plans. A different version of the lead cannot activate them. The application chooses which plans to start and checks current authority before starting any member. Enroll the resulting run IDs with `save_team` only when using the shared task list. On recovery, follow the recorded enrollment.
+When admitting a new lead, use its checked pin with `get_teams` to obtain the registered plans. The member pins retain declaration order. An ordinary agent with no registered team has no plans. A different version of the lead cannot activate them. The application chooses which plans to start and checks current authority before starting any member. Enroll the resulting run IDs with `save_team` when using shared tasks or mail. On recovery, follow the recorded enrollment.
 
 <a id="team-tasks"></a>
 
@@ -4517,6 +4517,90 @@ pub fn team_work(
 ```
 
 Use `agent_load_team_tasks` for the authorized member and team, resolving only permitted content. A pending task remains blocked until every prerequisite is completed. The dependency edges remain available after they stop blocking. A completed task keeps the original claimant. A mismatched enrollment, change receipt or task scope yields the typed conflict `TeamChanged`.
+
+<a id="team-mail"></a>
+
+## Team mailbox
+
+Use the optional `MailStore` with registered member runs. The harness authenticates the actor. Under the current tree lock, a trusted adapter checks membership, run version, ownership, application policy and access to each source. Keep the relevant authority locked until commit. Construct a fresh `agent_team_mail_grant` for that transaction, actor, purpose, sender and exact letter. Never expose the database role or accept grants from tools or models.
+
+### Post a team letter <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/team_post.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/team.{
+  type Envelope, type Letter, type MailStore, type TeamId, save_message,
+}
+import dream_errors.{type Error}
+
+pub fn team_post(
+  letter: Letter,
+  team: TeamId,
+  store: MailStore,
+) -> Result(Envelope, Error(AgentError)) {
+  save_message(letter, store, team:)
+}
+```
+
+Use migration 36 and `agent_save_team_mail`. Persist the separately removable body and authorize its exact version. Choose one action reference per intended send. Repeating the identical letter returns the original envelope. A changed revision conflicts. Send `Correspondence` to a member. When the harness parks a member as idle, identify its last output and send an `IdleReport` to the lead in the same transaction. The store verifies the original finished step, result, sender and lead. Queue work with the envelope.
+
+### Read pending team mail <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/team_inbox.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/team.{
+  type Envelope, type MailStore, type TeamId, load_messages,
+}
+import dream_errors.{type Error}
+
+pub fn team_inbox(
+  team: TeamId,
+  store: MailStore,
+) -> Result(List(Envelope), Error(AgentError)) {
+  load_messages(team, store)
+}
+```
+
+After a restart, resolve current read permissions and call `agent_load_team_mail`. Only eligible pending messages for this member appear. Reading preserves them. Keep session input ordering in the driver. On a wake-up schedule a running recipient for its next turn or resume an eligible idle member. Respect manual driving and any unrelated wait.
+
+### Record a team delivery <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/team_receive.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/team.{
+  type Envelope, type MailDelivery, type MailStore, save_delivery,
+}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn team_receive(
+  mail: Envelope,
+  store: MailStore,
+) -> Result(Option(MailDelivery), Error(AgentError)) {
+  save_delivery(mail, store)
+}
+```
+
+At the admitted turn, check the exact letter again with a fresh take grant. Commit `agent_take_team_mail` with the notice start, delivery position and consumed wake-up. A lost acknowledgement can be reconciled through `agent_team_deliveries` and the journal. Finish the committed step through `agent_finish_step` in a subsequent transaction. An empty result means this call consumed nothing.
+
+### Read an authorized team notice <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/team_notice.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/message.{type UserPart}
+import dream_agent/team.{type MailDelivery, type MailStore, load_notice}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn team_notice(
+  receipt: MailDelivery,
+  store: MailStore,
+) -> Result(Option(UserPart), Error(AgentError)) {
+  load_notice(receipt, store)
+}
+```
+
+For live use and replay, the content callback verifies the exact recorded delivery, audience and source before resolving its body. Return `None` for removed content. Preserve the envelope and delivery evidence. Return an error on a failed authority check. Keep the resulting `Notice` as untrusted peer data. Its sender label is derived from the sending run ID.
 
 <a id="background-reports"></a>
 

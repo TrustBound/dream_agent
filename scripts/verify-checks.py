@@ -184,6 +184,18 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a run substituted for an idle report session",
+                          'IdleReport(RunId(nil), 1)', ["Type mismatch", "RunId", "SessionId"],
+                          "import dream_agent/team.{IdleReport}\n"
+                          "import dream_agent/identity.{RunId}")
+        expect_type_error(copy, "a task body substituted for team mail",
+                          'fn(letter: Letter) { Letter(..letter, body: TaskBody(nil)) }',
+                          ["Type mismatch", "TaskBody", "MailBody"],
+                          "import dream_agent/team.{type Letter, Letter, TaskBody}")
+        expect_type_error(copy, "an envelope substituted for a committed delivery",
+                          'fn(mail: Envelope, store: MailStore) { load_notice(mail, store) }',
+                          ["Type mismatch", "Envelope", "MailDelivery"],
+                          "import dream_agent/team.{type Envelope, type MailStore, load_notice}")
         expect_type_error(copy, "a display name used as a team member",
                           'team(name: "desk", lead: definition) |> add_member("worker")',
                           ["Type mismatch", "Agent", "String"],
