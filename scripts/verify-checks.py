@@ -124,6 +124,14 @@ def main():
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.start_run(execution.create_request(agent: helper), commands, by: Principal("lee", "lab", [])) }',
                           ["Type mismatch", "RunRequest", "RequestDraft"], command_imports)
+        expect_type_error(copy, "an untyped guardrail verdict",
+                          'input_guardrail(name: "check", check: fn(_) { True })',
+                          ["Type mismatch", "Verdict", "Bool"],
+                          "import dream_agent/guardrail.{input_guardrail}")
+        expect_type_error(copy, "a draft event used as a final display value",
+                          'create_checked_text(definition, DraftDelta("fragment"))',
+                          ["Type mismatch", "Diagnostic", "String"],
+                          "import dream_agent/event.{DraftDelta, create_checked_text}")
         expect_type_error(copy, "a model name substituted for a judge model",
                           'judge(name: "clarity", model: "model", rubric: "Explain why")',
                           ["Type mismatch", "Model", "String"],

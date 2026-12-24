@@ -6,13 +6,21 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{MissingExecution}
+import dream_agent/guardrail.{
+  type Content, type Guardrail, type Verdict, InputGuardrail, InputText,
+  OutputGuardrail, OutputText, Pass, Trip,
+}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
-import dream_agent/outcome.{AmbiguousAgent, ConfigInvalid, UnknownAgent}
+import dream_agent/outcome.{
+  type Reason, AmbiguousAgent, ConfigInvalid, GuardrailCrashed,
+  GuardrailRejected, UnknownAgent,
+}
 import dream_agent/provider.{type Model, type ToolDefinition}
 import dream_agent/schema.{type Schema, parse_input, schema_to_json}
 import dream_agent/tool.{type Tool, get_definition}
 import dream_agent/topic.{type Topic, create_completion}
 import dream_errors.{type Error}
+import gleam/dynamic.{type Dynamic}
 import gleam/function.{identity}
 import gleam/json.{type Json}
 import gleam/list.{any, filter, reverse, try_map}
@@ -29,6 +37,7 @@ pub opaque type Agent(services, input, output) {
     tools: List(Tool(services)),
     compactions: List(Compaction),
     handoffs: List(Route),
+    guardrails: List(Guardrail),
     describe: Option(fn(input) -> String),
     reader: Option(Reader(output)),
   )
@@ -84,7 +93,7 @@ pub opaque type AgentBinding(services, input, output) {
 /// }
 /// ```
 pub fn agent(name name: String) -> Agent(services, input, input) {
-  Agent(name, None, [], [], [], [], None, None)
+  Agent(name, None, [], [], [], [], [], None, None)
 }
 
 /// Add a model-input transformation. The driver applies these rules in order.
@@ -600,6 +609,71 @@ pub fn validate_agent(
   ))
 }
 
+/// Register an input or output check. Checks run in declaration order.
+///
+/// ### Check incoming requests and outgoing replies <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/guarded_agent.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, add_guardrail, agent, model}
+/// import dream_agent/guardrail.{
+///   type Verdict, Pass, Trip, input_guardrail, output_guardrail,
+/// }
+/// import dream_agent/provider.{type Model}
+/// import gleam/string.{contains}
+///
+/// pub fn guarded_agent(selected: Model) -> Agent(Nil, String, String) {
+///   agent(name: "help")
+///   |> model(selected)
+///   |> add_guardrail(input_guardrail(name: "credentials", check: check_request))
+///   |> add_guardrail(output_guardrail(name: "links", check: check_reply))
+/// }
+///
+/// fn check_request(text: String) -> Verdict {
+///   case contains(text, "api_key=") {
+///     True -> Trip("Remove credentials")
+///     False -> Pass
+///   }
+/// }
+///
+/// fn check_reply(text: String) -> Verdict {
+///   case contains(text, "internal.example") {
+///     True -> Trip("Private link")
+///     False -> Pass
+///   }
+/// }
+/// ```
+pub fn add_guardrail(
+  agent: Agent(services, input, output),
+  guardrail: Guardrail,
+) -> Agent(services, input, output) {
+  Agent(..agent, guardrails: [guardrail, ..agent.guardrails])
+}
+
+/// Recheck an effective value after a rewrite or before releasing stored content.
+/// The turn engine already checks each formatted input and assembled reply.
+///
+/// ### Validate the effective input after a rewrite <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_rewrite.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, validate_content}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/guardrail.{InputText}
+/// import dream_errors.{type Error}
+///
+/// pub fn check_rewrite(
+///   agent: Agent(services, input, output),
+///   text: String,
+/// ) -> Result(Nil, Error(AgentError)) {
+///   validate_content(agent, InputText(text))
+/// }
+/// ```
+pub fn validate_content(
+  agent: Agent(services, input, output),
+  content: Content,
+) -> Result(Nil, Error(AgentError)) {
+  walk_guardrails(reverse(agent.guardrails), content, agent.name)
+}
+
 /// Apply the input description explicitly. Keep the result out of public feeds
 /// until the harness checks what this audience can see.
 ///
@@ -622,7 +696,7 @@ pub fn format_input(
   value: input,
 ) -> Result(String, Error(AgentError)) {
   case agent.model, agent.describe {
-    Some(_), Some(describe) -> Ok(describe(value))
+    Some(_), Some(describe) -> validate_formatted_input(agent, describe(value))
     _, _ -> Error(create_missing_execution(agent.name))
   }
 }
@@ -649,8 +723,72 @@ pub fn parse_output(
   answer: String,
 ) -> Result(output, Error(AgentError)) {
   use reader <- try(require_reader(agent))
+  use Nil <- try(validate_content(agent, OutputText(answer)))
   reader.parse(answer)
 }
+
+fn validate_formatted_input(
+  agent: Agent(services, input, output),
+  text: String,
+) -> Result(String, Error(AgentError)) {
+  use Nil <- try(validate_content(agent, InputText(text)))
+  Ok(text)
+}
+
+fn walk_guardrails(
+  rules: List(Guardrail),
+  content: Content,
+  agent: String,
+) -> Result(Nil, Error(AgentError)) {
+  case rules {
+    [] -> Ok(Nil)
+    [rule, ..rest] -> {
+      use Nil <- try(run_guardrail(rule, content, agent))
+      walk_guardrails(rest, content, agent)
+    }
+  }
+}
+
+fn run_guardrail(
+  rule: Guardrail,
+  content: Content,
+  agent: String,
+) -> Result(Nil, Error(AgentError)) {
+  case rule, content {
+    InputGuardrail(name, check), InputText(text)
+    | OutputGuardrail(name, check), OutputText(text)
+    -> handle_verdict(run_check(apply_check, text, check), agent, name)
+    _, _ -> Ok(Nil)
+  }
+}
+
+fn apply_check(text: String, check: fn(String) -> Verdict) -> Verdict {
+  check(text)
+}
+
+fn handle_verdict(
+  result: Result(Verdict, Dynamic),
+  agent: String,
+  name: String,
+) -> Result(Nil, Error(AgentError)) {
+  case result {
+    Ok(Pass) -> Ok(Nil)
+    Ok(Trip(reason)) ->
+      Error(create_trip(agent, GuardrailRejected(name, reason)))
+    Error(cause) -> Error(create_trip(agent, GuardrailCrashed(name, cause)))
+  }
+}
+
+fn create_trip(agent: String, reason: Reason) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(None, Some(agent), reason))
+}
+
+@external(erlang, "dream_agent_hook_ffi", "run")
+fn run_check(
+  apply: fn(String, fn(String) -> Verdict) -> Verdict,
+  text: String,
+  check: fn(String) -> Verdict,
+) -> Result(Verdict, Dynamic)
 
 fn get_destination(route: Route) -> Destination {
   route.destination

@@ -27,6 +27,7 @@ import dream_agent/event_test
 import dream_agent/execution_test
 import dream_agent/exposure_test
 import dream_agent/gate_test
+import dream_agent/guardrail_test
 import dream_agent/handoff_test
 import dream_agent/history_test
 import dream_agent/limit_test
@@ -100,6 +101,7 @@ pub fn main() {
     provider_test.tests(),
     event_stream_test.tests(),
     gate_test.tests(),
+    guardrail_test.tests(),
     handoff_test.tests(),
     history_test.tests(),
     subagent_test.tests(),

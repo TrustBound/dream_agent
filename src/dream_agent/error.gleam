@@ -13,24 +13,25 @@ import dream_agent/failure.{
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
-  AmbiguousAgent, AmbiguousToolCalls, AnswerInvalid, AnswerRefused,
+  type Outcome, AmbiguousAgent, AmbiguousToolCalls, AnswerInvalid, AnswerRefused,
   AttemptConflict, AttemptNotFound, BudgetChanged, BudgetNotSet, BudgetReached,
   ConfigInvalid, ContentRemoved, CopyFailed, CrashThresholdReached,
   DecisionChanged, DecisionClosed, DecisionNotFound, DefinitionUnavailable,
-  EditDoesNotFit, ExposureUnbounded, FeedMismatch, HistoryDenied,
-  InvalidAllowance, InvalidRateHeader, InvalidStepReply, InvalidUsage,
-  IsolationFailed, LimitReached, MessageInvalid, MigrationConflict,
-  ModelStepMismatch, ModelStepUnavailable, OutputPending, OwnershipLost,
-  PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped, PriceNotSet,
-  ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
-  RealModelCallRefused, ReceiptConflict, RecordingMismatch, RepeatedRateHeader,
-  RunChanged, RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
-  RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
-  SubscriberUnavailable, ToolBindingMismatch, ToolRunnerFailed, UnknownAgent,
-  UnknownProvider,
+  EditDoesNotFit, ExposureUnbounded, FeedMismatch, GuardrailCrashed,
+  GuardrailRejected, HistoryDenied, InvalidAllowance, InvalidRateHeader,
+  InvalidStepReply, InvalidUsage, IsolationFailed, LimitReached, MessageInvalid,
+  MigrationConflict, ModelStepMismatch, ModelStepUnavailable, OutputPending,
+  OwnershipLost, PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped,
+  PriceNotSet, ProviderFailed, ProviderGateMissing, ProviderGateStopped,
+  ProviderTurnClosed, RealModelCallRefused, ReceiptConflict, RecordingMismatch,
+  RepeatedRateHeader, RunChanged, RunFinished, RunNotFound, RuntimeNotFound,
+  RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid,
+  StoredOutputInvalid, SubscriberUnavailable, ToolBindingMismatch,
+  ToolRunnerFailed, TrippedGuardrail, UnknownAgent, UnknownProvider,
 }
 import dream_errors.{
-  type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
+  type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_cause,
+  get_message,
 }
 import gleam/option.{type Option}
 
@@ -62,6 +63,8 @@ pub type Reason =
 /// ```
 pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
   case error.reason {
+    GuardrailRejected(_, _) -> Invalid("Guardrail rejected content", error)
+    GuardrailCrashed(_, _) -> Failed("Guardrail check failed", error)
     InvalidRateHeader(_, _) -> Invalid("Invalid rate header", error)
     RepeatedRateHeader(_, _) -> Invalid("Repeated rate header", error)
     InvalidAllowance -> Invalid("Invalid stated allowance", error)
@@ -189,6 +192,43 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
 /// ```
 pub fn format_error(error: AgentError) -> String {
   agent_error_to_dream_error(error) |> get_message
+}
+
+/// Convert a rejected or crashed check to a terminal guardrail outcome.
+/// Preserve all other errors for the caller. Publish only the outcome summary.
+///
+/// ### Release a checked reply or a safe disposition <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/display_reply.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent}
+/// import dream_agent/error.{type AgentError, handle_tripwire}
+/// import dream_agent/event.{type Update, RunFinished, create_checked_text}
+/// import dream_agent/outcome.{outcome_to_summary}
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn display_reply(
+///   agent: Agent(services, input, output),
+///   text: String,
+/// ) -> Result(Update, Error(AgentError)) {
+///   case create_checked_text(agent, text) {
+///     Ok(update) -> Ok(update)
+///     Error(problem) -> {
+///       use outcome <- try(handle_tripwire(problem))
+///       Ok(RunFinished(outcome_to_summary(outcome)))
+///     }
+///   }
+/// }
+/// ```
+pub fn handle_tripwire(
+  problem: Error(AgentError),
+) -> Result(Outcome, Error(AgentError)) {
+  case get_cause(problem).reason {
+    GuardrailRejected(name, reason) -> Ok(TrippedGuardrail(name, reason))
+    GuardrailCrashed(name, _) ->
+      Ok(TrippedGuardrail(name, "Guardrail check failed"))
+    _ -> Error(problem)
+  }
 }
 
 fn provider_failure_to_error(

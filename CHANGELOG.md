@@ -8,6 +8,7 @@
 
 ### Added
 
+- Add named input and output guardrails, `validate_content` for rewrites, `create_checked_text` for display and `handle_tripwire` for terminal outcomes. Match the new `GuardrailRejected` and `GuardrailCrashed` reasons in exhaustive handlers.
 - Score checked outputs with a named model and rubric using `judge` and `run_judged_evaluation`. Retain input references, reasons and typed judge failures separately from execution and goal assessment.
 - Set readers on a ready request. Add `Run.audience` and `Submission.readers`, keep the required people through delegation and handoff, and check shared history and audit access. Migration 28 stores tree audiences.
 - Declare handoffs by agent value. Transfer a managed run under current authority with a fresh history view for the receiving audience. Preserve the session, speakers and pending order.

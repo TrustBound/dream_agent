@@ -163,6 +163,10 @@ pub type AnswerRefusal {
 
 /// The typed cause retained when an operation fails.
 pub type Reason {
+  /// A named check rejected the effective input or output. Keep the reason private.
+  GuardrailRejected(name: String, reason: String)
+  /// Preserve a check failure for authorized diagnostics only.
+  GuardrailCrashed(name: String, cause: Dynamic)
   /// A recognized rate header could not be decoded.
   InvalidRateHeader(scope: String, name: String)
   /// The adapter supplied conflicting occurrences of a single-valued header.
