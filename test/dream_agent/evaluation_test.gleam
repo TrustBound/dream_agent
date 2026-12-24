@@ -4,12 +4,14 @@ import dream_access.{type AgentRef, create_agent_ref}
 import dream_agent/config.{Pin}
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/evaluation.{
-  type Comparison, type Judge, type JudgeInput, type Observation, type Score,
-  CaseResult, Expectation, Judge, JudgeFailed, JudgeInput, JudgedCase,
-  JudgedReport, NoOutput, Observation, Report, Score, Scored, add_case, dataset,
-  run_evaluation, run_judged_evaluation,
+  type Comparison, type Judge, type JudgeInput, type LiveEvaluation,
+  type LiveSource, type Observation, type Score, CaseResult, ChangedSource,
+  Evaluated, Excluded, Expectation, Judge, JudgeFailed, JudgeInput, JudgedCase,
+  JudgedReport, LiveEvaluation, LiveSource, NoOutput, Observation, Report, Score,
+  Scored, UnavailableSource, add_case, dataset, run_evaluation,
+  run_judged_evaluation,
 }
-import dream_agent/execution.{ReaderId, Run, RunAudience, SharedOrder}
+import dream_agent/execution.{type Run, ReaderId, Run, RunAudience, SharedOrder}
 import dream_agent/goal.{
   type Assessment, type GoalResult, Achieved, Assessment, EvidenceRef, GoalRef,
   NotAssessed, PartiallyAchieved, RequirementRef, RequirementResult, Unknown,
@@ -17,8 +19,9 @@ import dream_agent/goal.{
 }
 import dream_agent/identity.{DefinitionVersion, RunId, RunVersion, SessionId}
 import dream_agent/outcome.{
-  type RunStatus, Automatic, Completed, ExecutionCompleted, ExecutionFailed,
-  Failed, Finished, JsonOutput, OwnershipLost, Ready, RunNotFound, TextOutput,
+  type Output, type RunStatus, Automatic, Completed, ExecutionCompleted,
+  ExecutionFailed, Failed, Finished, JsonOutput, OwnershipLost, Ready,
+  RunNotFound, TextOutput,
 }
 import dream_agent/provider.{type Model, Model, ModelOptions}
 import dream_errors.{type Error, Invalid, NotFound, Unavailable}
@@ -26,10 +29,12 @@ import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{type Uuid, max, nil}
+import gleam/erlang/process.{new_subject, receive_forever, send}
 import gleam/json.{string, to_string}
 import gleam/option.{None, Some}
 import snippets/evaluate_refunds.{evaluate_refunds}
 
+import snippets/live_score.{score_live_run}
 import snippets/score_reply.{score_reply}
 
 type JudgeFault {
@@ -45,6 +50,204 @@ type Order {
 
 pub fn tests() -> TestSuite {
   describe("Dataset comparisons", [
+    it(
+      "keep restricted content out of the judge even if the result is ignored",
+      fn() {
+        // Arrange
+        let signals = new_subject()
+        let plan =
+          LiveEvaluation(..live_plan(), score: fn(_, _, _, _) {
+            send(signals, "judge")
+            Ok(Score(True, "unexpected disclosure"))
+          })
+        let excluded =
+          LiveEvaluation(..plan, select: fn(_) { False }, authorize: fn(_, _) {
+            send(signals, "read")
+            Ok(live_run())
+          })
+        let denied =
+          LiveEvaluation(..plan, authorize: fn(_, _) { Error(missing()) })
+        let changed =
+          LiveEvaluation(..plan, authorize: fn(_, _) {
+            Ok(Run(..live_run(), version: RunVersion(nil)))
+          })
+        // Act
+        let _excluded = score_live_run(live_source(), excluded)
+        let _denied = score_live_run(live_source(), denied)
+        let _changed = score_live_run(live_source(), changed)
+        send(signals, "complete")
+        let actual = receive_forever(signals)
+        // Assert
+        actual
+        |> should
+        |> be_equal("complete")
+        |> or_fail_with("Expected no excluded read or unauthorized score")
+      },
+    ),
+
+    it(
+      "score a checked output under the evaluation budget and preserve its origin",
+      fn() {
+        // Arrange
+        let source = live_source()
+        let plan = live_plan()
+        // Act
+        let actual = score_live_run(source, plan)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Evaluated(
+          source,
+          reviewer(),
+          Scored(Score(False, "No explanation")),
+        ))
+        |> or_fail_with(
+          "Expected live sampling to score a checked output under the evaluation budget and preserve its origin",
+        )
+      },
+    ),
+    it("exclude an unselected candidate before reading its content", fn() {
+      // Arrange
+      let source = live_source()
+      let plan =
+        LiveEvaluation(
+          ..live_plan(),
+          select: fn(_) { False },
+          authorize: fn(_, _) { Error(missing()) },
+        )
+      // Act
+      let actual = score_live_run(source, plan)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Excluded)
+      |> or_fail_with(
+        "Expected live sampling to exclude an unselected candidate before reading its content",
+      )
+    }),
+    it("retain an authorization failure without asking the judge", fn() {
+      // Arrange
+      let source = live_source()
+      let plan =
+        LiveEvaluation(..live_plan(), authorize: fn(_, _) { Error(missing()) })
+      // Act
+      let actual = score_live_run(source, plan)
+      // Assert
+      actual
+      |> should
+      |> be_equal(UnavailableSource(missing()))
+      |> or_fail_with(
+        "Expected live sampling to retain an authorization failure without asking the judge",
+      )
+    }),
+    it("withhold a mismatched organization from the live judge", fn() {
+      // Arrange
+      let source = live_source()
+      let plan =
+        LiveEvaluation(..live_plan(), authorize: fn(_, _) {
+          Ok(Run(..live_run(), organization: "foreign"))
+        })
+      // Act
+      let actual = score_live_run(source, plan)
+      // Assert
+      actual
+      |> should
+      |> be_equal(ChangedSource)
+      |> or_fail_with(
+        "Expected live sampling to withhold a mismatched organization from the live judge",
+      )
+    }),
+    it("withhold a mismatched run from the live judge", fn() {
+      // Arrange
+      let source = live_source()
+      let plan =
+        LiveEvaluation(..live_plan(), authorize: fn(_, _) {
+          Ok(Run(..live_run(), id: RunId(max)))
+        })
+      // Act
+      let actual = score_live_run(source, plan)
+      // Assert
+      actual
+      |> should
+      |> be_equal(ChangedSource)
+      |> or_fail_with(
+        "Expected live sampling to withhold a mismatched run from the live judge",
+      )
+    }),
+    it("withhold a mismatched version from the live judge", fn() {
+      // Arrange
+      let source = live_source()
+      let plan =
+        LiveEvaluation(..live_plan(), authorize: fn(_, _) {
+          Ok(Run(..live_run(), version: RunVersion(nil)))
+        })
+      // Act
+      let actual = score_live_run(source, plan)
+      // Assert
+      actual
+      |> should
+      |> be_equal(ChangedSource)
+      |> or_fail_with(
+        "Expected live sampling to withhold a mismatched version from the live judge",
+      )
+    }),
+    it("withhold a mismatched definition from the live judge", fn() {
+      // Arrange
+      let source = live_source()
+      let plan =
+        LiveEvaluation(..live_plan(), authorize: fn(_, _) {
+          Ok(
+            Run(
+              ..live_run(),
+              pin: Pin(create_agent_ref(nil), DefinitionVersion("other")),
+            ),
+          )
+        })
+      // Act
+      let actual = score_live_run(source, plan)
+      // Assert
+      actual
+      |> should
+      |> be_equal(ChangedSource)
+      |> or_fail_with(
+        "Expected live sampling to withhold a mismatched definition from the live judge",
+      )
+    }),
+    it("skip a live run with no completed output", fn() {
+      // Arrange
+      let source = live_source()
+      let plan =
+        LiveEvaluation(..live_plan(), authorize: fn(_, _) {
+          Ok(Run(..live_run(), status: Ready))
+        })
+      // Act
+      let actual = score_live_run(source, plan)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Evaluated(source, reviewer(), NoOutput))
+      |> or_fail_with(
+        "Expected live sampling to skip a live run with no completed output",
+      )
+    }),
+    it("keep a judge error separate from the original run", fn() {
+      // Arrange
+      let source = live_source()
+      let plan = LiveEvaluation(..live_plan(), budget: FirstOrder)
+      // Act
+      let actual = score_live_run(source, plan)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Evaluated(
+        source,
+        reviewer(),
+        JudgeFailed(Invalid("Unexpected source or budget", UnexpectedRequest)),
+      ))
+      |> or_fail_with(
+        "Expected live sampling to keep a judge error separate from the original run",
+      )
+    }),
     it(
       "score a completed refusal to refund independently of the unmet goal",
       fn() {
@@ -609,5 +812,57 @@ fn run_script(
   case #(selected, request) == #(reviewer(), expected) {
     True -> Ok(Score(False, "No explanation"))
     False -> Error(Invalid("Unexpected judge or input", UnexpectedRequest))
+  }
+}
+
+fn live_source() -> LiveSource {
+  LiveSource(
+    "lab",
+    RunId(nil),
+    RunVersion(max),
+    Pin(create_agent_ref(max), DefinitionVersion("original")),
+  )
+}
+
+fn live_run() -> Run {
+  record(
+    nil,
+    Finished(Completed(TextOutput("No refund issued"))),
+    Assessment(Unmet, [], [EvidenceRef(nil)]),
+  ).run
+}
+
+fn live_plan() -> LiveEvaluation(Order, Bool, JudgeFault) {
+  LiveEvaluation(
+    reviewer(),
+    SecondOrder,
+    fn(_) { True },
+    authorize_live,
+    score_checked,
+  )
+}
+
+fn authorize_live(
+  source: LiveSource,
+  judge: Judge,
+) -> Result(Run, Error(AgentError)) {
+  case #(source, judge) == #(live_source(), reviewer()) {
+    True -> Ok(live_run())
+    False -> Error(missing())
+  }
+}
+
+fn score_checked(
+  budget: Order,
+  judge: Judge,
+  source: LiveSource,
+  output: Output,
+) -> Result(Score(Bool), Error(JudgeFault)) {
+  case
+    #(budget, judge, source, output)
+    == #(SecondOrder, reviewer(), live_source(), TextOutput("No refund issued"))
+  {
+    True -> Ok(Score(False, "No explanation"))
+    False -> Error(Invalid("Unexpected source or budget", UnexpectedRequest))
   }
 }

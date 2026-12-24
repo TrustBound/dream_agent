@@ -143,6 +143,38 @@ pub type Rating(value, failure) {
   JudgeFailed(error: Error(failure))
 }
 
+/// Immutable coordinates from a committed live run. Carry no message content.
+pub type LiveSource {
+  /// Capture the exact agent definition and run version when selecting work.
+  LiveSource(organization: String, run: RunId, version: RunVersion, pin: Pin)
+}
+
+/// The harness selects work before any protected output is read.
+pub type LiveEvaluation(budget, value, failure) {
+  /// Authorize the judge and load a checked snapshot in the same scoped read.
+  /// The scoring adapter admits and reconciles work against its own budget.
+  LiveEvaluation(
+    judge: Judge,
+    budget: budget,
+    select: fn(LiveSource) -> Bool,
+    authorize: fn(LiveSource, Judge) -> Result(Run, Error(AgentError)),
+    score: fn(budget, Judge, LiveSource, Output) ->
+      Result(Score(value), Error(failure)),
+  )
+}
+
+/// Private result of processing a live evaluation candidate.
+pub type LiveResult(value, failure) {
+  /// The selection policy declined the candidate before lookup.
+  Excluded
+  /// The authorized store could not supply the requested snapshot.
+  UnavailableSource(reason: Error(AgentError))
+  /// A different tenant, run, revision or definition was returned.
+  ChangedSource
+  /// A source with no checked output produces NoOutput and skips the judge.
+  Evaluated(source: LiveSource, judge: Judge, rating: Rating(value, failure))
+}
+
 type Scoring(input, reference, evaluator, value, failure) {
   Scoring(
     dataset: String,
@@ -371,6 +403,82 @@ pub fn run_judged_evaluation(
   let scoring = Scoring(dataset.name, reviewer, observe, identify, score)
   let cases = walk_cases(reverse(dataset.cases), scoring, run_judged_case, [])
   JudgedReport(dataset.name, reviewer, cases)
+}
+
+/// Process a live candidate outside its execution loop. Apply the caller's selection
+/// before the scoped read. Never pass an unmatched snapshot to the scoring adapter.
+///
+/// ### Score an authorized live run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/live_score.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/evaluation.{
+///   type LiveEvaluation, type LiveResult, type LiveSource, run_sampled_evaluation,
+/// }
+///
+/// pub fn score_live_run(
+///   source: LiveSource,
+///   plan: LiveEvaluation(budget, value, failure),
+/// ) -> LiveResult(value, failure) {
+///   run_sampled_evaluation(source, plan)
+/// }
+/// ```
+pub fn run_sampled_evaluation(
+  source: LiveSource,
+  evaluation: LiveEvaluation(budget, value, failure),
+) -> LiveResult(value, failure) {
+  case evaluation.select(source) {
+    False -> Excluded
+    True -> authorize_sample(source, evaluation)
+  }
+}
+
+fn authorize_sample(
+  source: LiveSource,
+  evaluation: LiveEvaluation(budget, value, failure),
+) -> LiveResult(value, failure) {
+  case evaluation.authorize(source, evaluation.judge) {
+    Error(reason) -> UnavailableSource(reason)
+    Ok(run) -> match_source(source, evaluation, run)
+  }
+}
+
+fn match_source(
+  source: LiveSource,
+  evaluation: LiveEvaluation(budget, value, failure),
+  run: Run,
+) -> LiveResult(value, failure) {
+  let actual = LiveSource(run.organization, run.id, run.version, run.pin)
+  case actual == source {
+    False -> ChangedSource
+    True ->
+      Evaluated(
+        source,
+        evaluation.judge,
+        get_rating(source, evaluation, run.status),
+      )
+  }
+}
+
+fn get_rating(
+  source: LiveSource,
+  evaluation: LiveEvaluation(budget, value, failure),
+  status: RunStatus,
+) -> Rating(value, failure) {
+  case status {
+    Finished(Completed(output)) -> run_live_judge(source, evaluation, output)
+    _ -> NoOutput
+  }
+}
+
+fn run_live_judge(
+  source: LiveSource,
+  evaluation: LiveEvaluation(budget, value, failure),
+  output: Output,
+) -> Rating(value, failure) {
+  case evaluation.score(evaluation.budget, evaluation.judge, source, output) {
+    Ok(score) -> Scored(score)
+    Error(reason) -> JudgeFailed(reason)
+  }
 }
 
 fn walk_cases(

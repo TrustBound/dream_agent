@@ -398,6 +398,16 @@ def main():
                           'create_checked_text(definition, DraftDelta("fragment"))',
                           ["Type mismatch", "Diagnostic", "String"],
                           "import dream_agent/event.{DraftDelta, create_checked_text}")
+        expect_type_error(copy, "a content-bearing run passed to live selection",
+                          'fn(run: execution.Run, plan: LiveEvaluation(Nil, Bool, Nil)) { run_sampled_evaluation(run, plan) }',
+                          ["Type mismatch", "LiveSource", "Run"],
+                          "import dream_agent/evaluation.{type LiveEvaluation, run_sampled_evaluation}")
+        expect_type_error(copy, "a session substituted for a live source version",
+                          'fn(pin: Pin) { LiveSource("lab", RunId(nil), SessionId(nil), pin) }',
+                          ["Type mismatch", "SessionId", "RunVersion"],
+                          "import dream_agent/evaluation.{LiveSource}\n"
+                          "import dream_agent/config.{type Pin}\n"
+                          "import dream_agent/identity.{RunId, SessionId}")
         expect_type_error(copy, "a model name substituted for a judge model",
                           'judge(name: "clarity", model: "model", rubric: "Explain why")',
                           ["Type mismatch", "Model", "String"],

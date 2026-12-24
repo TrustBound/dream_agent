@@ -8,6 +8,7 @@
 
 ### Added
 
+- Score selected live runs after a scoped read and record independent score references with migration 42.
 - Initialize legacy MCP connections and send reviewed responses on the originating connection. Handle new protocol states and incoming elicitation requests in exhaustive matches.
 - Install migration 41 to default new sessions to shared input ordering and preserve the session choice across agent handoffs.
 - Install migration 40 for transactional cancellation, explicit resume and correlated tool evidence. Grant journal writers read access to `agent_run_controls` in the migration transaction before writers resume.
