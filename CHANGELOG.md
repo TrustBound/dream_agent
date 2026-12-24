@@ -8,6 +8,7 @@
 
 ### Added
 
+- Read a completed result with its registered agent reference, definition version and typed storage codec. **Breaking**. Exhaustive matches on `Reason` must also cover `OutputPending`.
 - **Breaking**. Run stores now supply an `assessment` field after `goal` in `Run`. Return overall and per-requirement results with independent evidence. Use `Assessment(NotAssessed, [], [])` before review.
 - Document how child attempts retain each original spending mode through server takeover.
 - Explain how to distinguish missing budgets at acceptance from missing prices at model admission.

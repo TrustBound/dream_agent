@@ -5,8 +5,9 @@ import dream_access.{type Principal}
 import dream_agent/action.{type ActionRef}
 import dream_agent/agent.{type AgentBinding, get_agent_ref}
 import dream_agent/config.{
-  type Controls, type Pin, type Registry, create_controls, find_active_pin,
-  find_tools, require_controls,
+  type Controls, type Definition, type Pin, type Registry, StoredOutput,
+  create_controls, deserialize_output, find_active_pin, find_tools,
+  require_controls, require_definition,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
@@ -21,15 +22,16 @@ import dream_agent/limit.{
 import dream_agent/message.{type ResultPart, type UserPart}
 import dream_agent/outcome.{
   type Driver, type Output, type Reason, type RunStatus, type StepKind,
-  Automatic, EditDoesNotFit, Finished, Manual, ModelCallStep, Ready, RunChanged,
-  RunFinished, RunNotFound, Running, ToolBindingMismatch, ToolCallStep,
-  UserMessageStep, Waiting, WorkflowStep,
+  Automatic, Completed, EditDoesNotFit, Finished, JsonOutput, Manual,
+  ModelCallStep, OutputPending, Ready, RunChanged, RunFinished, RunNotFound,
+  Running, TextOutput, ToolBindingMismatch, ToolCallStep, UserMessageStep,
+  Waiting, WorkflowStep,
 }
 import dream_agent/provider.{type ToolDefinition}
 import dream_agent/tool.{type Tool, get_definition}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
-import gleam/json.{type Json}
+import gleam/json.{type Json, string, to_string}
 import gleam/list.{append, contains, reverse, try_map}
 import gleam/option.{type Option, None, Some, unwrap}
 import gleam/result.{try}
@@ -738,6 +740,44 @@ pub fn load_run(
   }
 }
 
+/// Read the completed result of an authorized snapshot. Use the trusted
+/// binding and codec registered for the producing version, even after a
+/// handoff. The caller controls registry scope and access to stored content.
+/// An execution result is independent of the assessment.
+///
+/// ### Decode a completed result with its producing definition <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/read_typed_output.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition, type Registry}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{type Run, get_output}
+/// import dream_errors.{type Error}
+///
+/// pub fn read_typed_output(
+///   run: Run,
+///   registry: Registry(services),
+///   binding: AgentBinding(services, input, output),
+///   definition: Definition(input, output),
+/// ) -> Result(output, Error(AgentError)) {
+///   get_output(run, registry, of: binding, definition:)
+/// }
+/// ```
+pub fn get_output(
+  run: Run,
+  registry: Registry(services),
+  of binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+) -> Result(output, Error(AgentError)) {
+  use value <- try(require_output(run))
+  use Nil <- try(require_definition(run.pin, registry, of: binding, definition:))
+  deserialize_output(
+    StoredOutput(run.pin, output_to_string(value)),
+    binding,
+    definition:,
+  )
+}
+
 /// Request one unit from a manual snapshot. The store must compare the
 /// current version and ownership again under lock before dispatch.
 ///
@@ -883,6 +923,22 @@ pub fn create_fork(
     store.store,
     ForkWrite(request.session, request.sequence, editor, request.edit),
   )
+}
+
+fn require_output(run: Run) -> Result(Output, Error(AgentError)) {
+  case run.status {
+    Finished(Completed(value)) -> Ok(value)
+    Finished(outcome) -> Error(create_run_error(run.id, RunFinished(outcome)))
+    Ready | Running | Waiting(_) ->
+      Error(create_run_error(run.id, OutputPending))
+  }
+}
+
+fn output_to_string(value: Output) -> String {
+  case value {
+    TextOutput(text) -> to_string(string(text))
+    JsonOutput(body) -> to_string(body)
+  }
 }
 
 fn validate_edit(

@@ -190,6 +190,8 @@ pub type Reason {
   RunNotFound
   /// Decision not found.
   DecisionNotFound
+  /// The run has yet to produce a terminal result.
+  OutputPending
   /// Run already finished.
   RunFinished(outcome: Outcome)
   /// Run state changed.

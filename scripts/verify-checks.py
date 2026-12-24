@@ -114,6 +114,26 @@ def main():
         expect_type_error(copy, "a number supplied to a text request",
                           'execution.create_request(agent: helper) |> execution.set_input(42)',
                           ["Type mismatch", "String", "Int"], command_imports)
+        expect_type_error(copy, "attachments substituted for the required input",
+                          'execution.create_request(agent: helper) |> execution.add_parts([UserText("text")])',
+                          ["Type mismatch", "RunRequest", "RequestDraft"],
+                          "import dream_agent/message.{UserText}")
+        reader_imports = "import dream_agent/config.{type Registry, type Definition}"
+        expect_type_error(copy, "a result reader for a different output type",
+                          'fn(run: execution.Run, registry: Registry(Nil), definition: Definition(String, Int)) { '
+                          'execution.get_output(run, registry, of: helper, definition:) }',
+                          ["Type mismatch", "Definition(String, String)", "Definition(String, Int)"],
+                          reader_imports)
+        expect_type_error(copy, "a result reader with an incompatible input contract",
+                          'fn(run: execution.Run, registry: Registry(Nil), definition: Definition(Int, String)) { '
+                          'execution.get_output(run, registry, of: helper, definition:) }',
+                          ["Type mismatch", "Definition(String, String)", "Definition(Int, String)"],
+                          reader_imports)
+        expect_type_error(copy, "a result reader for another service registry",
+                          'fn(run: execution.Run, registry: Registry(Int), definition: Definition(String, String)) { '
+                          'execution.get_output(run, registry, of: helper, definition:) }',
+                          ["Type mismatch", "AgentBinding(Int, String, String)", "AgentBinding(Nil, String, String)"],
+                          reader_imports)
         expect_type_error(copy, "a wait without the requested return behavior",
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.run_until(execution.create_request(agent: helper) |> execution.set_input("hello"), '
