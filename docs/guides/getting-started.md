@@ -3020,6 +3020,8 @@ pub fn automatic_run(
 }
 ```
 
+Use `run_agent` when your harness hands control back to the caller at the first pause or finish. You can pass it directly as a callback taking a ready request, a command store and a principal. Use `run_agent_until` when the caller supplies the return condition. Choose `OnPauseOrFinish` for the same behavior or `OnFinish` to wait through pauses until execution ends. Neither command waits for a separate goal assessment.
+
 ### Observe the first pause or finish <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/pause_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
@@ -3045,7 +3047,7 @@ pub fn pause_run(
 import dream_access.{type Principal}
 import dream_agent/error.{type AgentError}
 import dream_agent/execution.{
-  type ReturnWhen, type Run, type RunRequest, type RunStore, run_until,
+  type ReturnWhen, type Run, type RunRequest, type RunStore, run_agent_until,
 }
 import dream_errors.{type Error}
 
@@ -3055,7 +3057,7 @@ pub fn observe_run(
   by person: Principal,
   return_when choice: ReturnWhen,
 ) -> Result(Run, Error(AgentError)) {
-  run_until(request, commands, by: person, return_when: choice)
+  run_agent_until(request, commands, by: person, return_when: choice)
 }
 ```
 

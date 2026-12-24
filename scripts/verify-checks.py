@@ -194,9 +194,16 @@ def main():
                           'ApproveAction(ActionRef(nil), AttemptId(nil))',
                           ["Type mismatch", "ActionRevision", "AttemptId"],
                           operation_imports + "\nimport dream_agent/action.{ActionRef, AttemptId}")
+        expect_type_error(copy, "a configurable wait used as an interactive driver",
+                          'fn(use_driver: fn(fn(execution.RunRequest(Nil, String, String), '
+                          'execution.RunStore(Nil, Nil, String, String), dream_access.Principal) -> '
+                          'Result(execution.Run, Error(AgentError))) -> Nil) { '
+                          'use_driver(execution.run_agent_until) }',
+                          ["Type mismatch", "ReturnWhen", "Principal"],
+                          "import dream_agent/error.{type AgentError}\nimport dream_errors.{type Error}")
         expect_type_error(copy, "a wait without the requested return behavior",
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
-                          'execution.run_until(execution.create_request(agent: helper) |> execution.set_input("hello"), '
+                          'execution.run_agent_until(execution.create_request(agent: helper) |> execution.set_input("hello"), '
                           'commands, by: Principal("lee", "lab", [])) }',
                           ["Incorrect arity", " - return_when"], command_imports)
         expect_type_error(copy, "an action tool using incompatible run services",

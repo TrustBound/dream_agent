@@ -8,6 +8,7 @@
 
 ### Added
 
+- **Breaking**. Rename `run_until` to `run_agent_until`. Keep the explicit `return_when:` argument. The three-argument `run_agent` still returns on the first pause or finish.
 - Compare execution, goal assessment and optional text separately across typed dataset cases. Preserve each evaluator and the original evidence references.
 - Check distinct managed operations with Dream Access and bind tool authority to a stable reference across display name changes.
 - Define typed, versioned topics and preserve message identity and routing across delivery. Follow completion by the producing agent’s stable reference.
