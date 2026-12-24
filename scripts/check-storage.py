@@ -262,6 +262,45 @@ def check_wakeup_listener(psql, env, support):
             verify(recovered, "3|6|6|6")
     print("Verified LISTEN before discovery, transaction rollback, empty coalesced hints, release, missed signals and reconnect")
 
+    # Leave the listening session in a transaction. PostgreSQL defers
+    # delivery until it ends. Disconnect after the answer commits.
+    with session() as interrupted:
+        listen(interrupted)
+        execute(interrupted, "BEGIN;")
+        check_competing_answers(psql, env, support)
+    check_answer_takeover(psql, env, support)
+    subprocess.run(psql, input=support + (ROOT / "test/sql/reload_consumption.sql").read_text(),
+                   text=True, env=env, check=True)
+
+
+def check_answer_takeover(psql, env, support):
+    setup = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        BEGIN ISOLATION LEVEL READ COMMITTED;
+        SELECT count(*) FROM agent_ready_wakeups() WHERE trigger_id=pg_temp.id(9421);
+    """
+    takeover = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        UPDATE agent_run_trees SET owner=pg_temp.id(402),generation=3
+          WHERE organization='red' AND root_run_id=pg_temp.id(9400);
+        SELECT pg_temp.verify((agent_take_decision_answer('red',pg_temp.id(9400),pg_temp.id(402),3,
+          pg_temp.id(9403),pg_temp.id(9430),pg_temp.id(9421),true)).answer_ref=pg_temp.id(9416),
+          'the new owner consumes the winning answer without a signal');
+    """
+    stale = """
+        SELECT pg_temp.reject($q$SELECT agent_take_decision_answer('red',pg_temp.id(9400),pg_temp.id(401),2,
+          pg_temp.id(9403),pg_temp.id(9431),pg_temp.id(9421),true)$q$,'55000');
+        SELECT pg_temp.verify((SELECT count(*)=1 AND bool_and(state='finished' AND result_ref=pg_temp.id(9416))
+          FROM agent_steps WHERE run_id=pg_temp.id(9400))
+          AND (SELECT run_version=pg_temp.id(9430) FROM agent_runs WHERE id=pg_temp.id(9400)),
+          'the stale owner cannot deliver the answer a second time');
+        COMMIT;
+    """
+    check_stale_snapshot(psql, env, setup, takeover, stale)
+    print("Verified ownership change after an interrupted decision listener")
+
 
 def check_protected_outputs(psql, env, support):
     # Only filtered, synthetic values may reach the disposable store.
@@ -627,7 +666,6 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_report.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_opening.sql").read_text())
     check_competing_decisions(psql, env, support)
-    check_competing_answers(psql, env, support)
     check_competing_park(psql, env, support)
     check_helper_admission(psql, env, support)
     check_wakeup_listener(psql, env, support)

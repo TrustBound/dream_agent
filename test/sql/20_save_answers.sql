@@ -13,7 +13,7 @@ INSERT INTO agent_runs(organization,id,session_id,agent_ref,agent_name,definitio
     limits,mode,driver)
   SELECT organization,pg_temp.id(n),pg_temp.id(n+1),agent_ref,agent_name,definition_version,
     pg_temp.id(n+2),pg_temp.id(n),0,agent_path,agent_refs,'running',started_by,started_by_roles,
-    limits,mode,driver FROM agent_runs CROSS JOIN answer_trees
+    limits,mode,CASE WHEN n=9200 THEN 'manual' ELSE driver END FROM agent_runs CROSS JOIN answer_trees
     WHERE organization='red' AND id=pg_temp.id(8200);
 INSERT INTO agent_feeds(organization,id,root_run_id) SELECT 'red',pg_temp.id(n+4),pg_temp.id(n) FROM answer_trees;
 SELECT FROM answer_trees CROSS JOIN LATERAL agent_open_decision('red',pg_temp.id(n),pg_temp.id(401),2,
