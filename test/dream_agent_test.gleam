@@ -58,6 +58,7 @@ import dream_agent/sandbox_test
 import dream_agent/schema_test.{reading}
 import dream_agent/scripted_loop_test
 import dream_agent/sharing_test
+import dream_agent/stdio_test
 import dream_agent/subagent_test
 import dream_agent/summary_test
 import dream_agent/suspension_test
@@ -118,6 +119,7 @@ pub fn main() {
     limit_test.tests(),
     managed_test.tests(),
     mcp_test.tests(),
+    stdio_test.tests(),
     message_test.tests(),
     mode_test.tests(),
     migration_test.tests(),

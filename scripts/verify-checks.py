@@ -132,6 +132,18 @@ def main():
                           'Scope("red", SessionId(nil))',
                           ["Type mismatch", "RunId", "SessionId"],
                           "import dream_agent/sandbox.{Scope}\nimport dream_agent/identity.{SessionId}")
+        expect_type_error(copy, "a stdio server without a sandbox",
+                          'stdio_server(name: "files", command: "mcp-files", arguments: [])',
+                          ["Incorrect arity", " - inside"], "import dream_agent/mcp.{stdio_server}")
+        expect_type_error(copy, "a sandbox without the stdio operation protocol",
+                          'fn(inside: Sandbox(Nil, Nil, String, Nil)) { '
+                          'stdio_server(name: "files", command: "mcp-files", arguments: [], inside:) }',
+                          ["Type mismatch", "StdioOperation", "String"],
+                          "import dream_agent/mcp.{stdio_server}\nimport dream_agent/sandbox.{type Sandbox}")
+        expect_type_error(copy, "a client session used to stop a sandboxed child",
+                          'fn(session: Session) { stop_stdio(session) }',
+                          ["Type mismatch", "Stdio", "Session"],
+                          "import dream_agent/mcp.{type Session, stop_stdio}")
         expect_type_error(copy, "a forged outgoing MCP request",
                           'fn(session: mcp.Session) { mcp.Outbound(session, IntegerId(7), "{}") }',
                           ["Outbound", "Use of private value"],

@@ -11,6 +11,7 @@ import dream_agent/identity.{type RunId}
 import dream_agent/internal/agent/authority.{get_organization}
 import dream_agent/outcome.{SandboxFailed}
 import dream_errors.{type Error}
+import gleam/erlang/process.{type Monitor}
 import gleam/option.{None, Some}
 import gleam/result.{map_error, try}
 
@@ -182,6 +183,14 @@ pub fn stop_session(
 ) -> Result(Nil, Error(AgentError)) {
   stop_backend(session.handle) |> map_error(build_error(_, session.scope.run))
 }
+
+@internal
+pub fn create_monitor(session: Session(operation, output)) -> Monitor {
+  monitor_backend(session.handle)
+}
+
+@external(erlang, "dream_agent_sandbox_ffi", "monitor_backend")
+fn monitor_backend(handle: Handle(operation, output)) -> Monitor
 
 fn run_checked(
   scope: Scope,
