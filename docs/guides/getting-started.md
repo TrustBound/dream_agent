@@ -5270,6 +5270,18 @@ In the trusted writer only, map `SaveRule` to a save with the exact catalog and 
 
 ## Managed authority
 
+### Cancel a run and admit an explicit continuation
+
+Install migration 40. Give every journal writer read access to `agent_run_controls` for the interrupted-step check. Give the trusted adapter scoped read and insert access to that table, `agent_tool_dispatches` and `agent_tool_evidence`, together with its existing journal, decision, lease, feed and audit privileges.
+
+Authenticate the caller and check the exact operation under current rules. Lock the evidence through commit and create `agent_control_authority` inside the transaction. Bind the tenant, run, expected version, operation and content reference. Never accept this proof from a client. Pass the current worker, lease generation, fresh run version and audit ID to `agent_control_run`.
+
+For `cancel`, supply a removable reason reference. Lock the tree and cancel active descendants before their parent in one transaction. Keep a separate version and authorization for each run. A remaining live descendant refuses the parent transition. The transaction closes open decisions, appends their history and persists the cancellation step, outcome and audit. The host must interrupt live tasks, retain protected drafts and reconcile uncertain effects. The database cannot recall a dispatched operation.
+
+Bind the stable action and revision to the original tool step by inserting into `agent_tool_dispatches` alongside the start. An authenticated receipt adapter can insert into `agent_tool_evidence` after commit even when the run is cancelled. Use the original dispatch coordinates, a unique receipt ID, a removable payload reference and the authorized tree feed. Check a repeated ID against the stored evidence. A conflicting insert cannot replace the original. The diagnostic event carries the action reference and never wakes the run.
+
+For `resume`, reconstruct the authorized transcript with a result for every tool use and supply its reference. Recheck authority, run version, tree capacity and lease. The transition returns the run to ready for a separate driver admission. Earlier model and tool starts cannot complete as ordinary work after the cancellation, even under the same lease. Read `agent_run_controls` with the audit to recover version transitions and authority references.
+
 ### Bind stand-in consent to the owner and agent
 
 Install migration 39. Give the trusted adapter read and insert access to `agent_stand_in_grants` and update access to its withdrawal fields, together with the existing audit write permission. Keep these privileges and the authority records away from untrusted clients. Use a non-bypass role and transaction-local organization scope.
