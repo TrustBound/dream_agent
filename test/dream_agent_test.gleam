@@ -32,6 +32,7 @@ import dream_agent/managed_test
 import dream_agent/message_test
 import dream_agent/migration_test
 import dream_agent/mock_model_test
+import dream_agent/mode_test
 import dream_agent/money_test
 import dream_agent/offline_test
 import dream_agent/openai_state_test
@@ -106,6 +107,7 @@ pub fn main() {
     limit_test.tests(),
     managed_test.tests(),
     message_test.tests(),
+    mode_test.tests(),
     migration_test.tests(),
     mock_model_test.tests(),
     money_test.tests(),

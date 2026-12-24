@@ -1,7 +1,7 @@
 //// Define tools independently of a runtime. The harness selects and
 //// authorizes each invocation and supplies its services at the call site.
 
-import dream_access.{type Actor}
+import dream_access.{type Actor, type Approval}
 import dream_agent/action.{
   type ActionRef, type ActionRevision, type AttemptId, type BusinessPrecondition,
   type DestinationCapabilities, type Lookup, type LookupContext, Unsupported,
@@ -16,7 +16,9 @@ import dream_agent/question.{
   type Question, type QuestionPolicy, type QuestionRequest,
   build_question_request, choice_schema,
 }
-import dream_agent/schema.{type Schema, parse_input, schema_to_json}
+import dream_agent/schema.{
+  type Schema, parse_input, schema_to_json, string_schema,
+}
 import dream_errors.{type Error}
 import gleam/json.{type Json, to_string}
 import gleam/option.{type Option, None, Some, is_some}
@@ -48,6 +50,17 @@ pub type Idempotency {
   IdempotentByKey
 }
 
+/// The bound operation determines what planning can do. A tool name is
+/// never evidence of its purpose.
+pub type ToolPurpose {
+  /// An ordinary handler can change the outside world.
+  Effectful
+  /// The author declares that the handler performs only reads.
+  ReadOnly
+  /// The built-in tool returns a proposal for review without an external call.
+  PlanPresentation
+}
+
 /// What an author declares about execution, visible before dispatch.
 pub type ToolContract {
   /// An absent destination declaration makes no promise about its behavior.
@@ -65,6 +78,8 @@ pub type ToolOutput {
   ToolOutput(parts: List(ResultPart))
   /// Pause here. Do not send the proposal to the model as a result.
   AwaitingAnswer(request: QuestionRequest)
+  /// Open a plan decision for the trusted reviewer. Keep the text private.
+  AwaitingPlanApproval(plan: String, approval: Approval)
 }
 
 /// Model-facing failures remain distinct from invalid input and configuration.
@@ -90,6 +105,8 @@ pub opaque type Prepared(services) {
   Ready(invoke: fn(ToolCall, services) -> ToolReply(ToolOutput))
   /// A validated question can be suspended without calling a service.
   QuestionReady(request: QuestionRequest)
+  /// Only the bound plan tool can construct a prepared plan.
+  PlanReady(plan: String, approval: Approval)
 }
 
 /// A reusable tool with a typed reader paired with its handler.
@@ -99,7 +116,7 @@ pub opaque type Tool(services) {
   Tool(
     definition: Result(ToolDefinition, Error(AgentError)),
     prepare: fn(String) -> Result(Prepared(services), Error(AgentError)),
-    read_only: Bool,
+    purpose: ToolPurpose,
     idempotency: Idempotency,
     destination: Option(DestinationCapabilities),
     status: Option(
@@ -148,6 +165,38 @@ pub fn tool(
   create_operation(name, description, input, fn(raw) {
     build_invocation(raw, input, handler)
   })
+}
+
+/// Let the model submit plan text for a decision. The harness chooses
+/// the reviewer. No supplied name or handler can receive this capability.
+///
+/// ### Register a plan reviewer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/plan_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Approval}
+/// import dream_agent/tool.{
+///   type Tool, type ToolPurpose, create_plan_tool, get_purpose,
+/// }
+///
+/// pub fn plan_tool(reviewer: Approval) -> Tool(services) {
+///   create_plan_tool(reviewer)
+/// }
+///
+/// pub fn inspect_tool(operation: Tool(services)) -> ToolPurpose {
+///   get_purpose(operation)
+/// }
+/// ```
+pub fn create_plan_tool(approval: Approval) -> Tool(services) {
+  let input = string_schema()
+  // This stored callback keeps the trusted reviewer out of the model input.
+  let operation =
+    create_operation(
+      "present_plan",
+      "Present a plan for approval",
+      input,
+      fn(raw) { build_plan(raw, input, approval) },
+    )
+  Tool(..operation, purpose: PlanPresentation)
 }
 
 /// Register the choice question capability. The model proposes the
@@ -236,7 +285,10 @@ pub fn set_strict_input(tool: Tool(services)) -> Tool(services) {
 /// }
 /// ```
 pub fn set_read_only(tool: Tool(services)) -> Tool(services) {
-  Tool(..tool, read_only: True)
+  case tool.purpose {
+    PlanPresentation -> tool
+    Effectful | ReadOnly -> Tool(..tool, purpose: ReadOnly)
+  }
 }
 
 /// State how the handler implements repetition independently of the destination.
@@ -333,6 +385,28 @@ pub fn set_action_status(
   Tool(..tool, status: Some(read))
 }
 
+/// Inspect the capability of the registered tool before selecting a mode.
+///
+/// ### Register a plan reviewer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/plan_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Approval}
+/// import dream_agent/tool.{
+///   type Tool, type ToolPurpose, create_plan_tool, get_purpose,
+/// }
+///
+/// pub fn plan_tool(reviewer: Approval) -> Tool(services) {
+///   create_plan_tool(reviewer)
+/// }
+///
+/// pub fn inspect_tool(operation: Tool(services)) -> ToolPurpose {
+///   get_purpose(operation)
+/// }
+/// ```
+pub fn get_purpose(tool: Tool(services)) -> ToolPurpose {
+  tool.purpose
+}
+
 /// Inspect execution properties. Only a registered reader implies lookup support.
 ///
 /// ### Inspect independent destination guarantees <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/guarantees.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
@@ -356,7 +430,7 @@ pub fn set_action_status(
 /// ```
 pub fn get_contract(tool: Tool(services)) -> ToolContract {
   ToolContract(
-    tool.read_only,
+    tool.purpose == ReadOnly,
     tool.idempotency,
     tool.destination,
     is_some(tool.status),
@@ -482,6 +556,7 @@ pub fn run_prepared(
   case prepared {
     Ready(invoke) -> invoke(call, services)
     QuestionReady(request) -> Returned(AwaitingAnswer(request))
+    PlanReady(plan, approval) -> Returned(AwaitingPlanApproval(plan, approval))
   }
 }
 
@@ -573,11 +648,20 @@ fn create_operation(
   Tool(
     definition: map(schema_to_json(input), ToolDefinition(name, description, _)),
     prepare: prepare,
-    read_only: False,
+    purpose: Effectful,
     idempotency: NotIdempotent,
     destination: None,
     status: None,
   )
+}
+
+fn build_plan(
+  raw: String,
+  input: Schema(String),
+  approval: Approval,
+) -> Result(Prepared(services), Error(AgentError)) {
+  use plan <- try(parse_input(raw, using: input))
+  Ok(PlanReady(plan, approval))
 }
 
 fn build_question_reply(

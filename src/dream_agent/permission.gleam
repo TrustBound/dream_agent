@@ -31,6 +31,15 @@ pub type Mode {
   ModelReviewed(model: Model)
 }
 
+/// A resolved plan decision. The trusted adapter reads the approved mode
+/// or denial message from the authorized answer for this plan version.
+pub type PlanAnswer {
+  /// Switch only to the mode explicitly selected by the reviewer.
+  PlanApproved(mode: Mode)
+  /// Keep planning and return the permitted feedback to the model.
+  PlanDenied(message: String)
+}
+
 /// A named reviewer and the timeline supplied by the harness.
 pub opaque type ReviewSchedule {
   /// An exact policy version distinguishes schedules for the same reviewer.

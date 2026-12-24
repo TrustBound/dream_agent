@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes)
 
 <a id="usage"></a>
 
@@ -3866,3 +3866,87 @@ Use a trusted schema search path. Provision roles without superuser or `BYPASSRL
 Start each transaction on a clean connection. Never set either scope at session level. [Transaction-local settings](https://www.postgresql.org/docs/current/sql-set.html) revert to the previous session settings on commit or rollback. Reset any inherited session state before handing out a pooled connection. Rolling back to a savepoint can also restore an earlier scope. Rebind before continuing after such a rollback.
 
 The [transaction scope scenario](https://github.com/TrustBound/dream_agent/blob/1.0.0/test/sql/26_transaction_scope.sql) checks the installed policies, tenant keys, foreign keys, mixed batches and connection reuse. Downgrading restores the earlier journal procedure and removes the scope functions. Move callers back to the earlier transaction-local bindings before downgrading.
+
+<a id="permission-modes"></a>
+
+## Permission modes
+
+Call `authorize_tool` with a trusted binding. Use its effective request after all rewrites. Apply the mode selected by the harness to that decision. Retain the original checks and the mode outcome as protected evidence. Only the trusted driver may supply the decision. A model cannot select the mode, reviewer, tool purpose or action revision.
+
+### Apply the selected permission mode <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_mode.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/authorization.{type ModeResult, type ToolDecision, apply_mode}
+import dream_agent/permission.{type Mode}
+
+pub fn check_mode(proposal: ToolDecision, mode: Mode) -> ModeResult {
+  apply_mode(proposal, mode:)
+}
+```
+
+- `Standard` preserves the result.
+- `DenyInsteadOfAsking` refuses a pending approval or a plan submission. It leaves an allowed operation available for the next check.
+- `PlanOnly` retains the access rules for read-only work and the built-in plan submission. It refuses writes. Classify each tool honestly. A tool named `present_plan` gets no exception from its name.
+- `ModelReviewed(model)` produces `ReviewWithModel` only for a rule allowance with no outstanding review. An earlier refusal, error or approval requirement keeps its effect.
+
+### Review an allowed tool proposal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/classify_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/authorization.{
+  type Classification, type ModelReview, type ToolDecision, run_model_review,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/hook.{type ToolRequest}
+import dream_agent/provider.{type Model}
+import dream_errors.{type Error}
+
+pub fn classify_tool(
+  review: ModelReview,
+  service: context,
+  classify: fn(Model, ToolRequest, context) ->
+    Result(Classification, Error(AgentError)),
+) -> ToolDecision {
+  run_model_review(review, service, using: classify)
+}
+```
+
+Supply a classifier adapter that uses the selected model, authenticates the request and sends only permitted input. Use the normal model admission, accounting and journal path. A failure stops processing. Map a referral to a trusted approval requirement in the adapter. A classifier cannot name a reviewer or remove an existing requirement. Keep the decision, classifier outcome and effective revision together. Discard stale clearance if the action changes.
+
+An `Evaluated` result or completed model review still needs the ordinary decision handling. Stop on failure or denial. Resolve outstanding reviews through the harness. Check live authority with `run_authorized` in the local dispatch transaction. Check the exact approved action, ownership and admission before committing a dispatch. No mode or classifier result can dispatch a tool.
+
+### Register a plan reviewer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/plan_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Approval}
+import dream_agent/tool.{
+  type Tool, type ToolPurpose, create_plan_tool, get_purpose,
+}
+
+pub fn plan_tool(reviewer: Approval) -> Tool(services) {
+  create_plan_tool(reviewer)
+}
+
+pub fn inspect_tool(operation: Tool(services)) -> ToolPurpose {
+  get_purpose(operation)
+}
+```
+
+The built-in tool accepts plan text. On `AwaitingPlanApproval`, open a `plan` decision using that text and the configured reviewer. Preserve the current run, version and journal position. The tool performs no proposed business action. Store only a permitted reference in the durable record. Resolve the current authority of the respondent when saving the answer.
+
+### Apply a committed plan answer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/plan_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/permission.{
+  type Mode, type PlanAnswer, PlanApproved, PlanDenied, PlanOnly,
+}
+import gleam/option.{type Option, None, Some}
+
+pub fn apply_plan_answer(answer: PlanAnswer) -> #(Mode, Option(String)) {
+  case answer {
+    PlanApproved(mode) -> #(mode, None)
+    PlanDenied(message) -> #(PlanOnly, Some(message))
+  }
+}
+```
+
+The example applies a trusted `PlanAnswer` after consuming the committed answer for this exact plan. Persist the transition in the same transaction as consumption. A missing or stale answer cannot switch modes. A denial keeps the run in planning and returns permitted feedback. An approved mode affects later proposals. It grants no authority to execute a step in the plan.

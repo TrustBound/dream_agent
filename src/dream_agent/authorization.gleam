@@ -14,11 +14,18 @@ import dream_agent/hook.{
   type BeforeTool, type ToolRequest, AllowCall, DenyCall, RequireApproval,
   RewriteCall, ToolRequest,
 }
-import dream_agent/tool.{type ToolCall, ToolCall, build_call}
+import dream_agent/permission.{
+  type Mode, DenyInsteadOfAsking, ModelReviewed, PlanOnly,
+}
+import dream_agent/provider.{type Model}
+import dream_agent/tool.{
+  type ToolCall, type ToolPurpose, Effectful, PlanPresentation, ToolCall,
+  build_call, get_purpose,
+}
 import dream_errors.{type Error}
 import gleam/dynamic.{type Dynamic}
 import gleam/json.{type Json, to_string}
-import gleam/list.{reverse}
+import gleam/list.{append, reverse}
 import gleam/option.{type Option, None, Some, unwrap}
 import gleam/result.{map, try}
 import gleam/set.{type Set, contains, insert, new}
@@ -95,6 +102,7 @@ pub type ToolDecision {
   /// against the exact revision at the dispatch transaction.
   ToolDecision(
     request: ToolRequest,
+    purpose: ToolPurpose,
     checks: List(ToolCheck),
     result: Result(Verdict, Error(AgentError)),
   )
@@ -117,6 +125,32 @@ pub type ToolCheck {
   RevisionReused(revision: ActionRevision)
   /// Private diagnostics. Never put the raw cause in a public event.
   HookFailed(cause: Dynamic)
+  /// The selected mode was evaluated against this exact proposal.
+  ModeApplied(mode: Mode)
+  /// The classifier supplied this result. The harness selects any reviewer.
+  Classified(classification: Classification)
+}
+
+/// The classifier can request more scrutiny. It cannot authorize dispatch.
+pub type Classification {
+  /// Keep the rule allowance and proceed to the ordinary dispatch checks.
+  Cleared
+  /// Open a review using the approval requirement supplied by the harness.
+  Refer(approval: Approval)
+}
+
+/// A pending classifier call bound to the effective arguments and revision.
+pub opaque type ModelReview {
+  /// Only an allowance can enter this state.
+  ModelReview(model: Model, decision: ToolDecision)
+}
+
+/// The next step after applying the selected mode. No branch runs a tool.
+pub type ModeResult {
+  /// Continue with this outcome, including any earlier refusal or error.
+  Evaluated(decision: ToolDecision)
+  /// A trusted driver must resolve this review before continuing.
+  ReviewWithModel(review: ModelReview)
 }
 
 type Context(services, context) {
@@ -130,6 +164,7 @@ type Context(services, context) {
 type Review {
   Review(
     request: ToolRequest,
+    purpose: ToolPurpose,
     checks: List(ToolCheck),
     revisions: Set(ActionRevision),
     required: Option(Approval),
@@ -169,9 +204,34 @@ pub fn authorize_tool(
   arguments arguments: Json,
 ) -> ToolDecision {
   let request = ToolRequest(get_tool_ref(binding), call, arguments)
-  let review = Review(request, [], insert(new(), call.revision), None, new())
+  let purpose = get_purpose(get_tool(binding))
+  let review =
+    Review(request, purpose, [], insert(new(), call.revision), None, new())
   let context = Context(binding, policy, services)
   validate_proposal(review, context, policy.before, None)
+}
+
+/// Apply the selected mode after rules and hooks. Preserve all evidence.
+/// An outstanding review never goes to a classifier for clearance.
+/// Plan presentation can only produce a pending plan. It cannot execute it.
+///
+/// ### Apply the selected permission mode <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_mode.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/authorization.{type ModeResult, type ToolDecision, apply_mode}
+/// import dream_agent/permission.{type Mode}
+///
+/// pub fn check_mode(proposal: ToolDecision, mode: Mode) -> ModeResult {
+///   apply_mode(proposal, mode:)
+/// }
+/// ```
+pub fn apply_mode(proposal: ToolDecision, mode mode: Mode) -> ModeResult {
+  let decision =
+    ToolDecision(
+      ..proposal,
+      checks: append(proposal.checks, [ModeApplied(mode)]),
+    )
+  route_mode(decision, mode)
 }
 
 /// Check one managed operation inside the harness transaction. A previous
@@ -210,6 +270,49 @@ pub fn run_authorized(
   handle_authority(record, store)
 }
 
+/// Ask the trusted classifier adapter about the original bound request.
+/// Charge and audit the call using the normal model path. A provider error
+/// remains an error. Recheck the exact action under current authority at
+/// dispatch even after clearance.
+///
+/// ### Review an allowed tool proposal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/classify_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/authorization.{
+///   type Classification, type ModelReview, type ToolDecision, run_model_review,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/hook.{type ToolRequest}
+/// import dream_agent/provider.{type Model}
+/// import dream_errors.{type Error}
+///
+/// pub fn classify_tool(
+///   review: ModelReview,
+///   service: context,
+///   classify: fn(Model, ToolRequest, context) ->
+///     Result(Classification, Error(AgentError)),
+/// ) -> ToolDecision {
+///   run_model_review(review, service, using: classify)
+/// }
+/// ```
+pub fn run_model_review(
+  review: ModelReview,
+  service: context,
+  using classify: fn(Model, ToolRequest, context) ->
+    Result(Classification, Error(AgentError)),
+) -> ToolDecision {
+  let decision = review.decision
+  case classify(review.model, decision.request, service) {
+    Error(reason) -> ToolDecision(..decision, result: Error(reason))
+    Ok(classification) ->
+      ToolDecision(
+        ..decision,
+        checks: append(decision.checks, [Classified(classification)]),
+        result: Ok(get_verdict_for_classification(classification)),
+      )
+  }
+}
+
 fn authorize_operation(
   operation: Operation,
   authority: ManagedAuthority,
@@ -231,6 +334,34 @@ fn handle_authority(
     Ask(approval) -> Ok(ReviewRequired(approval))
     Deny(reason) -> Ok(AccessDenied(reason))
   }
+}
+
+fn route_mode(decision: ToolDecision, mode: Mode) -> ModeResult {
+  case decision.result, mode, decision.purpose {
+    Ok(Ask(_)), DenyInsteadOfAsking, _
+    | Ok(Allow), DenyInsteadOfAsking, PlanPresentation
+    ->
+      apply_refusal(
+        decision,
+        "This operation requires approval and asking is disabled.",
+      )
+    Ok(Allow), PlanOnly, Effectful | Ok(Ask(_)), PlanOnly, Effectful ->
+      apply_refusal(decision, "Plan mode cannot run a write.")
+    Ok(Allow), ModelReviewed(model), _ ->
+      ReviewWithModel(ModelReview(model, decision))
+    _, _, _ -> Evaluated(decision)
+  }
+}
+
+fn get_verdict_for_classification(classification: Classification) -> Verdict {
+  case classification {
+    Cleared -> Allow
+    Refer(approval) -> Ask(approval)
+  }
+}
+
+fn apply_refusal(decision: ToolDecision, reason: String) -> ModeResult {
+  Evaluated(ToolDecision(..decision, result: Ok(Deny(reason))))
 }
 
 fn validate_proposal(
@@ -424,5 +555,5 @@ fn build_decision(
   review: Review,
   result: Result(Verdict, Error(AgentError)),
 ) -> ToolDecision {
-  ToolDecision(review.request, reverse(review.checks), result)
+  ToolDecision(review.request, review.purpose, reverse(review.checks), result)
 }
