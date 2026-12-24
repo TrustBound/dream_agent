@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Bind one organization or trusted runtime coordination to the current PostgreSQL transaction. Migration 26 also applies the role check to the runtime journal procedure.
 - Document and verify helper questions on the shared decision queue. Restore the intended child wait across reconnects while keeping the lead and sibling journals separate.
 - Check current managed authority in the protected transaction. Record denial, review and allowance before any protected callback. Recheck the exact revision at dispatch.
 - Project a complete Dream Access audience into a single store predicate. Use migration 25 to check each reader in a PostgreSQL query or bulk update.

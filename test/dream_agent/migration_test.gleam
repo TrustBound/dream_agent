@@ -196,6 +196,10 @@ pub fn tests() -> TestSuite {
             "25_store_predicates.sql",
             "20240301000023-dream_agent_25_store_predicates.sql",
           ),
+          Copy(
+            "26_transaction_scope.sql",
+            "20240301000024-dream_agent_26_transaction_scope.sql",
+          ),
         ]),
       )
       |> or_fail_with(
@@ -229,6 +233,7 @@ pub fn tests() -> TestSuite {
           "20240101000023-dream_agent_23_older.sql",
           "20240101000024-dream_agent_24_older.sql",
           "20240101000025-dream_agent_25_older.sql",
+          "20240101000026-dream_agent_26_older.sql",
           "20240101000000-dream_agent_1_earlier.sql",
           "20240101000001-dream_agent_2_old_name.sql",
           "20240101000002-dream_agent_3_other.sql",
@@ -356,6 +361,10 @@ pub fn tests() -> TestSuite {
             "25_store_predicates.sql",
             "20240301000021-dream_agent_25_store_predicates.sql",
           ),
+          Copy(
+            "26_transaction_scope.sql",
+            "20240301000022-dream_agent_26_transaction_scope.sql",
+          ),
         ]),
       )
       |> or_fail_with(
@@ -481,6 +490,10 @@ pub fn tests() -> TestSuite {
           Copy(
             "25_store_predicates.sql",
             "20240301000023-dream_agent_25_store_predicates.sql",
+          ),
+          Copy(
+            "26_transaction_scope.sql",
+            "20240301000024-dream_agent_26_transaction_scope.sql",
           ),
         ]),
       )
@@ -641,6 +654,8 @@ pub fn tests() -> TestSuite {
         write(folder <> "/20240101000024-dream_agent_24_other.sql", "old")
       let assert Ok(Nil) =
         write(folder <> "/20240101000025-dream_agent_25_other.sql", "old")
+      let assert Ok(Nil) =
+        write(folder <> "/20240101000026-dream_agent_26_other.sql", "old")
 
       // Act
       let actual = command_copy(folder)
