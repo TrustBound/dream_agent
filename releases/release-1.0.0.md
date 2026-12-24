@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Report worker activity with `run_with_activity`. Read local `LiveRun` snapshots through `get_live_runs` with current operator authority, audit and organization isolation.
 - Require opaque `ReleasedText` in `CheckedText`. Produce updates through `create_checked_text` and read the reviewed value with `get_text`.
 - Add named input and output guardrails, `validate_content` for rewrites, `create_checked_text` for display and `handle_tripwire` for terminal outcomes. Match the new `GuardrailRejected` and `GuardrailCrashed` reasons in exhaustive handlers.
 - Score checked outputs with a named model and rubric using `judge` and `run_judged_evaluation`. Retain input references, reasons and typed judge failures separately from execution and goal assessment.

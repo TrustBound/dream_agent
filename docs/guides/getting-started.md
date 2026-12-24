@@ -1083,6 +1083,60 @@ pub fn stop_selected(
 
 <a id="plan-recovery-without-dispatch"></a>
 
+## Inspect local workers
+
+In the managed worker, wrap each active operation in `run_with_activity`. Use the trusted run snapshot and its registered operational path. Supply only approved identifiers and names. Keep prompts, arguments, results and exception text out of labels. The runtime masks its configured secrets in paths and activity labels before registration.
+
+### Report a provider wait while the worker is live <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/provider_activity.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{type Run}
+import dream_agent/outcome.{ProviderTurn}
+import dream_agent/runtime.{type Runtime, WaitingFor, run_with_activity}
+import dream_errors.{type Error}
+
+pub fn provider_activity(
+  run: Run,
+  runtime: Runtime(services),
+  wait: fn() -> value,
+) -> Result(value, Error(AgentError)) {
+  run_with_activity(
+    run,
+    runtime,
+    path: "lead/helper",
+    doing: WaitingFor(ProviderTurn),
+    during: wait,
+  )
+}
+```
+
+Leave the scope when the worker parks or finishes. Waiting for a provider while still running is visible. A parked run has no live worker and remains available through authorized durable lookup. Returning, raising an exception or losing the process removes the observation. Use a fresh scope when work resumes.
+
+For inspection, supply a `LiveAccess` with a transaction handle, a loader for the authenticated operator and the audit writer. The loader must resolve the current identity, delegation and rules for this request. Never use roles remembered at login as current authority. Dream Agent checks `Operate`, preserves denials and review requirements and records the decision before reading process measurements. Commit that record before exposing any rows.
+
+### Read local activity under current operator authority <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/observe_workers.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/authorization.{type ManagedResult}
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{
+  type LiveAccess, type LiveRun, type Runtime, get_live_runs,
+}
+import dream_errors.{type Error}
+
+pub fn observe_workers(
+  runtime: Runtime(services),
+  access: LiveAccess(transaction),
+  operator: Principal,
+) -> Result(ManagedResult(List(LiveRun)), Error(AgentError)) {
+  get_live_runs(runtime, access, by: operator)
+}
+```
+
+Only `Applied` carries rows. The snapshot covers live work on this runtime and node within the operator's organization. A replaced or stopped runtime returns `RuntimeNotFound`. The counters describe the worker process. Memory is in bytes, waiting messages counts queued messages and work done counts BEAM reductions. The start time belongs to the activity. These observations may change during a read and are independent of execution history, admission and ownership.
+
 ## Plan recovery without dispatch
 
 Read each journal fact under current permissions. Use the original registration and definition version, including the invocation key for workflow steps. Resolve that binding independently against the trusted registry. Pass the resulting access check to `build_replay`. Never accept these facts or grants from an untrusted request.

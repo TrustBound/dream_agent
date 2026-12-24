@@ -1,18 +1,29 @@
 //// Start and locate isolated, supervised runtimes on this node. Neither
 //// standalone agent steps nor user-defined control loops need these policies.
 
-import dream_agent/config.{type Config, type Registry, validate_config}
+import dream_access.{type AuditRecord, type Principal}
+import dream_agent/access.{type Operation, Operate}
+import dream_agent/authorization.{
+  type ManagedAuthority, type ManagedResult, Inactive, ManagedStore,
+  run_authorized,
+}
+import dream_agent/config.{
+  type Config, type Registry, get_secrets, validate_config,
+}
 import dream_agent/error.{type AgentError, format_error}
+import dream_agent/execution.{type Run}
 import dream_agent/failure.{
   type IsolationFault, InvalidRegistryShutdown, InvalidRestartCount,
   InvalidRestartPeriod,
 }
+import dream_agent/identity.{type RunId}
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/migration.{validate_schema}
 import dream_agent/outcome.{
-  ConfigInvalid, IsolationFailed, RuntimeNotFound, RuntimeStartFailed,
-  RuntimeStopFailed,
+  type Wait, ConfigInvalid, Finished, IsolationFailed, RunFinished,
+  RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed, WaitingForTask,
 }
+import dream_agent/protection.{type Secrets, remove_secrets}
 import dream_errors.{type Error, get_cause}
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{
@@ -21,6 +32,7 @@ import gleam/erlang/process.{
   select_specific_monitor, selector_receive_forever, self, send, trap_exits,
 }
 import gleam/erlang/reference.{type Reference}
+import gleam/list.{map}
 import gleam/otp/actor.{
   type StartError, type Started, InitExited, InitFailed, Started,
 }
@@ -32,6 +44,7 @@ import gleam/otp/supervision.{
   Supervisor, Worker,
 }
 import gleam/result.{map_error, try}
+import gleam/time/timestamp.{type Timestamp, system_time}
 
 /// Restart intensity for the runtime supervisor. This never retries a call.
 pub type RestartPolicy {
@@ -81,8 +94,65 @@ pub opaque type RuntimeName(services) {
 
 /// A handle to one specific supervisor and its registration snapshot.
 pub opaque type Runtime(services) {
-  Runtime(root: Pid, registry: Registry(services))
+  Runtime(
+    root: Pid,
+    registry: Registry(services),
+    scope: Name(Nil),
+    group: Reference,
+  )
 }
+
+/// Current local worker activity, separate from the durable run status.
+pub type Activity {
+  /// Configured provider and model identifiers.
+  CallingModel(provider: String, model: String)
+  /// Operational identifiers only. Arguments and results stay private.
+  RunningTool(name: String, call_id: String)
+  /// A registered operation label.
+  ApplyingFunction(name: String)
+  /// A live worker waiting for an event.
+  WaitingFor(Wait)
+  /// The worker is present between operations.
+  Idle
+}
+
+/// A point-in-time observation of a worker on the selected runtime's node.
+pub type LiveRun {
+  /// Work done counts BEAM reductions over the lifetime of this process.
+  LiveRun(
+    run_id: RunId,
+    agent_path: String,
+    node: String,
+    doing: Activity,
+    since: Timestamp,
+    memory_bytes: Int,
+    waiting_messages: Int,
+    work_done: Int,
+  )
+}
+
+/// Resolve the authenticated operator and record the decision in this transaction.
+pub type LiveAccess(transaction) {
+  /// Load current membership and rules without taking roles from a caller.
+  LiveAccess(
+    transaction: transaction,
+    load: fn(transaction, Principal) ->
+      Result(ManagedAuthority, Error(AgentError)),
+    record: fn(transaction, AuditRecord(Operation)) ->
+      Result(Nil, Error(AgentError)),
+  )
+}
+
+type Worker {
+  WorkerActivity(id: RunId, path: String, doing: Activity, since: Timestamp)
+}
+
+type View(services, transaction) {
+  View(runtime: Runtime(services), access: LiveAccess(transaction))
+}
+
+type Snapshot =
+  #(Worker, String, Int, Int, Int)
 
 type Startup(services) =
   Result(Runtime(services), Error(AgentError))
@@ -239,7 +309,7 @@ pub fn find_runtime(
   name: RuntimeName(services),
 ) -> Result(Runtime(services), Error(AgentError)) {
   case get_local_members(name.scope, name.group) {
-    [root] -> Ok(Runtime(root, name.registry))
+    [root] -> Ok(Runtime(root, name.registry, name.scope, name.group))
     _ -> Error(create_error(RuntimeNotFound))
   }
 }
@@ -282,6 +352,200 @@ pub fn stop_runtime(
 ) -> Result(Nil, Error(AgentError)) {
   stop_root(runtime.root) |> map_error(handle_stop_failure)
 }
+
+/// Report the calling worker while it performs the supplied work.
+/// Use operational labels only. Leave the scope before parking the run.
+/// Worker exit clears its registration even if the callback fails.
+///
+/// ### Report a provider wait while the worker is live <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/provider_activity.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{type Run}
+/// import dream_agent/outcome.{ProviderTurn}
+/// import dream_agent/runtime.{type Runtime, WaitingFor, run_with_activity}
+/// import dream_errors.{type Error}
+///
+/// pub fn provider_activity(
+///   run: Run,
+///   runtime: Runtime(services),
+///   wait: fn() -> value,
+/// ) -> Result(value, Error(AgentError)) {
+///   run_with_activity(
+///     run,
+///     runtime,
+///     path: "lead/helper",
+///     doing: WaitingFor(ProviderTurn),
+///     during: wait,
+///   )
+/// }
+/// ```
+pub fn run_with_activity(
+  run: Run,
+  runtime: Runtime(services),
+  path path: String,
+  doing doing: Activity,
+  during work: fn() -> value,
+) -> Result(value, Error(AgentError)) {
+  use Nil <- try(require_unfinished(run))
+  let secrets = get_secrets(runtime.registry)
+  let activity =
+    WorkerActivity(
+      run.id,
+      remove_secrets(path, secrets),
+      remove_activity_secrets(doing, secrets),
+      system_time(),
+    )
+  run_activity(
+    runtime.scope,
+    runtime.group,
+    runtime.root,
+    run.organization,
+    activity,
+    work,
+  )
+  |> map_error(handle_missing_runtime)
+}
+
+/// Audit Operate against the current organization and read only local workers.
+/// Publish the result after committing the authorization record. A denied
+/// or outstanding review returns its own result without inspecting workers.
+///
+/// ### Read local activity under current operator authority <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/observe_workers.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/authorization.{type ManagedResult}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/runtime.{
+///   type LiveAccess, type LiveRun, type Runtime, get_live_runs,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn observe_workers(
+///   runtime: Runtime(services),
+///   access: LiveAccess(transaction),
+///   operator: Principal,
+/// ) -> Result(ManagedResult(List(LiveRun)), Error(AgentError)) {
+///   get_live_runs(runtime, access, by: operator)
+/// }
+/// ```
+pub fn get_live_runs(
+  runtime: Runtime(services),
+  access: LiveAccess(transaction),
+  by operator: Principal,
+) -> Result(ManagedResult(List(LiveRun)), Error(AgentError)) {
+  let view = View(runtime, access)
+  let store =
+    ManagedStore(view, load_operator, save_operate_record, get_workers)
+  run_authorized(Operate, store, by: operator)
+}
+
+fn require_unfinished(run: Run) -> Result(Nil, Error(AgentError)) {
+  case run.status {
+    Finished(outcome) -> Error(create_error(RunFinished(outcome)))
+    _ -> Ok(Nil)
+  }
+}
+
+fn load_operator(
+  view: View(services, transaction),
+  _operation: Operation,
+  operator: Principal,
+) -> Result(ManagedAuthority, Error(AgentError)) {
+  let access = view.access
+  use authority <- try(access.load(access.transaction, operator))
+  case authority.organization == operator.organization {
+    True -> Ok(authority)
+    False ->
+      Ok(Inactive(
+        authority.actor,
+        operator.organization,
+        authority.owner,
+        "The operator belongs to another organization.",
+      ))
+  }
+}
+
+fn save_operate_record(
+  view: View(services, transaction),
+  record: AuditRecord(Operation),
+) -> Result(Nil, Error(AgentError)) {
+  let access = view.access
+  access.record(access.transaction, record)
+}
+
+fn get_workers(
+  view: View(services, transaction),
+  record: AuditRecord(Operation),
+) -> Result(List(LiveRun), Error(AgentError)) {
+  let runtime = view.runtime
+  use rows <- try(
+    get_snapshots(
+      runtime.scope,
+      runtime.group,
+      runtime.root,
+      record.action.organization,
+    )
+    |> map_error(handle_missing_runtime),
+  )
+  Ok(map(rows, build_live_run))
+}
+
+fn build_live_run(snapshot: Snapshot) -> LiveRun {
+  let #(worker, node, memory, waiting, work) = snapshot
+  LiveRun(
+    worker.id,
+    worker.path,
+    node,
+    worker.doing,
+    worker.since,
+    memory,
+    waiting,
+    work,
+  )
+}
+
+fn remove_activity_secrets(activity: Activity, secrets: Secrets) -> Activity {
+  case activity {
+    CallingModel(provider, model) ->
+      CallingModel(
+        remove_secrets(provider, secrets),
+        remove_secrets(model, secrets),
+      )
+    RunningTool(tool, call) ->
+      RunningTool(remove_secrets(tool, secrets), remove_secrets(call, secrets))
+    ApplyingFunction(name) -> ApplyingFunction(remove_secrets(name, secrets))
+    WaitingFor(WaitingForTask(server, task)) ->
+      WaitingFor(WaitingForTask(
+        remove_secrets(server, secrets),
+        remove_secrets(task, secrets),
+      ))
+    _ -> activity
+  }
+}
+
+fn handle_missing_runtime(_cause: Nil) -> Error(AgentError) {
+  create_error(RuntimeNotFound)
+}
+
+@external(erlang, "dream_agent_scope_ffi", "run_activity")
+fn run_activity(
+  scope: Name(Nil),
+  group: Reference,
+  root: Pid,
+  organization: String,
+  activity: Worker,
+  work: fn() -> value,
+) -> Result(value, Nil)
+
+@external(erlang, "dream_agent_scope_ffi", "get_snapshots")
+fn get_snapshots(
+  scope: Name(Nil),
+  group: Reference,
+  root: Pid,
+  organization: String,
+) -> Result(List(Snapshot), Nil)
 
 fn validate_settings(
   config: RuntimeConfig(services),
@@ -351,7 +615,7 @@ fn start_parent(
 fn start_owned(name: RuntimeName(services)) -> Startup(services) {
   use _ <- try(validate_installation(name.config))
   use root <- try(start_tree(name) |> map_error(handle_start_failure))
-  Ok(Runtime(root.pid, name.registry))
+  Ok(Runtime(root.pid, name.registry, name.scope, name.group))
 }
 
 fn start_hosted(

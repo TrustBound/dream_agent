@@ -124,6 +124,16 @@ def main():
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.start_run(execution.create_request(agent: helper), commands, by: Principal("lee", "lab", [])) }',
                           ["Type mismatch", "RunRequest", "RequestDraft"], command_imports)
+        expect_type_error(copy, "a raw draft substituted for worker activity",
+                          'fn(run: execution.Run, runtime: Runtime(Nil)) { '
+                          'run_with_activity(run, runtime, path: "lead", doing: "draft", during: fn() { Nil }) }',
+                          ["Type mismatch", "Activity", "String"],
+                          "import dream_agent/runtime.{type Runtime, run_with_activity}")
+        expect_type_error(copy, "an organization name substituted for an operator",
+                          'fn(runtime: Runtime(Nil), access: LiveAccess(Nil)) { '
+                          'get_live_runs(runtime, access, by: "team") }',
+                          ["Type mismatch", "Principal", "String"],
+                          "import dream_agent/runtime.{type LiveAccess, type Runtime, get_live_runs}")
         expect_type_error(copy, "an untyped guardrail verdict",
                           'input_guardrail(name: "check", check: fn(_) { True })',
                           ["Type mismatch", "Verdict", "Bool"],
