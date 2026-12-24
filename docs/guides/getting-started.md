@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Own a sandbox session](#sandbox-session)
 
 <a id="usage"></a>
 
@@ -3838,6 +3838,49 @@ pub fn deliver(
 Persist the resolved `depth`, `concurrent_agents` and `agent_counting` in the root's limits. Write `count_unfinished` or `count_executing` from the effective setting. A missing counting field on a previous tree means `count_unfinished`. Preserve the budget and inherited controls in the same tree. A new child inherits its parent’s controls.
 
 Use `agent_resume_member` to change a ready or waiting run to running. A wake-up alone cannot reserve capacity. Starting and resuming use the same tree row. They update that row without changing ownership so an older transaction cannot reuse a slot that a competitor just acquired. Propagate a database conflict to the harness. The framework does not select a retry policy.
+
+<a id="sandbox-session"></a>
+
+## Own a sandbox session
+
+Build a `Sandbox` with the selected backend settings and its `open`, `authorize`, `execute` and `close` functions. The settings, resource, operation and output types must agree. An adapter must establish real isolation in the selected environment. A process in the Erlang VM alone cannot isolate a shell command. If the backend cannot enforce the supplied settings, return `BackendUnavailable` and release any partially acquired resources. Never fall back to running on the host.
+
+### Use the backend selected for a run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/sandbox_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/sandbox.{
+  type Request, type Sandbox, type Scope, type Session, run_operation,
+  start_session, stop_session,
+}
+import dream_errors.{type Error}
+
+pub fn open_workspace(
+  sandbox: Sandbox(settings, resource, operation, output),
+  scope: Scope,
+) -> Result(Session(operation, output), Error(AgentError)) {
+  start_session(sandbox, scope:)
+}
+
+pub fn perform_work(
+  session: Session(operation, output),
+  request: Request(operation),
+) -> Result(output, Error(AgentError)) {
+  run_operation(session, request)
+}
+
+pub fn close_workspace(
+  session: Session(operation, output),
+) -> Result(Nil, Error(AgentError)) {
+  stop_session(session)
+}
+```
+
+The supervised run owner opens the session with a `Scope` from the authenticated run record. Keep the session private to that run. Open a separate session for an isolated helper. Construct each `Request` from the trusted invocation. Its actor and run come from the driver. Keep the action reference, revision and any supporting evidence with the typed operation.
+
+Call `run_operation` only after scheduling and durable admission. The session checks the run and organization. The authorization callback must check current permissions for that exact operation. The backend must check business preconditions and maintain isolation throughout execution. Each admitted call runs in a linked worker. Keep backend state in a resource that its workers can safely use. The harness controls scheduling and interruption.
+
+Close the session when the run ends. Explicit shutdown and owner loss interrupt active workers before calling the backend's cleanup function on the process that opened the resource. A failed close returns a typed failure. Callers interrupted by owner loss retain any cleanup failure inside `SandboxInterrupted`. A backend must also handle abrupt loss of its resource process and reconcile external resources independently. Keep private diagnostics out of public events. Reconcile uncertain effects before dispatching again.
 
 <a id="mcp-messages"></a>
 

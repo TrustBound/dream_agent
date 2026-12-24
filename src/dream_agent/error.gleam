@@ -1,17 +1,19 @@
 //// Public failure context. Keep private causes out of display text.
 
 import dream_agent/failure.{
-  type ProviderFailure, ConnectionFailed, ConnectionLost, DestinationNotWritten,
-  DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, ExposedProbe,
-  FolderNotRead, FutureMigration, HiddenProbe, InactivePolicy,
-  InvalidCopyCommand, InvalidCrashThreshold, InvalidDocument, InvalidEnvelope,
-  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
-  InvalidRegistryShutdown, InvalidRequest, InvalidRestartCount,
-  InvalidRestartPeriod, InvalidTokenMeasurement, InvalidTokenThreshold,
-  MissingExecution, Overloaded, PackageNotFound, ProviderMismatch, RemoteFailure,
-  RepeatedMember, ReusedRequest, ScriptExhausted, ScriptStopped, SourceNotRead,
-  StateMismatch, TimestampInUse, UnexpectedRequest, UnmatchedResponse,
-  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  type ProviderFailure, BackendCrashed, BackendUnavailable, CleanupFailed,
+  ConnectionFailed, ConnectionLost, DestinationNotWritten, DuplicateAgentName,
+  DuplicateProvider, DuplicateReviewSchedule, ExposedProbe, FolderNotRead,
+  FutureMigration, HiddenProbe, InactivePolicy, InvalidCopyCommand,
+  InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidPacket,
+  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
+  InvalidRequest, InvalidRestartCount, InvalidRestartPeriod,
+  InvalidTokenMeasurement, InvalidTokenThreshold, MissingExecution,
+  OperationDenied, OperationFailed, Overloaded, PackageNotFound,
+  ProviderMismatch, RemoteFailure, RepeatedMember, ReusedRequest,
+  SandboxInterrupted, SandboxMismatch, ScriptExhausted, ScriptStopped,
+  SourceNotRead, StateMismatch, TimestampInUse, UnexpectedRequest,
+  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
   WorkflowUnavailable,
 }
 import dream_agent/identity.{type RunId}
@@ -30,7 +32,7 @@ import dream_agent/outcome.{
   RealModelCallRefused, ReceiptConflict, RecordingMismatch, RepeatedRateHeader,
   RuleBindingChanged, RuleNotFound, RuleScopeMismatch, RunChanged, RunFinished,
   RunNotFound, RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed,
-  SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
+  SandboxFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
   SubscriberUnavailable, ToolBindingMismatch, ToolRunnerFailed, TrippedGuardrail,
   UnknownAgent, UnknownProvider, WorkflowFailed,
 }
@@ -77,6 +79,17 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     ProviderGateStopped -> Unavailable("Provider gate stopped", error)
     ProviderTurnClosed -> Conflict("Provider turn closed", error)
     ProviderFailed(_, failure) -> provider_failure_to_error(error, failure)
+    SandboxFailed(BackendUnavailable(_)) ->
+      Unavailable("Sandbox backend unavailable", error)
+    SandboxFailed(SandboxMismatch) -> Conflict("Sandbox scope changed", error)
+    SandboxFailed(OperationDenied(_)) ->
+      Failed("Sandbox operation denied", error)
+    SandboxFailed(OperationFailed(_)) ->
+      Failed("Sandbox operation failed", error)
+    SandboxFailed(SandboxInterrupted(_)) ->
+      Unavailable("Sandbox session interrupted", error)
+    SandboxFailed(BackendCrashed(_)) -> Failed("Sandbox backend crashed", error)
+    SandboxFailed(CleanupFailed(_)) -> Failed("Sandbox cleanup failed", error)
     McpFailed(_, ConnectionLost) -> Unavailable("MCP connection closed", error)
     McpFailed(_, ReusedRequest(_)) -> Conflict("MCP request ID reused", error)
     McpFailed(_, UnmatchedResponse(_)) ->

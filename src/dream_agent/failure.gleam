@@ -8,6 +8,25 @@ import gleam/dynamic/decode.{type DecodeError as TypeError}
 import gleam/json.{type DecodeError}
 import gleam/option.{type Option}
 
+/// Private evidence from a sandbox backend or session. Never include
+/// backend diagnostics in public progress or model input.
+pub type SandboxFailure {
+  /// The selected backend cannot provide the requested isolation.
+  BackendUnavailable(reason: String)
+  /// A different run or organization attempted to use the session.
+  SandboxMismatch
+  /// The current actor lacks permission for this operation.
+  OperationDenied(reason: String)
+  /// The backend could not complete the operation.
+  OperationFailed(reason: String)
+  /// The session was lost. Reconcile any possible effects separately.
+  SandboxInterrupted(cleanup: Option(SandboxFailure))
+  /// The backend raised an exception. Preserve its private details.
+  BackendCrashed(reason: Dynamic)
+  /// Cleanup failed. The backend needs reconciliation.
+  CleanupFailed(reason: String)
+}
+
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
   /// The transport owner or its connection process exited.
