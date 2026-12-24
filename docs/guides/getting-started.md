@@ -3726,6 +3726,27 @@ A negative score is still `Scored`. A scoring error yields `JudgeFailed` alongsi
 
 Read the execution match and goal match separately. A checked reply saying “No refund issued” contains “refund” and can correctly accompany an unmet goal. Conversely, a receipt can prove achievement even if execution later fails. A pending snapshot has no terminal summary. A requested text assertion matches only checked text. Omitting the assertion leaves its result absent. These comparisons never write a new assessment.
 
+### Score an authorized live run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/live_score.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/evaluation.{
+  type LiveEvaluation, type LiveResult, type LiveSource, run_sampled_evaluation,
+}
+
+pub fn score_live_run(
+  source: LiveSource,
+  plan: LiveEvaluation(budget, value, failure),
+) -> LiveResult(value, failure) {
+  run_sampled_evaluation(source, plan)
+}
+```
+
+Run the helper from an evaluation worker after execution commits. Supply the candidate's organization, run ID, run version and agent pin. Use a selection function that reads only those coordinates. Excluded candidates never reach the content store. The harness owns selection policy and scheduling.
+
+The authorization adapter must check the intended judge and every source for the current audience in the same read. Return only the permitted snapshot. A mismatch yields `ChangedSource`. A failed authorized read yields `UnavailableSource`. Only a completed, checked output goes to the scoring adapter. Admit and reconcile the judge against its own budget before returning a rating. Never send private ratings or adapter errors through the public feed.
+
+Install migration 42. Give the trusted score writer scoped SELECT and INSERT on `agent_evaluations` and the privileges to lock its source run. Store the protected score separately. Under current authority, insert its reference with the exact source, immutable judge definition, authorization evidence and evaluation budget references. The insert locks the original completed run for validation and refuses an outdated version. Recheck read permissions on retrieval. Delete derived content through its reference when its source is removed.
+
 <a id="check-managed-operations"></a>
 
 ## Check managed operations

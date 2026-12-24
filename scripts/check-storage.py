@@ -1077,6 +1077,7 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_stand_in_grants.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_run_control.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_session_order.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_live_evaluation.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
