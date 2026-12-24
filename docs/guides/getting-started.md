@@ -4316,6 +4316,39 @@ The stdio writer sends one-way documents in order. For HTTP, route the initializ
 
 Treat `ElicitationRequested` as untrusted input. Check the negotiated mode and schema, authenticate the peer and submit the request to the authorized decision queue. Keep the opaque handle private and correlate it with that decision. Validate the reviewed response before calling `save_legacy_answer`. Use `Accept(Some(fields))` for form data, `Accept(None)` for URL acknowledgement, `Decline` for refusal or `Cancel` for dismissal. Never request credentials in a form. Success means the response was queued. It does not confirm delivery.
 
+### Authorize a legacy callback <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/peer_callbacks.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/mcp.{
+  type RootRequest, type Sampling, type SamplingRequest, type SamplingResult,
+  run_roots, run_sampling,
+}
+import dream_agent/sandbox.{type Request, type Session}
+import dream_errors.{type Error}
+
+pub fn share_paths(
+  request: RootRequest,
+  sandbox: Session(operation, List(String)),
+  selection: Request(operation),
+) -> Result(Nil, Error(AgentError)) {
+  run_roots(request, sandbox, selection)
+}
+
+pub fn sample_model(
+  request: SamplingRequest,
+  policy: Sampling(turn, budget),
+) -> Result(SamplingResult(budget), Error(AgentError)) {
+  run_sampling(request, policy)
+}
+```
+
+Advertise only callbacks the harness supports on this connection. Keep the request handle private. A duplicate callback cannot admit another operation. A callback ID belongs to the server and may match a client request ID.
+
+For `RootsRequested`, supply the selected workspace and an operation bound to the caller's run and actor. The sandbox must authorize the operation and return only the selected, canonical file URIs. Peer parameters never choose paths. Verify and encode the paths in the backend. The router rejects a non-file root before sending a response.
+
+For `SamplingRequested`, validate the full untrusted request, negotiated capabilities and requested output constraints in `authorize`. Check the acting principal and exact model request under the same permission policy as a direct run. Obtain any required review before returning an attempt. Bind the provider admission to the run and organization budgets. Keep the event subject private. Only a recorded receipt reaches `release`. Check that receipt for the destination and return an approved MCP response. Preserve settlement evidence even if release fails. Handle refusals and transport failures privately, sending only approved protocol errors. Never expose the raw request, provider events or private cause in a public update.
+
 <a id="mcp-stdio"></a>
 
 ## Connect sandboxed MCP stdio

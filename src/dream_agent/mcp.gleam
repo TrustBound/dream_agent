@@ -25,6 +25,10 @@ import dream_agent/internal/provider/sse.{
   type Frame, type Reader, create_reader, parse_frame, validate_end,
 }
 import dream_agent/outcome.{McpFailed, SandboxFailed}
+import dream_agent/provider.{
+  type Admission, type AttemptResult, type ModelAttempt, type ModelEvent,
+  type ModelReceipt, type Provider, ModelReceived, Recorded, run_attempt,
+}
 import dream_agent/sandbox.{
   type Sandbox, type Session as Workspace, Request as Operation, Scope,
   create_monitor, run_operation, start_session as open_sandbox,
@@ -51,10 +55,10 @@ import gleam/erlang/process.{
 }
 import gleam/function.{identity}
 import gleam/json.{
-  type Json, dict as json_dict, object, parse as parse_json,
+  type Json, array as json_array, dict as json_dict, object, parse as parse_json,
   string as json_string, to_string as json_text,
 }
-import gleam/list.{contains, reverse}
+import gleam/list.{contains, reverse, try_map}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map, map_error, try, unwrap}
 import gleam/string.{lowercase, split_once, trim}
@@ -148,6 +152,10 @@ pub type Incoming {
     id: RpcId,
     params: Dict(String, Dynamic),
   )
+  /// A negotiated request for the authorized sandbox's selected paths.
+  RootsRequested(request: RootRequest)
+  /// Check policy and budget before any model call.
+  SamplingRequested(request: SamplingRequest)
   /// A one-way message. Never send a response.
   Notification(method: String, params: Option(Dict(String, Dynamic)))
 }
@@ -156,6 +164,55 @@ pub type Incoming {
 pub type ElicitationModes {
   /// Form values and browser acknowledgements use different reply shapes.
   ElicitationModes(form: Bool, url: Bool)
+}
+
+/// An authorized harness answers through this connection-specific handle.
+pub opaque type RootRequest {
+  /// The sandbox supplies the paths. Peer parameters cannot select them.
+  RootRequest(session: Session, id: RpcId)
+}
+
+/// A model request initiated by a legacy peer. Treat its content as untrusted.
+pub opaque type SamplingRequest {
+  /// Only the connection that received the request can send its answer.
+  SamplingRequest(session: Session, id: RpcId, params: Dict(String, Dynamic))
+}
+
+/// The harness chooses and authorizes the exact model attempt. The normal
+/// provider gate and shared budget controls still apply after approval.
+pub type Sampling(turn, budget) {
+  /// Validate peer input and perform the run's permission checks in authorize.
+  /// Review the model receipt before releasing any result to the peer.
+  Sampling(
+    authorize: fn(Dict(String, Dynamic)) ->
+      Result(ModelAttempt, Error(AgentError)),
+    provider: Provider,
+    admission: Admission(turn, budget),
+    events: Subject(ModelEvent),
+    release: fn(ModelReceipt) -> Result(Dict(String, Json), Error(AgentError)),
+  )
+}
+
+/// The original attempt evidence survives failure to queue the reply.
+pub type SamplingResult(budget) {
+  /// No response was released. Keep refusal and settlement evidence private.
+  Withheld(attempt: AttemptResult(budget))
+  /// Inspect delivery independently of the recorded provider receipt.
+  Sampled(
+    attempt: AttemptResult(budget),
+    queued: Result(Nil, Error(AgentError)),
+  )
+}
+
+type PeerOperation {
+  ListRoots
+  Sample
+}
+
+type PeerStatus {
+  PendingOperation(PeerOperation)
+  ClaimedOperation(PeerOperation)
+  SentOperation
 }
 
 type PromptMode {
@@ -350,6 +407,13 @@ type Command {
   Finish(Exchange, Observation, Subject(Result(Nil, Error(AgentError))))
   Exited(Down)
   Receive(Packet, Subject(Result(Incoming, Error(AgentError))))
+  BeginPeer(RpcId, PeerOperation, Subject(Result(Nil, Error(AgentError))))
+  FinishPeer(
+    RpcId,
+    PeerOperation,
+    List(#(String, Json)),
+    Subject(Result(Nil, Error(AgentError))),
+  )
   Stop
 }
 
@@ -362,6 +426,8 @@ type State {
     requests: Dict(RpcId, Option(Subject(Answer))),
     protocol: Protocol,
     elicitations: Dict(RpcId, Option(PromptMode)),
+    callbacks: Dict(RpcId, PeerStatus),
+    offered: Dict(String, Json),
   )
 }
 
@@ -851,6 +917,254 @@ pub fn save_legacy_answer(
   run_command(request.session, Respond(request.id, answer, _))
 }
 
+/// Claim the peer request and ask the selected sandbox for authorized file URIs.
+///
+/// ### Authorize a legacy callback <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/peer_callbacks.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/mcp.{
+///   type RootRequest, type Sampling, type SamplingRequest, type SamplingResult,
+///   run_roots, run_sampling,
+/// }
+/// import dream_agent/sandbox.{type Request, type Session}
+/// import dream_errors.{type Error}
+///
+/// pub fn share_paths(
+///   request: RootRequest,
+///   sandbox: Session(operation, List(String)),
+///   selection: Request(operation),
+/// ) -> Result(Nil, Error(AgentError)) {
+///   run_roots(request, sandbox, selection)
+/// }
+///
+/// pub fn sample_model(
+///   request: SamplingRequest,
+///   policy: Sampling(turn, budget),
+/// ) -> Result(SamplingResult(budget), Error(AgentError)) {
+///   run_sampling(request, policy)
+/// }
+/// ```
+pub fn run_roots(
+  request: RootRequest,
+  sandbox: Workspace(operation, List(String)),
+  selection: sandbox.Request(operation),
+) -> Result(Nil, Error(AgentError)) {
+  use _ <- try(
+    run_command(request.session, BeginPeer(request.id, ListRoots, _)),
+  )
+  use paths <- try(run_operation(sandbox, selection))
+  use values <- try(try_map(paths, build_root(_, request.session.server)))
+  let fields = [#("roots", json_array(values, identity))]
+  run_command(request.session, FinishPeer(request.id, ListRoots, fields, _))
+}
+
+/// Claim once, authorize the exact attempt and run normal provider admission.
+/// Review a recorded receipt before any release to the client connection.
+///
+/// ### Authorize a legacy callback <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/peer_callbacks.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/mcp.{
+///   type RootRequest, type Sampling, type SamplingRequest, type SamplingResult,
+///   run_roots, run_sampling,
+/// }
+/// import dream_agent/sandbox.{type Request, type Session}
+/// import dream_errors.{type Error}
+///
+/// pub fn share_paths(
+///   request: RootRequest,
+///   sandbox: Session(operation, List(String)),
+///   selection: Request(operation),
+/// ) -> Result(Nil, Error(AgentError)) {
+///   run_roots(request, sandbox, selection)
+/// }
+///
+/// pub fn sample_model(
+///   request: SamplingRequest,
+///   policy: Sampling(turn, budget),
+/// ) -> Result(SamplingResult(budget), Error(AgentError)) {
+///   run_sampling(request, policy)
+/// }
+/// ```
+pub fn run_sampling(
+  request: SamplingRequest,
+  sampling: Sampling(turn, budget),
+) -> Result(SamplingResult(budget), Error(AgentError)) {
+  use _ <- try(run_command(request.session, BeginPeer(request.id, Sample, _)))
+  use attempt <- try(sampling.authorize(request.params))
+  let result =
+    run_attempt(
+      attempt,
+      sampling.provider,
+      sampling.admission,
+      events: sampling.events,
+    )
+  case result {
+    Recorded(ModelReceived(_, receipt)) ->
+      Ok(Sampled(result, save_sample(request, sampling.release(receipt))))
+    _ -> Ok(Withheld(result))
+  }
+}
+
+fn save_sample(
+  request: SamplingRequest,
+  release: Result(Dict(String, Json), Error(AgentError)),
+) -> Result(Nil, Error(AgentError)) {
+  use fields <- try(release)
+  run_command(request.session, FinishPeer(
+    request.id,
+    Sample,
+    to_list(fields),
+    _,
+  ))
+}
+
+fn build_root(uri: String, server: String) -> Result(Json, Error(AgentError)) {
+  case uri {
+    "file://" <> path if path != "" -> Ok(object([#("uri", json_string(uri))]))
+    _ -> Error(build_error(InvalidEnvelope, server))
+  }
+}
+
+fn has_peer(state: State, id: RpcId) -> Bool {
+  has_key(state.callbacks, id) || has_key(state.elicitations, id)
+}
+
+fn route_peer(
+  state: State,
+  id: RpcId,
+  method: String,
+  params: Option(Dict(String, Dynamic)),
+) -> #(State, Result(Incoming, Error(AgentError))) {
+  case state.protocol, has_peer(state, id) {
+    Legacy(_, _, _), False -> handle_peer(state, id, method, params)
+    _, _ -> #(state, Error(build_error(InvalidEnvelope, state.session.server)))
+  }
+}
+
+fn handle_peer(
+  state: State,
+  id: RpcId,
+  method: String,
+  params: Option(Dict(String, Dynamic)),
+) -> #(State, Result(Incoming, Error(AgentError))) {
+  case method, params {
+    "roots/list", _ ->
+      save_peer(
+        state,
+        id,
+        "roots",
+        ListRoots,
+        RootsRequested(RootRequest(state.session, id)),
+      )
+    "sampling/createMessage", Some(fields) ->
+      save_peer(
+        state,
+        id,
+        "sampling",
+        Sample,
+        SamplingRequested(SamplingRequest(state.session, id, fields)),
+      )
+    _, _ -> #(state, Error(build_error(InvalidEnvelope, state.session.server)))
+  }
+}
+
+fn save_peer(
+  state: State,
+  id: RpcId,
+  capability: String,
+  operation: PeerOperation,
+  event: Incoming,
+) -> #(State, Result(Incoming, Error(AgentError))) {
+  case has_key(state.offered, capability) {
+    True -> #(
+      State(
+        ..state,
+        callbacks: insert(state.callbacks, id, PendingOperation(operation)),
+      ),
+      Ok(event),
+    )
+    False -> #(state, Error(build_error(InvalidEnvelope, state.session.server)))
+  }
+}
+
+fn start_peer(
+  state: State,
+  id: RpcId,
+  operation: PeerOperation,
+  reply: Subject(Result(Nil, Error(AgentError))),
+) -> State {
+  apply_peer_transition(
+    state,
+    id,
+    PendingOperation(operation),
+    ClaimedOperation(operation),
+    None,
+    reply,
+  )
+}
+
+fn save_peer_reply(
+  state: State,
+  id: RpcId,
+  operation: PeerOperation,
+  fields: List(#(String, Json)),
+  reply: Subject(Result(Nil, Error(AgentError))),
+) -> State {
+  apply_peer_transition(
+    state,
+    id,
+    ClaimedOperation(operation),
+    SentOperation,
+    Some(fields),
+    reply,
+  )
+}
+
+fn apply_peer_transition(
+  state: State,
+  id: RpcId,
+  expected: PeerStatus,
+  next: PeerStatus,
+  fields: Option(List(#(String, Json))),
+  reply: Subject(Result(Nil, Error(AgentError))),
+) -> State {
+  case get(state.callbacks, id) == Ok(expected) {
+    True -> {
+      handle_peer_document(state, id, fields)
+      send(reply, Ok(Nil))
+      State(..state, callbacks: insert(state.callbacks, id, next))
+    }
+    False -> handle_stale_peer(state, id, reply)
+  }
+}
+
+fn handle_peer_document(
+  state: State,
+  id: RpcId,
+  fields: Option(List(#(String, Json))),
+) -> Nil {
+  case fields {
+    None -> Nil
+    Some(values) ->
+      send(
+        state.outbound,
+        Outbound(state.session, id, serialize_answer(id, values), False),
+      )
+  }
+}
+
+fn handle_stale_peer(
+  state: State,
+  id: RpcId,
+  reply: Subject(Result(Nil, Error(AgentError))),
+) -> State {
+  send(reply, Error(build_error(UnmatchedResponse(id), state.session.server)))
+  state
+}
+
 fn handle_initialize(
   state: State,
   client: Discovery,
@@ -884,6 +1198,7 @@ fn start_legacy(
     False ->
       State(
         ..next,
+        offered: client.capabilities,
         protocol: Initializing(
           client.id,
           client.version,
@@ -978,7 +1293,7 @@ fn route_elicitation(
   id: RpcId,
   params: Option(Dict(String, Dynamic)),
 ) -> #(State, Result(Incoming, Error(AgentError))) {
-  case state.protocol, params, has_key(state.elicitations, id) {
+  case state.protocol, params, has_peer(state, id) {
     Legacy(_, _, modes), Some(fields), False ->
       handle_elicitation(state, id, fields, modes)
     _, _, _ -> #(
@@ -1175,6 +1490,8 @@ fn start_router(
       new(),
       Undiscovered,
       new(),
+      new(),
+      new(),
     ),
   )
 }
@@ -1188,6 +1505,10 @@ fn run_router(selector: Selector(Command), state: State) -> Nil {
     Finish(claim, answer, reply) ->
       run_router(selector, handle_finish(state, claim, answer, reply))
     Start(call, reply) -> run_router(selector, handle_start(state, call, reply))
+    BeginPeer(id, operation, reply) ->
+      run_router(selector, start_peer(state, id, operation, reply))
+    FinishPeer(id, operation, fields, reply) ->
+      run_router(selector, save_peer_reply(state, id, operation, fields, reply))
     Initialize(client, reply) ->
       run_router(selector, handle_initialize(state, client, reply))
     Respond(id, answer, reply) ->
@@ -1417,6 +1738,10 @@ fn route_input(
   packet: Packet,
 ) -> #(State, Result(Incoming, Error(AgentError))) {
   case packet {
+    Request(id, "sampling/createMessage", params) ->
+      route_peer(state, id, "sampling/createMessage", params)
+    Request(id, "roots/list", params) ->
+      route_peer(state, id, "roots/list", params)
     Request(id, "elicitation/create", params) ->
       route_elicitation(state, id, params)
     Request(id, method, params) -> #(state, Ok(PeerRequest(id, method, params)))

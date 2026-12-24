@@ -8,6 +8,7 @@
 
 ### Added
 
+- Handle negotiated MCP roots and sampling callbacks through scoped sandbox operations and provider admission. Include both new callback cases in exhaustive incoming packet matches.
 - Score selected live runs after a scoped read and record independent score references with migration 42.
 - Initialize legacy MCP connections and send reviewed responses on the originating connection. Handle new protocol states and incoming elicitation requests in exhaustive matches.
 - Install migration 41 to default new sessions to shared input ordering and preserve the session choice across agent handoffs.
