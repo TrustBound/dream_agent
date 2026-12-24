@@ -242,7 +242,8 @@ fn origin_to_sources(origin: Origin) -> List(Source) {
   }
 }
 
-fn require_organization(
+@internal
+pub fn require_organization(
   audience: AudienceAccess,
 ) -> Result(String, Error(AgentError)) {
   case audience {
