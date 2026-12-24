@@ -224,6 +224,17 @@ def main():
         expect_type_error(copy, "a report trigger used as a parent version",
                           'subagent.ReportReceipt(RunId(nil), 2, subagent.ReportTrigger(nil))',
                           ["Type mismatch", "RunVersion", "ReportTrigger"], helper_imports)
+        recovery_imports = "import dream_agent/recovery\nimport dream_agent/identity.{RunId}"
+        expect_type_error(copy, "a raw integer used as a validated crash threshold",
+                          'recovery.get_crash_threshold(1)',
+                          ["Type mismatch", "CrashThreshold", "Int"], recovery_imports)
+        expect_type_error(copy, "a recovery snapshot missing its threshold",
+                          'fn(run) { recovery.Snapshot(run, RunId(nil), 0, steps: [], eligible: []) }',
+                          ["Incorrect arity", "threshold"], recovery_imports)
+        expect_type_error(copy, "a run ID used as a journal session",
+                          'fn(binding, access, entry) { recovery.JournalStep("studio", RunId(nil), '
+                          'RunId(nil), 1, binding, access, entry) }',
+                          ["Type mismatch", "RunId", "SessionId"], recovery_imports)
         expect_type_error(copy, "an unaccepted run ID used as a helper",
                           'subagent.get_child(RunId(nil))',
                           ["Type mismatch", "RunId", "Helper"], helper_imports)

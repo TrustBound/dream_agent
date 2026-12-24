@@ -7,6 +7,8 @@ import gleam/option.{type Option}
 
 /// A problem in a definition supplied by the caller.
 pub type ConfigFault {
+  /// The managed recovery threshold must be a positive stored count.
+  InvalidCrashThreshold(value: Int)
   /// OTP requires a nonnegative restart intensity.
   InvalidRestartCount(value: Int)
   /// The built-in batch runner requires positive read capacity.

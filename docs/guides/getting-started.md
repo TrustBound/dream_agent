@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run)
 
 <a id="usage"></a>
 
@@ -3517,3 +3517,53 @@ pub fn take_report(
 3. Deliver the result through `save_report`. Finishing a registered background report automatically inserts the parent's wake-up. Use the original work identity. Do not add a second target for that report. The existing listener scans committed work on reconnect or restored capacity.
 4. Select a trigger in the stored session order. Verify current access, eligibility and server capacity. Pass its `ReportTrigger` to `apply_report`. In the consume callback run `agent_take_helper_report` with a fresh parent version. Bind the child from `agent_helper_steps` to the returned session and step. Return `Some(ReportReceipt(...))` only after committing the parent transition and related work. A null step maps to `None`. Propagate failures, including a stale claim or unavailable tree capacity. Rollback leaves the report available.
 5. The delivery identifies the existing journal step. Read any content under current access and provenance checks. Treat it as untrusted data. A manual parent becomes ready and needs the next explicit advance. An automatic parent can resume once admitted. A duplicate hint cannot consume the report again.
+
+<a id="recover-a-run"></a>
+
+## Recover a run
+
+Apply PostgreSQL migration 18. The managed driver needs a crash threshold supplied by the harness. A crash is the unexpected death of a run process without a clean release. An email failure, a refused tool request and a clean deployment leave the count unchanged. Runtime supervisor restarts and retries of a model or tool are separate policies.
+
+### Validate the managed crash threshold <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recovery_policy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/recovery.{create_crash_threshold, get_crash_threshold}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn recovery_policy(configured: Int) -> Result(Int, Error(AgentError)) {
+  use threshold <- try(create_crash_threshold(configured))
+  Ok(get_crash_threshold(threshold))
+}
+```
+
+A threshold of one fails a run on its first crash. There is no default. Use a positive integer through 2,147,483,647, the largest value of the existing PostgreSQL counter. Configure the value before starting a managed process. Previously stored runs without a threshold need the harness to supply it on registration.
+
+### Record process ownership
+
+1. Register a fresh process identity with `agent_register_process` under the current claim before executing. Supply the current run version and the explicit threshold. Reuse the stored threshold on takeover. The process identity is distinct from both the server and its lease generation.
+2. Call `agent_record_process_exit` for that process. Save a clean `parked`, `transferred` or `drained` exit before release. Count a confirmed `crashed` exit once for the affected run. A lost lease alone does not establish that all descendants crashed.
+3. At the threshold the exit transaction starts the terminal step. Commit that transaction. A current owner completes the pending failure with `agent_finish_crash`, a fresh run version and the audit, feed and wake facts. A takeover between the two commits can finish the same step. Keep a previously closed run closed.
+
+### Restore a run from authorized journal facts <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recover_journal.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/recovery.{type Recovery, type Snapshot, restore_run}
+import dream_errors.{type Error}
+
+pub fn recover_journal(
+  committed: Snapshot(output),
+) -> Result(Recovery(output), Error(AgentError)) {
+  restore_run(committed)
+}
+```
+
+### Read one consistent snapshot
+
+Use a trusted store and a consistent read transaction. `agent_recovery_sources` returns the scoped run, session order, decisions, current pending timers and candidate work bound to the run. Rebuild other waits from the corresponding source, including `agent_pending_helpers` for background children. Confirm current access, ordering and trigger eligibility. Supply only verified targets as `EligibleWork`. A notification or matching tree ID alone cannot satisfy a wait.
+
+Use `agent_recovery_journal` with the same run version to read original step positions, attempt IDs and outstanding exposure. A stale or inaccessible version cannot be interpreted as an empty history. Resolve protected content, current audience, pinned bindings and effect evidence in the adapter. Carry the stable action reference and revision separately from provider call IDs. Keep exposure of unknown size unresolved.
+
+`restore_run` validates scope and order and calls the replay planner for each step without dispatch. Inspect every instruction. A receipt can resolve a write, a removed body stays unavailable and a pending effect may need an authorized status check. Readiness describes scheduling only. An eligible automatic run still needs reconciliation, fresh authority, ownership and admission. A manual run needs an explicit advance. With no eligible work a waiting run stays parked.
