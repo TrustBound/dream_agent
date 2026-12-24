@@ -3,10 +3,12 @@
 import dream_agent/failure.{
   type ProviderFailure, ConnectionFailed, DestinationNotWritten,
   DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, FolderNotRead,
-  FutureMigration, InvalidCopyCommand, InvalidRecentCount, InvalidRequest,
-  InvalidTokenMeasurement, InvalidTokenThreshold, MissingExecution, Overloaded,
-  PackageNotFound, ProviderMismatch, ScriptExhausted, ScriptStopped,
-  SourceNotRead, StateMismatch, TimestampInUse, UnexpectedRequest,
+  FutureMigration, InvalidCopyCommand, InvalidRecentCount,
+  InvalidRegistryShutdown, InvalidRequest, InvalidRestartCount,
+  InvalidRestartPeriod, InvalidTokenMeasurement, InvalidTokenThreshold,
+  MissingExecution, Overloaded, PackageNotFound, ProviderMismatch,
+  ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch, TimestampInUse,
+  UnexpectedRequest,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -18,8 +20,9 @@ import dream_agent/outcome.{
   PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped, PriceNotSet,
   ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
   RealModelCallRefused, RecordingMismatch, RepeatedRateHeader, RunChanged,
-  RunFinished, RunNotFound, SchemaOutOfDate, StoredInputInvalid,
-  StoredOutputInvalid, UnknownAgent, UnknownProvider,
+  RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
+  RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
+  UnknownAgent, UnknownProvider,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
@@ -61,6 +64,12 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     ProviderGateStopped -> Unavailable("Provider gate stopped", error)
     ProviderTurnClosed -> Conflict("Provider turn closed", error)
     ProviderFailed(_, failure) -> provider_failure_to_error(error, failure)
+    ConfigInvalid(InvalidRestartCount(_)) ->
+      Invalid("Invalid runtime restart count", error)
+    ConfigInvalid(InvalidRestartPeriod(_)) ->
+      Invalid("Invalid runtime restart period", error)
+    ConfigInvalid(InvalidRegistryShutdown(_)) ->
+      Invalid("Invalid registry shutdown duration", error)
     ConfigInvalid(MissingExecution) ->
       Invalid("Agent needs a model or a stage", error)
     ConfigInvalid(DuplicateAgentName(_)) ->
@@ -88,6 +97,9 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     DecisionChanged -> Conflict("Decision changed", error)
     MigrationConflict ->
       Conflict("Definition migration conflicted with current state", error)
+    RuntimeNotFound -> NotFound("Runtime is not running", error)
+    RuntimeStartFailed(_) -> Failed("Cannot start the runtime", error)
+    RuntimeStopFailed(_) -> Failed("Cannot stop the runtime", error)
     OwnershipLost -> Conflict("Run ownership changed", error)
     AnswerRefused(_) -> Failed("Decision answer refused", error)
     InvalidStepReply(_) ->

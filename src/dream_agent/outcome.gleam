@@ -7,7 +7,9 @@ import dream_agent/failure.{
 }
 import dream_agent/identity.{type DecisionId, type RunId}
 import dream_agent/limit.{type Limit}
+import gleam/dynamic.{type Dynamic}
 import gleam/json.{type DecodeError, type Json}
+import gleam/otp/actor.{type StartError}
 import gleam/time/timestamp.{type Timestamp}
 
 /// Who advances the run.
@@ -200,6 +202,12 @@ pub type Reason {
   MigrationConflict
   /// Run ownership changed.
   OwnershipLost
+  /// No supervisor is registered for this name on this node.
+  RuntimeNotFound
+  /// Keep the original OTP failure for diagnostics.
+  RuntimeStartFailed(cause: StartError)
+  /// The selected supervisor exited before acknowledging the stop.
+  RuntimeStopFailed(reason: Dynamic)
   /// Decision answer refused.
   AnswerRefused(AnswerRefusal)
   /// Step reply does not match the request.

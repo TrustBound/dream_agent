@@ -273,6 +273,38 @@ def check_protected_outputs(psql, env, support):
                    input=support + fixture, text=True, env=env, check=True)
 
 
+def read_runtime_version(psql, env):
+    # Read the committed version under the unprivileged runtime role.
+    value, = subprocess.check_output(psql, env=env, text=True, input="""
+        BEGIN READ ONLY;
+        SET LOCAL ROLE agent_runtime;
+        SELECT version FROM agent_schema_version;
+        COMMIT;
+    """).splitlines()
+    return value
+
+
+def check_runtime_versions(versions, files, env):
+    upgrades = [file.name.split("_")[0] for file in files]
+    required = upgrades[-1]
+    # The last down migration drops the table. A fresh installation recreates it.
+    expected_versions = [*upgrades, *reversed(upgrades[:-1]), required]
+    if versions != expected_versions:
+        raise SystemExit(f"Incorrect installed versions: expected {expected_versions}, got {versions}")
+    # Run every observed schema through the public startup check in one VM.
+    actual = subprocess.check_output(
+        ["gleam", "run", "-m", "runtime_fixture", "--", *versions],
+        cwd=ROOT, env=env, text=True,
+    ).splitlines()
+    expected = [
+        f"accepted {version}" if version == required else f"mismatch {version} {required}"
+        for version in versions
+    ]
+    if actual != expected:
+        raise SystemExit(f"Incorrect startup validation: expected {expected}, got {actual}")
+    print("Verified runtime preflight across committed upgrades, rollback and reinstallation")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -286,12 +318,17 @@ def check_schema(psql, env):
             "GRANT USAGE, CREATE ON SCHEMA public TO fixture_migrator;")
     migrations = check_copies(files, env)
     support = (ROOT / "test/sql/support.sql").read_text()
-    for file, (up, _) in zip(files, migrations):
+    grant = "GRANT SELECT ON agent_schema_version TO agent_runtime;"
+    versions = []
+    for file, (up, _) in zip(files, migrations, strict=True):
         migrate(up)
         helpers = support
         if file.name == "10_journal_batches.sql":
             helpers += (ROOT / "test/sql/batch_support.sql").read_text()
         execute(helpers + (ROOT / "test/sql" / file.name).read_text())
+        if file == files[0]:
+            migrate(grant)
+        versions.append(read_runtime_version(psql, env))
         if file.name == "10_journal_batches.sql":
             check_journal_batches(psql, env, helpers)
         if file.name == "4_journal_transactions.sql":
@@ -301,11 +338,16 @@ def check_schema(psql, env):
     check_wakeup_listener(psql, env, support)
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
     check_protected_outputs(psql, env, support)
-    for _, down in reversed(migrations):
+    for file, (_, down) in zip(reversed(files), reversed(migrations), strict=True):
         migrate(down)
+        if file != files[0]:  # The first migration owns the version table.
+            versions.append(read_runtime_version(psql, env))
     execute((ROOT / "test/sql/removed.sql").read_text())
     for up, _ in migrations:
         migrate(up)
+    migrate(grant)
+    versions.append(read_runtime_version(psql, env))
+    check_runtime_versions(versions, files, env)
     print("PostgreSQL migrations applied, reversed and reapplied successfully")
 
 
