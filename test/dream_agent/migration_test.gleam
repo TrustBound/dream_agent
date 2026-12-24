@@ -188,6 +188,10 @@ pub fn tests() -> TestSuite {
             "23_reassign_decisions.sql",
             "20240301000021-dream_agent_23_reassign_decisions.sql",
           ),
+          Copy(
+            "24_lease_renewal.sql",
+            "20240301000022-dream_agent_24_lease_renewal.sql",
+          ),
         ]),
       )
       |> or_fail_with(
@@ -219,6 +223,7 @@ pub fn tests() -> TestSuite {
           "20240101000021-dream_agent_21_older.sql",
           "20240101000022-dream_agent_22_older.sql",
           "20240101000023-dream_agent_23_older.sql",
+          "20240101000024-dream_agent_24_older.sql",
           "20240101000000-dream_agent_1_earlier.sql",
           "20240101000001-dream_agent_2_old_name.sql",
           "20240101000002-dream_agent_3_other.sql",
@@ -338,6 +343,10 @@ pub fn tests() -> TestSuite {
             "23_reassign_decisions.sql",
             "20240301000019-dream_agent_23_reassign_decisions.sql",
           ),
+          Copy(
+            "24_lease_renewal.sql",
+            "20240301000020-dream_agent_24_lease_renewal.sql",
+          ),
         ]),
       )
       |> or_fail_with(
@@ -455,6 +464,10 @@ pub fn tests() -> TestSuite {
           Copy(
             "23_reassign_decisions.sql",
             "20240301000021-dream_agent_23_reassign_decisions.sql",
+          ),
+          Copy(
+            "24_lease_renewal.sql",
+            "20240301000022-dream_agent_24_lease_renewal.sql",
           ),
         ]),
       )
@@ -611,6 +624,8 @@ pub fn tests() -> TestSuite {
         write(folder <> "/20240101000022-dream_agent_22_other.sql", "old")
       let assert Ok(Nil) =
         write(folder <> "/20240101000023-dream_agent_23_other.sql", "old")
+      let assert Ok(Nil) =
+        write(folder <> "/20240101000024-dream_agent_24_other.sql", "old")
 
       // Act
       let actual = command_copy(folder)

@@ -600,25 +600,15 @@ def check_competing_answers(psql, env, support):
     check_stale_snapshot(psql, env, setup, revoke, refused)
     execute("UPDATE fixture_reviewers SET roles=ARRAY['reviewer'] WHERE person='lee';")
 
-    def read(session, query):
-        session.stdin.write(query + "\n")
-        session.stdin.flush()
-        line = session.stdout.readline()
-        if not line:
-            raise SystemExit("A reviewer lost its database connection")
-        return line.strip()
-
     options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     with subprocess.Popen(psql, **options) as losing, subprocess.Popen(psql, **options) as winning:
         try:
-            if read(winning, connection + "\nBEGIN;\nSELECT pg_temp.respond(9421,'approved');") != "closed":
+            if read_session(winning, connection + "\nBEGIN;\nSELECT pg_temp.respond(9421,'approved');") != "closed":
                 raise SystemExit("The first answer did not close the decision")
-            pid = int(read(losing, connection + "\nSELECT pg_backend_pid();"))
+            pid = int(read_session(losing, connection + "\nSELECT pg_backend_pid();"))
             losing.stdin.write("SELECT pg_temp.respond(9422,'denied');\n")
             losing.stdin.close()
-            while read(winning, f"SELECT pg_backend_pid()=ANY(pg_blocking_pids({pid}));") != "t":
-                if losing.poll() is not None:
-                    raise SystemExit("The second answer bypassed the first transaction")
+            wait_for_blocked_session(winning, losing, pid)
             winning.stdin.write("COMMIT;\n")
         finally:
             winning.stdin.close()
@@ -679,6 +669,59 @@ def check_timer_races(psql, env, support):
     print("Verified stale timer delivery after competing cancellation and answer")
 
 
+def read_session(session, query):
+    session.stdin.write(query + "\n")
+    session.stdin.flush()
+    result = session.stdout.readline()
+    if not result:
+        raise SystemExit("Competing transaction lost its PostgreSQL connection")
+    return result.strip()
+
+
+def wait_for_blocked_session(holder, waiting, pid):
+    # Observe the real lock dependency instead of guessing with a delay.
+    while read_session(holder, f"SELECT pg_backend_pid()=ANY(pg_blocking_pids({pid}));") != "t":
+        if waiting.poll() is not None:
+            raise SystemExit("The competing operation bypassed the first transaction")
+
+
+def check_lease_renewal(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+    """
+    renewal = "SELECT agent_renew_tree('red',pg_temp.id(9000),pg_temp.id(9021),3,9007199254740993)"
+    lock = "SELECT generation FROM agent_run_trees WHERE root_run_id=pg_temp.id(9000) FOR UPDATE;"
+    expire = "UPDATE agent_run_trees SET lease_until=clock_timestamp() WHERE root_run_id=pg_temp.id(9000);"
+
+    def contend(start, attempt, finish):
+        # The second statement must already be waiting on this row before
+        # the first connection commits. Never infer lock order from a delay.
+        options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        with subprocess.Popen(psql, **options) as waiting, subprocess.Popen(psql, **options) as holder:
+            try:
+                if read_session(holder, connection + "BEGIN;\n" + start) != "3":
+                    raise SystemExit("Unexpected stored lease generation")
+                pid = int(read_session(waiting, connection + "SELECT pg_backend_pid();"))
+                waiting.stdin.write(f"SELECT pg_temp.reject($q$ {attempt} $q$,'55000');\n")
+                waiting.stdin.close()
+                wait_for_blocked_session(holder, waiting, pid)
+                holder.stdin.write(finish + "\nCOMMIT;\n")
+            finally:
+                holder.stdin.close()
+            if holder.wait() or waiting.wait():
+                raise SystemExit("A competing lease operation did not observe committed ownership")
+
+    contend(lock, renewal, expire)
+    inspect = connection + """
+        SELECT pg_temp.verify((SELECT owner=pg_temp.id(9021) AND generation=3
+          AND lease_until<=clock_timestamp() FROM agent_run_trees WHERE root_run_id=pg_temp.id(9000)),
+          'a renewal blocked until expiry cannot revive its lease');
+    """
+    subprocess.run(psql, input=inspect, text=True, env=env, check=True)
+    print("Verified renewal observes database expiry after tree lock contention")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -721,6 +764,7 @@ def check_schema(psql, env):
     check_wakeup_listener(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_timers.sql").read_text())
     check_timer_races(psql, env, support)
+    check_lease_renewal(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_assignment.sql").read_text())
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
     check_protected_outputs(psql, env, support)
