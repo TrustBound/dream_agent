@@ -459,6 +459,9 @@ def check_schema(psql, env):
             check_writer_locks(psql, env, support)
         if file.name == "7_driver_state.sql":
             execute(support + (ROOT / "test/sql/reload_driver.sql").read_text())
+        if file.name == "15_exposure_terms.sql":
+            execute(support + (ROOT / "test/sql/child_budget.sql").read_text())
+            execute(support + (ROOT / "test/sql/reload_budget.sql").read_text())
     check_wakeup_listener(psql, env, support)
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
     check_protected_outputs(psql, env, support)

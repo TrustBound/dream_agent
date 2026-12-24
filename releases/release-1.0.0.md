@@ -11,6 +11,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 ## What's New
 
 - **Breaking**. Run stores now supply an `assessment` field after `goal` in `Run`. Return overall and per-requirement results with independent evidence. Use `Assessment(NotAssessed, [], [])` before review.
+- Document how child attempts retain each original spending mode through server takeover.
 - Explain how to distinguish missing budgets at acceptance from missing prices at model admission.
 - Build typed run requests, start automatic or manual work and check committed snapshots before advancing.
 - Track run-tree and inherited budgets, count committed dispatches, and reconcile usage with explicit token and cost modes.
