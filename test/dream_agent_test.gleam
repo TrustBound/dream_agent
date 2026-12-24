@@ -1,5 +1,6 @@
 //// Run every public suite with native line coverage.
 
+import dream_agent/access_test
 import dream_agent/accounting_test
 import dream_agent/admission_test
 import dream_agent/agent_test
@@ -72,6 +73,7 @@ pub fn main() {
     openai_state_test.tests(),
     permission_test.tests(),
     admission_test.tests(),
+    access_test.tests(),
     accounting_test.tests(),
     driver_test.tests(),
     batch_test.tests(),

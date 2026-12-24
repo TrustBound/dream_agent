@@ -3284,3 +3284,71 @@ pub fn evaluate_refunds(
 Each report entry retains the expected values, source run, version, producing pin, evaluator, assessment and evidence references. Restrict the report to authorized readers. An observation error belongs to its case and is distinct from a run whose execution failed.
 
 Read the execution match and goal match separately. A checked reply saying “No refund issued” contains “refund” and can correctly accompany an unmet goal. Conversely, a receipt can prove achievement even if execution later fails. A pending snapshot has no terminal summary. A requested text assertion matches only checked text. Omitting the assertion leaves its result absent. These comparisons never write a new assessment.
+
+<a id="check-managed-operations"></a>
+
+## Check managed operations
+
+Use `dream_agent/access.Operation` as the operation type in Dream Access. Select the exact operation for each check. Load its actor, organization, owner and resource from trusted state. Permission to read a run is independent of diagnostic access. A memory write cannot authorize publication of trusted instructions. Check the specific procedure and version.
+
+### Bind a tool to its durable identity <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/access.{
+  type ToolBinding, create_tool_binding, create_tool_ref, get_tool, get_tool_id,
+  get_tool_ref,
+}
+import dream_agent/tool.{type Tool, type ToolContract, get_contract}
+import dream_uuid.{type Uuid}
+
+pub fn register_tool(
+  operation: Tool(services),
+  stored_id: Uuid,
+) -> ToolBinding(services) {
+  create_tool_binding(operation, reference: create_tool_ref(stored_id))
+}
+
+pub fn inspect_tool(binding: ToolBinding(services)) -> #(Uuid, ToolContract) {
+  #(get_tool_id(get_tool_ref(binding)), get_contract(get_tool(binding)))
+}
+```
+
+Choose the tool’s stable reference when registering it. Keep the reference when renaming the same tool. Assign a different one to a replacement even when the name and input schema match. The registry supplies the trusted pair. Never take it from model text or a provider call ID. The same tool can be used in multiple agents. Keep the ordered agent path in the actor.
+
+### Check a managed tool with Dream Access <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tool_access.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{
+  type Actor, type Rules, type Verdict, Action, authorize_action,
+}
+import dream_agent/access.{
+  type Operation, type ToolBinding, CallTool, get_tool_ref,
+}
+import gleam/option.{None}
+
+pub fn tool_access(
+  binding: ToolBinding(services),
+  rules: Rules(Operation),
+  actor: Actor,
+  organization: String,
+) -> Verdict {
+  let operation = CallTool(get_tool_ref(binding))
+  authorize_action(rules, actor, Action(operation, organization, None))
+}
+```
+
+The example checks an organization-scoped tool with no individual owner. For owned resources, supply the verified owner. Follow the applicable policy for any server-level check. Permission to use a tool is separate from deciding a review or committing dispatch. Bind each approval and dispatch to the current action and revision. Use Dream Access’s audited authorization entry point when recording a verdict. Revalidate authority at the point of use.
+
+### Name a publication permission from the typed source <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/publication_access.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Permission, permission}
+import dream_agent/access.{type Operation, create_publish_action}
+import dream_agent/topic.{type Topic}
+
+pub fn publication_access(topic: Topic(value)) -> Permission(Operation) {
+  permission(create_publish_action(topic))
+}
+```
+
+Named publication keys contain the topic name and codec version. Completion permission follows the producing reference. Neither identifies a particular recipient. Apply the appropriate reader checks separately. The operation values do not load grants, resolve a saved policy or execute any action.

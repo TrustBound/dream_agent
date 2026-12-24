@@ -178,6 +178,22 @@ def main():
                           'fn(cases: Dataset(String), run: execution.Run) { '
                           'evaluation.run_evaluation(cases, fn(_) { Ok(run) }) }',
                           ["Type mismatch", "Observation", "Run"], evaluation_imports)
+        operation_imports = "import dream_agent/access.{CallTool, PublishProcedure, ProcedureRef, ApproveAction}"
+        expect_type_error(copy, "a display name used as tool authority",
+                          'CallTool("refund")', ["Type mismatch", "ToolRef", "String"], operation_imports)
+        expect_type_error(copy, "an agent identity used as a tool identity",
+                          'CallTool(create_agent_ref(nil))', ["Type mismatch", "ToolRef", "AgentRef"],
+                          operation_imports)
+        expect_type_error(copy, "a raw identifier used to construct the opaque tool reference",
+                          'CallTool(access.ToolRef(nil))', ["ToolRef", "Use of private value"], operation_imports)
+        expect_type_error(copy, "an agent version used to publish a procedure",
+                          'PublishProcedure(ProcedureRef(nil), DefinitionVersion("one"))',
+                          ["Type mismatch", "ProcedureVersion", "DefinitionVersion"],
+                          operation_imports + "\nimport dream_agent/identity.{DefinitionVersion}")
+        expect_type_error(copy, "an attempt substituted for an action revision",
+                          'ApproveAction(ActionRef(nil), AttemptId(nil))',
+                          ["Type mismatch", "ActionRevision", "AttemptId"],
+                          operation_imports + "\nimport dream_agent/action.{ActionRef, AttemptId}")
         expect_type_error(copy, "a wait without the requested return behavior",
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.run_until(execution.create_request(agent: helper) |> execution.set_input("hello"), '
