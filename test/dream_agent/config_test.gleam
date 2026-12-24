@@ -2,11 +2,12 @@
 
 import dream_access.{Principal, create_agent_ref}
 import dream_agent/agent.{
-  type AgentBinding, add_tool, agent, create_binding, model,
+  type AgentBinding, add_tool, agent, create_binding, instructions, model,
 }
 import dream_agent/config.{
-  type Definition, type Pin, type Registry, Codec, Definition, Pin, StoredInput,
-  StoredOutput, add_agent, add_historical_agent, add_provider, create_config,
+  type Definition, type Pin, type Registration, type Registry, Codec, Definition,
+  Pin, StoredInput, StoredOutput, add_agent, add_child, add_historical_agent,
+  add_provider, add_registration, create_config, create_registration,
   deserialize_output, find_active_pin, restore_state, serialize_input,
   validate_config,
 }
@@ -38,10 +39,11 @@ import dream_errors.{Conflict, Failed, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
-import dream_uuid.{type Uuid, max, nil}
+import dream_uuid.{type Uuid, max, nil, v5}
 import gleam/dynamic/decode.{DecodeError, success}
 import gleam/int.{to_string}
 import gleam/json.{UnableToDecode, UnexpectedEndOfInput}
+import gleam/list.{map}
 import gleam/option.{None, Some}
 import gleam/result
 import snippets/adapter.{adapter}
@@ -54,11 +56,227 @@ import snippets/pinned_tools.{pinned_tools}
 import snippets/read_text.{read_text}
 import snippets/read_typed_output.{read_typed_output}
 import snippets/recover_turn.{recover_turn}
+import snippets/register_tree.{register_tree}
 import snippets/registered.{registered, text_definition}
 import snippets/registered_provider.{registered_provider}
 
 pub fn tests() -> TestSuite {
   describe("Versioned registrations", [
+    it("install the root alongside a child with a different input type", fn() {
+      // Arrange
+      let version = DefinitionVersion("two")
+      let config =
+        create_config()
+        |> register_tree(
+          binding("lead", max),
+          text_definition(version),
+          numbers(),
+          digits(),
+        )
+        |> add_provider(adapter())
+      let assert Ok(registry) = validate_config(config)
+
+      // Act
+      let actual = current_pin(create_agent_ref(max), registry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(version))
+      |> or_fail_with(
+        "The root was lost when adding an integer child to a text agent",
+      )
+    }),
+    it("recover the typed input and output of a nested integer agent", fn() {
+      // Arrange
+      let version = DefinitionVersion("two")
+      let config =
+        create_config()
+        |> register_tree(
+          binding("lead", max),
+          text_definition(version),
+          numbers(),
+          digits(),
+        )
+        |> add_provider(adapter())
+      let assert Ok(registry) = validate_config(config)
+      let stored = serialize_input(21, numbers(), definition: digits())
+      let assert Ok(state) = recover_turn(stored, registry, reference: "child")
+      let done = finish(state, "42")
+
+      // Act
+      let actual = get_plan(done)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced(StoredOutput(stored.pin, "42"))))
+      |> or_fail_with("The nested child must retain its integer codecs")
+    }),
+    it("visit grandchildren and return to pending siblings", fn() {
+      // Arrange
+      let helper =
+        branch("helper", v5(nil, "helper")) |> add_child(branch("leaf", max))
+      let sibling = branch("sibling", v5(nil, "sibling"))
+      let lead = branch("lead", nil) |> add_child(helper) |> add_child(sibling)
+      let assert Ok(registry) =
+        create_config()
+        |> add_registration(lead)
+        |> add_provider(adapter())
+        |> validate_config
+
+      // Act
+      let actual =
+        map([nil, v5(nil, "helper"), max, v5(nil, "sibling")], fn(id) {
+          current_pin(create_agent_ref(id), registry)
+        })
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        map(["lead", "helper", "leaf", "sibling"], fn(name) {
+          Ok(DefinitionVersion(name))
+        }),
+      )
+      |> or_fail_with(
+        "Every node must resolve through its own stable reference",
+      )
+    }),
+    it("reject a duplicate name across separate branches", fn() {
+      // Arrange
+      let first = branch("left", nil) |> add_child(branch("leaf", max))
+      let second =
+        branch("right", v5(nil, "right"))
+        |> add_child(branch("leaf", v5(nil, "leaf")))
+      let root =
+        branch("root", v5(nil, "root")) |> add_child(first) |> add_child(second)
+      let config =
+        create_config() |> add_provider(adapter()) |> add_registration(root)
+
+      // Act
+      let actual = validate_config(config)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Duplicate active agent name",
+          AgentError(None, None, ConfigInvalid(DuplicateAgentName("leaf"))),
+        )),
+      )
+      |> or_fail_with(
+        "A shared active namespace must reject duplicate leaves across branches",
+      )
+    }),
+    it("reject a renamed child that reuses a standalone reference", fn() {
+      // Arrange
+      let tree = branch("root", max) |> add_child(branch("renamed", nil))
+      let config =
+        create_config()
+        |> add_provider(adapter())
+        |> add_agent(
+          binding("existing", nil),
+          definition: text_definition(DefinitionVersion("old")),
+        )
+        |> add_registration(tree)
+
+      // Act
+      let actual = validate_config(config)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Ambiguous agent registration",
+          AgentError(None, None, AmbiguousAgent(create_agent_ref(nil))),
+        )),
+      )
+      |> or_fail_with(
+        "The tree cannot replace an existing registration under a new name",
+      )
+    }),
+    it(
+      "keep the current child route when its historical version shares the name",
+      fn() {
+        // Arrange
+        let tree = branch("lead", max) |> add_child(branch("double", nil))
+        let assert Ok(registry) =
+          create_config()
+          |> add_registration(tree)
+          |> add_historical_agent(numbers(), definition: digits())
+          |> add_provider(adapter())
+          |> validate_config
+
+        // Act
+        let actual = current_pin(create_agent_ref(nil), registry)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(DefinitionVersion("double")))
+        |> or_fail_with(
+          "Historical registration must preserve the active text version",
+        )
+      },
+    ),
+    it("decode a historical result of a child with an older contract", fn() {
+      // Arrange
+      let tree = branch("lead", max) |> add_child(branch("double", nil))
+      let assert Ok(registry) =
+        create_config()
+        |> add_registration(tree)
+        |> add_historical_agent(numbers(), definition: digits())
+        |> add_provider(adapter())
+        |> validate_config
+      let run =
+        snapshot(
+          Pin(create_agent_ref(nil), DefinitionVersion("one")),
+          Finished(Completed(JsonOutput(json.int(42)))),
+        )
+
+      // Act
+      let actual = read_typed_output(run, registry, numbers(), digits())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(42))
+      |> or_fail_with(
+        "Historical recovery must retain the integer output contract",
+      )
+    }),
+    it(
+      "keep a historical name out of active routing after a tree takes over",
+      fn() {
+        // Arrange
+        let tree =
+          branch("root", max)
+          |> add_child(branch("double", v5(nil, "replacement")))
+        let assert Ok(registry) =
+          create_config()
+          |> add_historical_agent(numbers(), definition: digits())
+          |> add_registration(tree)
+          |> add_provider(adapter())
+          |> validate_config
+
+        // Act
+        let actual = find_active_pin(create_agent_ref(nil), registry)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(Failed(
+            "Unknown agent",
+            AgentError(None, None, UnknownAgent(create_agent_ref(nil))),
+          )),
+        )
+        |> or_fail_with("Only the current child may resolve for new work")
+      },
+    ),
     it("select only the active version after a rename", fn() {
       // Arrange
       let v1 = DefinitionVersion("one")
@@ -511,6 +729,39 @@ pub fn tests() -> TestSuite {
       |> should
       |> be_equal(Ok("a\\n\\\"b\\\""))
       |> or_fail_with("The text must be encoded exactly once")
+    }),
+    it("reject a new binding under a matching child pin and codec", fn() {
+      // Arrange
+      let child = branch("helper", nil)
+      let tree = branch("lead", max) |> add_child(child)
+      let assert Ok(registry) =
+        create_config()
+        |> add_registration(tree)
+        |> add_provider(adapter())
+        |> validate_config
+      let version = DefinitionVersion("helper")
+      let changed =
+        agent(name: "helper")
+        |> model(selected())
+        |> instructions("Changed")
+        |> create_binding(reference: create_agent_ref(nil))
+      let run =
+        snapshot(
+          Pin(create_agent_ref(nil), version),
+          Finished(Completed(TextOutput("done"))),
+        )
+
+      // Act
+      let actual =
+        read_typed_output(run, registry, changed, text_definition(version))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(unavailable())
+      |> or_fail_with(
+        "A changed binding cannot reuse an existing child registration",
+      )
     }),
     it("reject a substituted decoder under the correct agent and version", fn() {
       // Arrange
@@ -980,6 +1231,13 @@ pub fn tests() -> TestSuite {
       )
     }),
   ])
+}
+
+fn branch(name: String, id: Uuid) -> Registration(Nil) {
+  create_registration(
+    binding(name, id),
+    definition: text_definition(DefinitionVersion(name)),
+  )
 }
 
 fn binding(name: String, id: Uuid) -> AgentBinding(services, String, String) {

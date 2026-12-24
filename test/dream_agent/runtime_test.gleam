@@ -4,15 +4,15 @@ import dream_access.{create_agent_ref}
 import dream_agent/agent.{type AgentBinding, agent, create_binding, model}
 import dream_agent/config.{
   type Pin, type Registry, type StoredOutput, Pin, StoredOutput, add_agent,
-  add_provider, create_config, find_active_pin, restore_state, serialize_input,
-  validate_config,
+  add_child, add_provider, add_registration, create_config, create_registration,
+  find_active_pin, restore_state, serialize_input, validate_config,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{
-  DuplicateProvider, InvalidRegistryShutdown, InvalidRestartCount,
-  InvalidRestartPeriod,
+  DuplicateAgentName, DuplicateProvider, InvalidRegistryShutdown,
+  InvalidRestartCount, InvalidRestartPeriod,
 }
 import dream_agent/identity.{DefinitionVersion}
 import dream_agent/migration.{schema_version}
@@ -34,7 +34,7 @@ import dream_errors.{type Error, Failed, get_cause}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
-import dream_uuid.{nil}
+import dream_uuid.{max, nil}
 import gleam/erlang/process.{
   type Pid, type Subject, Killed, kill, new_subject, receive_forever, self, send,
   spawn_unlinked,
@@ -109,6 +109,41 @@ pub fn tests() -> TestSuite {
         |> be_equal(Error(problem(ConfigInvalid(InvalidRegistryShutdown(-1)))))
         |> or_fail_with(
           "Expected the operation to reject a negative shutdown instead of letting it become an infinite wait",
+        )
+      },
+    ),
+    it(
+      "reject a duplicate active name inside a tree before a schema read",
+      fn() {
+        // Arrange
+        let original = settings("existing", unexpected)
+        let nested =
+          agent(name: "single")
+          |> model(Model("example", "local", ModelOptions([])))
+          |> create_binding(reference: create_agent_ref(max))
+        let version = text_definition(DefinitionVersion("new"))
+        let tree =
+          create_registration(binding(), definition: version)
+          |> add_child(create_registration(nested, definition: version))
+        let agents =
+          create_config() |> add_provider(adapter()) |> add_registration(tree)
+
+        // Act
+        let actual =
+          runtime_preflight(
+            agents,
+            Nil,
+            unexpected,
+            original.restart,
+            original.registry_shutdown,
+          )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(ConfigInvalid(DuplicateAgentName("single")))))
+        |> or_fail_with(
+          "Runtime preflight must reject the nested duplicate before accessing storage",
         )
       },
     ),
