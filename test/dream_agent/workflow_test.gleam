@@ -1,6 +1,8 @@
 //// Verify stable workflow keys, authorized replay and partial group recovery.
 
-import dream_access.{create_agent_ref}
+import dream_access.{anyone, create_agent_ref, role}
+import dream_agent/access.{create_tool_ref}
+import dream_agent/action.{ActionRef, ActionRevision, Inconclusive}
 import dream_agent/agent.{
   type Agent, type AgentBinding, add_guardrail, add_handoff, agent,
   create_binding, input, model, output,
@@ -19,24 +21,31 @@ import dream_agent/failure.{
   type WorkflowFailure, ExpectedRouteChoices, MissingExecution, WorkflowChanged,
   WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable,
 }
-import dream_agent/goal.{Assessment, NotAssessed}
+import dream_agent/goal.{Assessment, EvidenceRef, NotAssessed}
 import dream_agent/guardrail.{Trip, input_guardrail, output_guardrail}
 import dream_agent/identity.{
-  type RunId, DefinitionVersion, RunId, RunVersion, SessionId,
+  type RunId, DecisionId, DefinitionVersion, RunId, RunVersion, SessionId,
 }
 import dream_agent/limit.{
   CountExecuting, RequestCap, ResolvedControls, Shape, create_budget,
 }
+import dream_agent/message.{type ToolResult, ResultText, Succeeded, ToolResult}
 import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
   Automatic, ConfigInvalid, DefinitionUnavailable, GuardrailRejected,
-  InvalidStepReply, OwnershipLost, Running, StoredOutputInvalid, WorkflowFailed,
+  IncompatibleAnswer, InvalidStepReply, OwnershipLost, Running,
+  StoredOutputInvalid, WaitingForDecision, WaitingForTimer, WorkflowFailed,
   WrongStep,
 }
 import dream_agent/provider.{Model, ModelOptions}
+import dream_agent/question.{
+  type Question, Declined, FormAnswer, OpenUrlQuestion, UrlOpened,
+}
 import dream_agent/replay.{
-  AccessDenied, Authorized, Available, MissingDefinition, Removed, RunClosed,
-  StageInvocation, WorkflowInvocation,
+  AccessDenied, Authorized, Available, CheckStatus, Checked, Confirmed,
+  ContentUnavailable, Effect, EvidenceMismatch, Finished, MissingDefinition,
+  PendingEffect, ReceiptWithoutContent, Removed, RunClosed, StageInvocation,
+  Unchecked, Unresolved, UseReceipt, UseRecorded, WorkflowInvocation,
 }
 import dream_agent/schema.{enum_schema, integer_schema}
 import dream_agent/subagent.{type Parent, Parent, TreeClaim}
@@ -48,11 +57,15 @@ import dream_agent/turn.{
 import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
   type Invocation, type Plan, type Progress, type Report, type Snapshot,
-  type StepKey, type Work, type Workflow, Begin, Continue, Parallel, Plan,
-  Recorded, Report, Routed, Runner, Single, Snapshot, Stage, Started, StepKey,
-  Unstarted, Workflow,
+  type StepFact, type StepJournal, type StepKey, type StepPlan,
+  type StepSnapshot, type ToolAction, type Work, type Workflow, Begin, Continue,
+  Delay, InvokeTool, ObservedRandom, ObservedTime, Parallel, Plan,
+  QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom, ReadTime, Recorded,
+  Report, Routed, Runner, Single, Snapshot, Stage, Started, StepDone,
+  StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot, TimerDue,
+  TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, run_step,
 }
-import dream_errors.{type Error}
+import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
@@ -71,14 +84,20 @@ import gleam/json.{
 import gleam/list.{each, index_map, reverse, try_fold}
 import gleam/option.{None, Some}
 import gleam/result.{try}
+import gleam/time/duration.{seconds}
+import gleam/time/timestamp.{from_unix_seconds}
 import snippets/adapter.{adapter}
 import snippets/advance_stage.{advance_stage}
 import snippets/draw_agent.{draw_agent}
+import snippets/order_form.{order_form}
 import snippets/registered.{text_definition}
 import snippets/routed_stage.{routed_stage}
 import snippets/run_research.{run_research}
 import snippets/run_review.{run_review}
 import snippets/stage_reference.{stage_reference}
+import snippets/workflow_observations.{ask_owner, follow_up, observed_at, sample}
+import snippets/workflow_position.{journal_position}
+import snippets/workflow_receipt.{check_write}
 
 import snippets/typed_stages.{typed_stages}
 import snippets/workflow_keys.{journal_keys}
@@ -90,6 +109,8 @@ type Desk {
 }
 
 type Fact {
+  Inspected(StepPlan)
+  Admitted(Parent, StepPlan)
   Dispatched(Parent, Invocation)
   Committed(Parent, Invocation, Report)
   Loaded(Plan)
@@ -103,6 +124,681 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it("admit one timer and read its original absolute deadline", fn() {
+      // Arrange
+      let events = new_subject()
+      let saved = witnessed(delay_plan(), TimerDue(from_unix_seconds(25)))
+      let first = StepSnapshot(..saved, fact: None)
+      let store = new_operation(first, saved, events)
+      // Act
+      let actual = observe(run_step(follow_up(seconds(15)), store), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(StepPaused(WaitingForTimer(from_unix_seconds(25)))), [
+          Inspected(delay_plan()),
+          Admitted(parent(), delay_plan()),
+          Inspected(delay_plan()),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected the workflow to admit one timer and read its original absolute deadline",
+      )
+    }),
+    it("keep a parked timer under the original deadline on replay", fn() {
+      // Arrange
+      let store = journal(delay_plan(), TimerDue(from_unix_seconds(25)))
+      // Act
+      let actual = run_step(follow_up(seconds(15)), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(StepPaused(WaitingForTimer(from_unix_seconds(25)))))
+      |> or_fail_with(
+        "Expected the workflow to keep a parked timer under the original deadline on replay",
+      )
+    }),
+    it("finish a fired timer without creating another one", fn() {
+      // Arrange
+      let store = journal(delay_plan(), TimerElapsed)
+      // Act
+      let actual = run_step(follow_up(seconds(15)), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(StepDone(Nil)))
+      |> or_fail_with(
+        "Expected the workflow to finish a fired timer without creating another one",
+      )
+    }),
+    it("reject a changed wait on a reused key", fn() {
+      // Arrange
+      let store = journal(delay_plan(), TimerElapsed)
+      // Act
+      let actual = run_step(follow_up(seconds(20)), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("follow-up"))))
+      |> or_fail_with(
+        "Expected the workflow to reject a changed wait on a reused key",
+      )
+    }),
+    it("reject an unrelated observation for a wait", fn() {
+      // Arrange
+      let store = journal(delay_plan(), ObservedRandom(<<>>))
+      // Act
+      let actual = run_step(follow_up(seconds(15)), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("follow-up"))))
+      |> or_fail_with(
+        "Expected the workflow to reject an unrelated observation for a wait",
+      )
+    }),
+    it("reject the absence of a fact after admission", fn() {
+      // Arrange
+      let events = new_subject()
+      let saved = witnessed(delay_plan(), TimerDue(from_unix_seconds(25)))
+      let first = StepSnapshot(..saved, fact: None)
+      let store = new_operation(first, first, events)
+      // Act
+      let actual = run_step(follow_up(seconds(15)), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowIncomplete("follow-up"))))
+      |> or_fail_with(
+        "Expected the workflow to reject the absence of a fact after admission",
+      )
+    }),
+    it("recheck access after the start transaction returns", fn() {
+      // Arrange
+      let events = new_subject()
+      let saved = witnessed(delay_plan(), TimerDue(from_unix_seconds(25)))
+      let first = StepSnapshot(..saved, fact: None)
+      let store =
+        new_operation(
+          first,
+          StepSnapshot(..saved, access: AccessDenied),
+          events,
+        )
+      // Act
+      let actual = run_step(follow_up(seconds(15)), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem(WorkflowUnavailable("follow-up", AccessDenied))),
+      )
+      |> or_fail_with(
+        "Expected the workflow to recheck access after the start transaction returns",
+      )
+    }),
+    it("stop on an uncertain admission without requesting a second start", fn() {
+      // Arrange
+
+      let saved = witnessed(delay_plan(), TimerDue(from_unix_seconds(25)))
+      let first = StepSnapshot(..saved, fact: None)
+      let store =
+        StepJournal(..saved_observation(first), start: fn(_, _) {
+          Error(failure())
+        })
+      // Act
+      let actual = run_step(follow_up(seconds(15)), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure()))
+      |> or_fail_with(
+        "Expected the workflow to stop on an uncertain admission without requesting a second start",
+      )
+    }),
+    it("refuse to disclose time after a permission change", fn() {
+      // Arrange
+      let initial = witnessed(delay_plan(), TimerElapsed)
+      let store =
+        saved_observation(StepSnapshot(..initial, access: AccessDenied))
+      // Act
+      let actual = run_step(follow_up(seconds(15)), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem(WorkflowUnavailable("follow-up", AccessDenied))),
+      )
+      |> or_fail_with(
+        "Expected the workflow to refuse to disclose time after a permission change",
+      )
+    }),
+    it("retain the missing body on a removed observation", fn() {
+      // Arrange
+      let initial = witnessed(delay_plan(), TimerElapsed)
+      let store =
+        saved_observation(StepSnapshot(..initial, fact: Some(Removed)))
+      // Act
+      let actual = run_step(follow_up(seconds(15)), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowResultMissing("follow-up"))))
+      |> or_fail_with(
+        "Expected the workflow to retain the missing body on a removed observation",
+      )
+    }),
+    it("reject a returned record from another run", fn() {
+      // Arrange
+      let initial = witnessed(delay_plan(), TimerElapsed)
+      let store =
+        saved_observation(
+          StepSnapshot(
+            ..initial,
+            plan: StepPlan(
+              StepKey(..step("follow-up"), run: RunId(max)),
+              Delay(seconds(15)),
+            ),
+          ),
+        )
+      // Act
+      let actual = run_step(follow_up(seconds(15)), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("follow-up"))))
+      |> or_fail_with(
+        "Expected the workflow to reject a returned record from another run",
+      )
+    }),
+    it("reject a mismatched workflow definition", fn() {
+      // Arrange
+      let initial = witnessed(delay_plan(), TimerElapsed)
+      let store =
+        saved_observation(StepSnapshot(..initial, access: MissingDefinition))
+      // Act
+      let actual = run_step(follow_up(seconds(15)), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem(WorkflowUnavailable("follow-up", MissingDefinition))),
+      )
+      |> or_fail_with(
+        "Expected the workflow to reject a mismatched workflow definition",
+      )
+    }),
+    it("return the original time under a new owner", fn() {
+      // Arrange
+      let stored =
+        journal(
+          StepPlan(step("observed"), ReadTime),
+          ObservedTime(from_unix_seconds(7)),
+        )
+      let owner = parent()
+      let takeover =
+        Parent(
+          ..owner,
+          claim: TreeClaim(
+            ..owner.claim,
+            owner: namespace_url,
+            generation: owner.claim.generation + 1,
+          ),
+        )
+      let store = StepJournal(..stored, parent: takeover)
+      // Act
+      let actual = observed_at(store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(StepDone(from_unix_seconds(7))))
+      |> or_fail_with(
+        "Expected the workflow to return the original time under a new owner",
+      )
+    }),
+    it("replay the exact random bytes including zeros", fn() {
+      // Arrange
+      let store =
+        journal(
+          StepPlan(step("sample"), ReadRandom),
+          ObservedRandom(<<0, 7, 255, 0>>),
+        )
+      // Act
+      let actual = sample(store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(StepDone(<<0, 7, 255, 0>>)))
+      |> or_fail_with(
+        "Expected the workflow to replay the exact random bytes including zeros",
+      )
+    }),
+    it("reject a time receipt in a random position", fn() {
+      // Arrange
+      let store =
+        journal(
+          StepPlan(step("sample"), ReadRandom),
+          ObservedTime(from_unix_seconds(7)),
+        )
+      // Act
+      let actual = sample(store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("sample"))))
+      |> or_fail_with(
+        "Expected the workflow to reject a time receipt in a random position",
+      )
+    }),
+    it("reject a random receipt in a time position", fn() {
+      // Arrange
+      let store =
+        journal(StepPlan(step("observed"), ReadTime), ObservedRandom(<<1>>))
+      // Act
+      let actual = observed_at(store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("observed"))))
+      |> or_fail_with(
+        "Expected the workflow to reject a random receipt in a time position",
+      )
+    }),
+    it(
+      "keep named observations in the same namespace as named child groups",
+      fn() {
+        // Arrange
+        let request = StepPlan(step("review"), ReadTime)
+        let expected =
+          journal_keys(
+            single(),
+            Begin(
+              step("review"),
+              Single,
+              StoredInput(child_pin(), encode("draft")),
+            ),
+          ).0
+        // Act
+        let actual = journal_position(request)
+        // Assert
+        actual
+        |> should
+        |> be_equal(expected)
+        |> or_fail_with(
+          "Expected the workflow to keep named observations in the same namespace as named child groups",
+        )
+      },
+    ),
+    it("reuse the exact question while its answer is pending", fn() {
+      // Arrange
+      let store = journal(owner_plan(), QuestionOpen(DecisionId(max)))
+      // Act
+      let actual = run_step(ask_owner(desk_question(), anyone()), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(StepPaused(WaitingForDecision(DecisionId(max)))))
+      |> or_fail_with(
+        "Expected the workflow to reuse the exact question while its answer is pending",
+      )
+    }),
+    it(
+      "return a committed answer as data without issuing another question",
+      fn() {
+        // Arrange
+        let store =
+          journal(owner_plan(), QuestionAnswered(DecisionId(nil), UrlOpened))
+        // Act
+        let actual = run_step(ask_owner(desk_question(), anyone()), store)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(StepDone(UrlOpened)))
+        |> or_fail_with(
+          "Expected the workflow to return a committed answer as data without issuing another question",
+        )
+      },
+    ),
+    it("reject a question with a changed audience", fn() {
+      // Arrange
+      let store =
+        journal(owner_plan(), QuestionAnswered(DecisionId(nil), UrlOpened))
+      // Act
+      let actual = run_step(ask_owner(desk_question(), role("reviews")), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("owner"))))
+      |> or_fail_with(
+        "Expected the workflow to reject a question with a changed audience",
+      )
+    }),
+    it("reject an unrelated timer at a question position", fn() {
+      // Arrange
+      let store = journal(owner_plan(), TimerElapsed)
+      // Act
+      let actual = run_step(ask_owner(desk_question(), anyone()), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("owner"))))
+      |> or_fail_with(
+        "Expected the workflow to reject an unrelated timer at a question position",
+      )
+    }),
+    it("validate an answer with the reconstructed form schema", fn() {
+      // Arrange
+      let assert Ok(before) = order_form()
+      let assert Ok(after) = order_form()
+      let request = StepPlan(step("owner"), QuestionFor(before, anyone()))
+      let answer = FormAnswer(object([#("order", int(3))]))
+      let store = journal(request, QuestionAnswered(DecisionId(nil), answer))
+      // Act
+      let actual = run_step(ask_owner(after, anyone()), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(StepDone(answer)))
+      |> or_fail_with(
+        "Expected the workflow to validate an answer with the reconstructed form schema",
+      )
+    }),
+    it("preserve a refusal to answer without using a fallback", fn() {
+      // Arrange
+      let store =
+        journal(owner_plan(), QuestionAnswered(DecisionId(nil), Declined))
+      // Act
+      let actual = run_step(ask_owner(desk_question(), anyone()), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(StepDone(Declined)))
+      |> or_fail_with(
+        "Expected the workflow to preserve a refusal to answer without using a fallback",
+      )
+    }),
+    it("retain a completed write and never dispatch it twice", fn() {
+      // Arrange
+      let store =
+        journal(
+          write_plan(),
+          ToolEntry(Finished(Available(committed_result()))),
+        )
+      // Act
+      let actual = check_write(refund(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(UseRecorded(committed_result())))
+      |> or_fail_with(
+        "Expected the workflow to retain a completed write and never dispatch it twice",
+      )
+    }),
+    it("leave an unconfirmed write outstanding", fn() {
+      // Arrange
+      let store =
+        journal(
+          write_plan(),
+          ToolEntry(PendingEffect(refund().effect, Unchecked)),
+        )
+      // Act
+      let actual = check_write(refund(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(CheckStatus(refund().effect)))
+      |> or_fail_with(
+        "Expected the workflow to leave an unconfirmed write outstanding",
+      )
+    }),
+    it("distinguish inconclusive evidence from a confirmed effect", fn() {
+      // Arrange
+      let store =
+        journal(
+          write_plan(),
+          ToolEntry(PendingEffect(refund().effect, Checked(Inconclusive([])))),
+        )
+      // Act
+      let actual = check_write(refund(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Unresolved(refund().effect, Inconclusive([]))))
+      |> or_fail_with(
+        "Expected the workflow to distinguish inconclusive evidence from a confirmed effect",
+      )
+    }),
+    it(
+      "reuse a confirmed receipt after losing the original tool response",
+      fn() {
+        // Arrange
+        let store =
+          journal(
+            write_plan(),
+            ToolEntry(PendingEffect(
+              refund().effect,
+              Confirmed(
+                refund().effect,
+                EvidenceRef(nil),
+                Available(committed_result()),
+              ),
+            )),
+          )
+        // Act
+        let actual = check_write(refund(), store)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(UseReceipt(refund().effect, EvidenceRef(nil), committed_result())),
+        )
+        |> or_fail_with(
+          "Expected the workflow to reuse a confirmed receipt after losing the original tool response",
+        )
+      },
+    ),
+    it("reject a pending effect belonging to another revision", fn() {
+      // Arrange
+      let store =
+        journal(
+          write_plan(),
+          ToolEntry(PendingEffect(
+            Effect(ActionRef(nil), ActionRevision(namespace_dns)),
+            Unchecked,
+          )),
+        )
+      // Act
+      let actual = check_write(refund(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("write"))))
+      |> or_fail_with(
+        "Expected the workflow to reject a pending effect belonging to another revision",
+      )
+    }),
+    it("refuse confirmation for another business action", fn() {
+      // Arrange
+      let store =
+        journal(
+          write_plan(),
+          ToolEntry(PendingEffect(
+            refund().effect,
+            Confirmed(
+              Effect(ActionRef(max), ActionRevision(max)),
+              EvidenceRef(nil),
+              Available(committed_result()),
+            ),
+          )),
+        )
+      // Act
+      let actual = check_write(refund(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(EvidenceMismatch))
+      |> or_fail_with(
+        "Expected the workflow to refuse confirmation for another business action",
+      )
+    }),
+    it("reject a changed tool argument under the same action revision", fn() {
+      // Arrange
+      let store =
+        journal(
+          write_plan(),
+          ToolEntry(Finished(Available(committed_result()))),
+        )
+      let changed = ToolAction(..refund(), arguments: string("other"))
+      // Act
+      let actual = check_write(changed, store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("write"))))
+      |> or_fail_with(
+        "Expected the workflow to reject a changed tool argument under the same action revision",
+      )
+    }),
+    it("reject a link acknowledgement submitted as an answer on a form", fn() {
+      // Arrange
+      let assert Ok(before) = order_form()
+      let assert Ok(after) = order_form()
+      let request = StepPlan(step("owner"), QuestionFor(before, anyone()))
+      let answer = UrlOpened
+      let store = journal(request, QuestionAnswered(DecisionId(nil), answer))
+      // Act
+      let actual = run_step(ask_owner(after, anyone()), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Step reply does not match the request",
+          AgentError(None, None, InvalidStepReply(IncompatibleAnswer)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the workflow to reject a link acknowledgement submitted as an answer on a form",
+      )
+    }),
+    it("preserve a removed tool result as a completed fact", fn() {
+      // Arrange
+      let store = journal(write_plan(), ToolEntry(Finished(Removed)))
+      // Act
+      let actual = check_write(refund(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ContentUnavailable))
+      |> or_fail_with(
+        "Expected the workflow to preserve a removed tool result as a completed fact",
+      )
+    }),
+    it("keep the receipt reference after removing the confirmation body", fn() {
+      // Arrange
+      let stored = Confirmed(refund().effect, EvidenceRef(max), Removed)
+      let store =
+        journal(write_plan(), ToolEntry(PendingEffect(refund().effect, stored)))
+      // Act
+      let actual = check_write(refund(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ReceiptWithoutContent(refund().effect, EvidenceRef(max))))
+      |> or_fail_with(
+        "Expected the workflow to keep the receipt reference after removing the confirmation body",
+      )
+    }),
+    it("refuse a different tool at the same key", fn() {
+      // Arrange
+      let store =
+        journal(
+          write_plan(),
+          ToolEntry(Finished(Available(committed_result()))),
+        )
+      let changed = ToolAction(..refund(), tool: create_tool_ref(nil))
+      // Act
+      let actual = check_write(changed, store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("write"))))
+      |> or_fail_with(
+        "Expected the workflow to refuse a different tool at the same key",
+      )
+    }),
+    it(
+      "use one admission and recheck its exact pending revision before status lookup",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let pending = ToolEntry(PendingEffect(refund().effect, Unchecked))
+        let record = witnessed(write_plan(), pending)
+        let store =
+          new_operation(StepSnapshot(..record, fact: None), record, events)
+        // Act
+        let actual = observe(check_write(refund(), store), events)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Ok(CheckStatus(refund().effect)), [
+            Inspected(write_plan()),
+            Admitted(parent(), write_plan()),
+            Inspected(write_plan()),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected the workflow to use one admission and recheck its exact pending revision before status lookup",
+        )
+      },
+    ),
+    it("reject a positional grant for the same named observation", fn() {
+      // Arrange
+      let saved =
+        witnessed(
+          write_plan(),
+          ToolEntry(Finished(Available(committed_result()))),
+        )
+      let pin = parent().run.pin
+      let access = Authorized(StageInvocation(pin.agent, pin.version, "write"))
+      let store = saved_observation(StepSnapshot(..saved, access: access))
+      // Act
+      let actual = check_write(refund(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowUnavailable("write", access))))
+      |> or_fail_with(
+        "Expected the workflow to reject a positional grant for the same named observation",
+      )
+    }),
+    it("withhold a tool result if admission readback changes the request", fn() {
+      // Arrange
+      let events = new_subject()
+      let before =
+        witnessed(
+          write_plan(),
+          ToolEntry(Finished(Available(committed_result()))),
+        )
+      let other = StepPlan(step("write"), ReadTime)
+      let store =
+        new_operation(
+          StepSnapshot(..before, fact: None),
+          StepSnapshot(..before, plan: other),
+          events,
+        )
+      // Act
+      let actual = check_write(refund(), store)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("write"))))
+      |> or_fail_with(
+        "Expected the workflow to withhold a tool result if admission readback changes the request",
+      )
+    }),
+
     it("link every nested route exit to the next stage in order", fn() {
       // Arrange
       let nested =
@@ -2393,4 +3089,74 @@ fn routed_call() -> Invocation {
   let plan = selected()
   let assert [#(position, body)] = plan.inputs
   Begin(plan.step, position, StoredInput(plan.agent, body))
+}
+
+fn witnessed(plan: StepPlan, fact: StepFact) -> StepSnapshot {
+  let key = plan.step
+  let pin = key.workflow
+  StepSnapshot(
+    plan,
+    Authorized(WorkflowInvocation(pin.agent, pin.version, key.key)),
+    Some(Available(fact)),
+  )
+}
+
+fn saved_observation(snapshot: StepSnapshot) -> StepJournal {
+  StepJournal(parent(), fn(_, _) { Ok(snapshot) }, fn(_, _) {
+    panic as "Repeated a recorded or denied step"
+  })
+}
+
+fn journal(plan: StepPlan, fact: StepFact) -> StepJournal {
+  saved_observation(witnessed(plan, fact))
+}
+
+fn new_operation(
+  initial: StepSnapshot,
+  following: StepSnapshot,
+  events: Subject(Fact),
+) -> StepJournal {
+  let queue = new_subject()
+  send(queue, initial)
+  send(queue, following)
+  StepJournal(
+    parent(),
+    fn(_, plan) {
+      send(events, Inspected(plan))
+      Ok(receive_forever(queue))
+    },
+    fn(owner, plan) {
+      send(events, Admitted(owner, plan))
+      Ok(Nil)
+    },
+  )
+}
+
+fn delay_plan() -> StepPlan {
+  StepPlan(step("follow-up"), Delay(seconds(15)))
+}
+
+fn desk_question() -> Question {
+  OpenUrlQuestion("Check the order", "https://example.test/order")
+}
+
+fn owner_plan() -> StepPlan {
+  StepPlan(step("owner"), QuestionFor(desk_question(), anyone()))
+}
+
+fn refund() -> ToolAction {
+  ToolAction(
+    create_tool_ref(namespace_url),
+    Effect(ActionRef(nil), ActionRevision(max)),
+    string("refund"),
+    None,
+  )
+}
+
+fn write_plan() -> StepPlan {
+  StepPlan(step("write"), InvokeTool(refund()))
+}
+
+fn committed_result() -> ToolResult {
+  ToolResult("provider-call", "refund", [ResultText("receipt")], Succeeded)
 }

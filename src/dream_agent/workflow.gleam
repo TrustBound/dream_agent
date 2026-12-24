@@ -3,6 +3,9 @@
 //// separately. A worker may only resume the child previously admitted for
 //// its position. No workflow code issues a second effect on replay.
 
+import dream_access.{type Matcher}
+import dream_agent/access.{type ToolRef}
+import dream_agent/action.{type BusinessPrecondition}
 import dream_agent/agent.{type AgentBinding, get_agent_ref}
 import dream_agent/config.{
   type Definition, type Pin, type Registry, type StoredInput, type StoredOutput,
@@ -16,13 +19,21 @@ import dream_agent/failure.{
   type WorkflowFailure, WorkflowChanged, WorkflowIncomplete,
   WorkflowResultMissing, WorkflowUnavailable,
 }
-import dream_agent/identity.{type RunId, RunId}
+import dream_agent/identity.{type DecisionId, type RunId, RunId}
 import dream_agent/internal/agent/stages.{type Routing, Destination}
 
-import dream_agent/outcome.{WorkflowFailed}
+import dream_agent/message.{type ToolResult}
+import dream_agent/outcome.{
+  type Wait, WaitingForDecision, WaitingForTimer, WorkflowFailed,
+}
+import dream_agent/question.{
+  type Answer, type Question, FormQuestion, build_question_request,
+  create_question_policy, get_form_definition, validate_answer,
+}
 import dream_agent/replay.{
-  type Access, type Binding, type Content, Available, Finished, Removed,
-  StageInvocation, UseRecorded, WorkflowInvocation, build_replay,
+  type Access, type Binding, type Content, type Effect, type Entry, type Replay,
+  Available, Finished, PendingEffect, Removed, StageInvocation, UseRecorded,
+  WorkflowInvocation, build_replay,
 }
 import dream_agent/subagent.{type Parent}
 import dream_agent/turn.{type State, get_child}
@@ -30,15 +41,103 @@ import dream_errors.{type Error}
 import dream_uuid.{to_string as uuid_to_string}
 import gleam/json.{type Json, int, null, preprocessed_array, string, to_string}
 import gleam/list.{first, index_map, map, reverse, strict_zip, try_fold, try_map}
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error, try}
 import gleam/set.{type Set, contains, insert, new}
+import gleam/time/duration.{type Duration}
+import gleam/time/timestamp.{type Timestamp}
 
 /// The logical call within a particular run and version. Its identity
 /// survives changes of owner. Include loop iterations in the supplied key.
 pub type StepKey {
   /// The registered parent pin identifies the definition of the workflow.
   StepKey(organization: String, run: RunId, workflow: Pin, key: String)
+}
+
+/// A named operation in the same namespace as a named child plan.
+/// Keep arguments in the removable request payload, never in the key.
+pub type StepOperation {
+  /// Schedule one timer at admission. Preserve its original due time.
+  Delay(duration: Duration)
+  /// Reconstruct the registered question and its original reviewer.
+  QuestionFor(question: Question, reviewer: Matcher)
+  /// Record the time supplied by the harness.
+  ReadTime
+  /// Record random data supplied by the harness.
+  ReadRandom
+  /// Resolve the exact registered tool and current authority before use.
+  InvokeTool(action: ToolAction)
+}
+
+/// Identity of an intended write, independent of any attempt or owner.
+pub type ToolAction {
+  /// Keep the exact arguments, precondition and approved revision together.
+  ToolAction(
+    tool: ToolRef,
+    effect: Effect,
+    arguments: Json,
+    precondition: Option(BusinessPrecondition),
+  )
+}
+
+/// The expected operation at the named position in a pinned workflow.
+pub type StepPlan {
+  /// Preserve the original scope and request through every reload.
+  StepPlan(step: StepKey, operation: StepOperation)
+}
+
+/// One durable observation. Return only committed data and reconcile
+/// unfinished actions independently of the original external dispatch.
+pub type StepFact {
+  /// Keep the same absolute wake-up through every ownership change.
+  TimerDue(until: Timestamp)
+  /// The timer transaction completed.
+  TimerElapsed
+  /// The original question is still waiting for consumption.
+  QuestionOpen(id: DecisionId)
+  /// Read the answer from the committed decision consumption.
+  QuestionAnswered(id: DecisionId, answer: Answer)
+  /// The clock value recorded at this key.
+  ObservedTime(at: Timestamp)
+  /// Preserve exactly the bytes that were sampled.
+  ObservedRandom(bytes: BitArray)
+  /// Return a completed tool result or the outstanding effect and evidence.
+  ToolEntry(entry: Entry(ToolResult))
+}
+
+/// A read under current authority. An absent operation is distinct from
+/// one whose required body has been removed.
+pub type StepSnapshot {
+  /// Return None only when there is no journal entry at this key.
+  StepSnapshot(plan: StepPlan, access: Access, fact: Option(Content(StepFact)))
+}
+
+/// The harness owns the current parent and durable operations.
+pub type StepJournal {
+  /// Open only an absent step, under the current tree lock. A concurrent
+  /// admission must not dispatch again. Commit before exposing a result.
+  StepJournal(
+    parent: Parent,
+    load: fn(Parent, StepPlan) -> Result(StepSnapshot, Error(AgentError)),
+    start: fn(Parent, StepPlan) -> Result(Nil, Error(AgentError)),
+  )
+}
+
+/// A typed observation. Creating a step never starts work.
+pub opaque type Step(value) {
+  Step(
+    key: String,
+    operation: StepOperation,
+    read: fn(StepPlan, StepFact) -> Result(StepResult(value), Error(AgentError)),
+  )
+}
+
+/// Pausing a workflow does not produce a value.
+pub type StepResult(value) {
+  /// Use the recorded observation.
+  StepDone(value)
+  /// Park on the existing timer or decision.
+  StepPaused(on: Wait)
 }
 
 /// Keep the single call distinct from a parallel group with one input.
@@ -145,6 +244,267 @@ type Pending {
   )
 }
 
+/// Identify a delay independently of the time the owner restarts.
+///
+/// ### Recover workflow observations <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_observations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Matcher}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/question.{type Answer, type Question}
+/// import dream_agent/workflow.{
+///   type Step, type StepJournal, type StepResult, ask_step, current_time_step,
+///   random_step, run_step, wait_step,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/time/duration.{type Duration}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn follow_up(delay: Duration) -> Step(Nil) {
+///   wait_step(key: "follow-up", for: delay)
+/// }
+///
+/// pub fn ask_owner(question: Question, reviewer: Matcher) -> Step(Answer) {
+///   ask_step(key: "owner", question:, answered_by: reviewer)
+/// }
+///
+/// pub fn observed_at(
+///   journal: StepJournal,
+/// ) -> Result(StepResult(Timestamp), Error(AgentError)) {
+///   current_time_step(key: "observed") |> run_step(journal)
+/// }
+///
+/// pub fn sample(
+///   journal: StepJournal,
+/// ) -> Result(StepResult(BitArray), Error(AgentError)) {
+///   random_step(key: "sample") |> run_step(journal)
+/// }
+/// ```
+pub fn wait_step(key key: String, for delay: Duration) -> Step(Nil) {
+  Step(key, Delay(delay), get_timer)
+}
+
+/// Ask for data from a reviewer. An answer never grants permission.
+///
+/// ### Recover workflow observations <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_observations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Matcher}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/question.{type Answer, type Question}
+/// import dream_agent/workflow.{
+///   type Step, type StepJournal, type StepResult, ask_step, current_time_step,
+///   random_step, run_step, wait_step,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/time/duration.{type Duration}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn follow_up(delay: Duration) -> Step(Nil) {
+///   wait_step(key: "follow-up", for: delay)
+/// }
+///
+/// pub fn ask_owner(question: Question, reviewer: Matcher) -> Step(Answer) {
+///   ask_step(key: "owner", question:, answered_by: reviewer)
+/// }
+///
+/// pub fn observed_at(
+///   journal: StepJournal,
+/// ) -> Result(StepResult(Timestamp), Error(AgentError)) {
+///   current_time_step(key: "observed") |> run_step(journal)
+/// }
+///
+/// pub fn sample(
+///   journal: StepJournal,
+/// ) -> Result(StepResult(BitArray), Error(AgentError)) {
+///   random_step(key: "sample") |> run_step(journal)
+/// }
+/// ```
+pub fn ask_step(
+  key key: String,
+  question question: Question,
+  answered_by reviewer: Matcher,
+) -> Step(Answer) {
+  Step(key, QuestionFor(question, reviewer), get_answer)
+}
+
+/// Read a time once for this workflow position.
+///
+/// ### Recover workflow observations <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_observations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Matcher}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/question.{type Answer, type Question}
+/// import dream_agent/workflow.{
+///   type Step, type StepJournal, type StepResult, ask_step, current_time_step,
+///   random_step, run_step, wait_step,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/time/duration.{type Duration}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn follow_up(delay: Duration) -> Step(Nil) {
+///   wait_step(key: "follow-up", for: delay)
+/// }
+///
+/// pub fn ask_owner(question: Question, reviewer: Matcher) -> Step(Answer) {
+///   ask_step(key: "owner", question:, answered_by: reviewer)
+/// }
+///
+/// pub fn observed_at(
+///   journal: StepJournal,
+/// ) -> Result(StepResult(Timestamp), Error(AgentError)) {
+///   current_time_step(key: "observed") |> run_step(journal)
+/// }
+///
+/// pub fn sample(
+///   journal: StepJournal,
+/// ) -> Result(StepResult(BitArray), Error(AgentError)) {
+///   random_step(key: "sample") |> run_step(journal)
+/// }
+/// ```
+pub fn current_time_step(key key: String) -> Step(Timestamp) {
+  Step(key, ReadTime, get_time)
+}
+
+/// Replay the original bytes from the application's random source.
+///
+/// ### Recover workflow observations <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_observations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Matcher}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/question.{type Answer, type Question}
+/// import dream_agent/workflow.{
+///   type Step, type StepJournal, type StepResult, ask_step, current_time_step,
+///   random_step, run_step, wait_step,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/time/duration.{type Duration}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn follow_up(delay: Duration) -> Step(Nil) {
+///   wait_step(key: "follow-up", for: delay)
+/// }
+///
+/// pub fn ask_owner(question: Question, reviewer: Matcher) -> Step(Answer) {
+///   ask_step(key: "owner", question:, answered_by: reviewer)
+/// }
+///
+/// pub fn observed_at(
+///   journal: StepJournal,
+/// ) -> Result(StepResult(Timestamp), Error(AgentError)) {
+///   current_time_step(key: "observed") |> run_step(journal)
+/// }
+///
+/// pub fn sample(
+///   journal: StepJournal,
+/// ) -> Result(StepResult(BitArray), Error(AgentError)) {
+///   random_step(key: "sample") |> run_step(journal)
+/// }
+/// ```
+pub fn random_step(key key: String) -> Step(BitArray) {
+  Step(key, ReadRandom, get_random)
+}
+
+/// Recover or admit a step and return its committed observation.
+/// The journal must recheck authority at admission and on every load.
+///
+/// ### Recover workflow observations <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_observations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Matcher}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/question.{type Answer, type Question}
+/// import dream_agent/workflow.{
+///   type Step, type StepJournal, type StepResult, ask_step, current_time_step,
+///   random_step, run_step, wait_step,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/time/duration.{type Duration}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn follow_up(delay: Duration) -> Step(Nil) {
+///   wait_step(key: "follow-up", for: delay)
+/// }
+///
+/// pub fn ask_owner(question: Question, reviewer: Matcher) -> Step(Answer) {
+///   ask_step(key: "owner", question:, answered_by: reviewer)
+/// }
+///
+/// pub fn observed_at(
+///   journal: StepJournal,
+/// ) -> Result(StepResult(Timestamp), Error(AgentError)) {
+///   current_time_step(key: "observed") |> run_step(journal)
+/// }
+///
+/// pub fn sample(
+///   journal: StepJournal,
+/// ) -> Result(StepResult(BitArray), Error(AgentError)) {
+///   random_step(key: "sample") |> run_step(journal)
+/// }
+/// ```
+pub fn run_step(
+  step: Step(value),
+  journal: StepJournal,
+) -> Result(StepResult(value), Error(AgentError)) {
+  let plan = build_operation(journal.parent, step.key, step.operation)
+  use Nil <- try(validate_request(step.operation))
+  use saved <- try(load_fact(plan, journal))
+  step.read(plan, saved.0)
+}
+
+/// Run a registered tool through the journal. A pending action yields
+/// recovery instructions. A missing receipt never triggers another write.
+///
+/// ### Check a workflow effect <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_receipt.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/message.{type ToolResult}
+/// import dream_agent/replay.{type Replay}
+/// import dream_agent/workflow.{type StepJournal, type ToolAction, run_tool_step}
+/// import dream_errors.{type Error}
+///
+/// pub fn check_write(
+///   action: ToolAction,
+///   journal: StepJournal,
+/// ) -> Result(Replay(ToolResult), Error(AgentError)) {
+///   run_tool_step(action, journal, key: "write")
+/// }
+/// ```
+pub fn run_tool_step(
+  action: ToolAction,
+  journal: StepJournal,
+  key key: String,
+) -> Result(Replay(ToolResult), Error(AgentError)) {
+  let plan = build_operation(journal.parent, key, InvokeTool(action))
+  use saved <- try(load_fact(plan, journal))
+  use entry <- try(require_tool_entry(saved.0, plan.step, action.effect))
+  Ok(build_replay(
+    entry,
+    pinned: create_named_binding(plan.step),
+    under: saved.1,
+  ))
+}
+
+/// Use the same named slot as a child group. A changed kind must conflict
+/// with that group instead of silently allocating a second position.
+///
+/// ### Keep the original workflow position <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_position.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/workflow.{type StepPlan, operation_to_key}
+///
+/// pub fn journal_position(plan: StepPlan) -> String {
+///   operation_to_key(plan)
+/// }
+/// ```
+pub fn operation_to_key(plan: StepPlan) -> String {
+  get_group_key(plan.step, False)
+}
+
 /// Store this value as the parent workflow_key alongside the pinned
 /// definition and run. Keep the complete plan in its protected payload.
 ///
@@ -160,7 +520,7 @@ type Pending {
 /// }
 /// ```
 pub fn plan_to_key(plan: Plan) -> String {
-  preprocessed_array([step_to_json(plan.step, is_stage(plan))]) |> to_string
+  get_group_key(plan.step, is_stage(plan))
 }
 
 /// Store the child position independently of the group and the child's
@@ -345,6 +705,196 @@ fn is_stage(plan: Plan) -> Bool {
   }
 }
 
+fn get_group_key(step: StepKey, stage: Bool) -> String {
+  preprocessed_array([step_to_json(step, stage)]) |> to_string
+}
+
+fn create_named_binding(key: StepKey) -> Binding {
+  WorkflowInvocation(key.workflow.agent, key.workflow.version, key.key)
+}
+
+fn build_operation(
+  parent: Parent,
+  key: String,
+  operation: StepOperation,
+) -> StepPlan {
+  let run = parent.run
+  StepPlan(StepKey(run.organization, run.id, run.pin, key), operation)
+}
+
+fn validate_request(
+  operation: StepOperation,
+) -> Result(Nil, Error(AgentError)) {
+  case operation {
+    QuestionFor(question, reviewer) -> validate_question(question, reviewer)
+    _ -> Ok(Nil)
+  }
+}
+
+fn validate_question(
+  question: Question,
+  reviewer: Matcher,
+) -> Result(Nil, Error(AgentError)) {
+  use _ <- try(build_question_request(
+    question,
+    create_question_policy(answered_by: reviewer),
+  ))
+  Ok(Nil)
+}
+
+fn load_fact(
+  plan: StepPlan,
+  journal: StepJournal,
+) -> Result(#(StepFact, Access), Error(AgentError)) {
+  use snapshot <- try(load_operation(plan, journal))
+  case snapshot.fact {
+    None -> start_operation(plan, journal)
+    Some(_) -> require_fact(snapshot)
+  }
+}
+
+fn start_operation(
+  plan: StepPlan,
+  journal: StepJournal,
+) -> Result(#(StepFact, Access), Error(AgentError)) {
+  use Nil <- try(journal.start(journal.parent, plan))
+  use snapshot <- try(load_operation(plan, journal))
+  require_fact(snapshot)
+}
+
+fn load_operation(
+  plan: StepPlan,
+  journal: StepJournal,
+) -> Result(StepSnapshot, Error(AgentError)) {
+  use snapshot <- try(journal.load(journal.parent, plan))
+  let key = plan.step
+  use Nil <- try(require_observation(
+    key,
+    create_named_binding(key),
+    snapshot.access,
+  ))
+  validate_operation(plan, snapshot)
+}
+
+fn require_observation(
+  key: StepKey,
+  binding: Binding,
+  access: Access,
+) -> Result(Nil, Error(AgentError)) {
+  case build_replay(Finished(Available(Nil)), pinned: binding, under: access) {
+    UseRecorded(Nil) -> Ok(Nil)
+    _ -> Error(workflow_error(key, WorkflowUnavailable(key.key, access)))
+  }
+}
+
+fn validate_operation(
+  plan: StepPlan,
+  snapshot: StepSnapshot,
+) -> Result(StepSnapshot, Error(AgentError)) {
+  let saved = snapshot.plan
+  case
+    plan.step == saved.step,
+    match_operations(plan.operation, saved.operation)
+  {
+    True, True -> Ok(snapshot)
+    _, _ -> Error(workflow_error(plan.step, WorkflowChanged(plan.step.key)))
+  }
+}
+
+// Compare a form's stored schema independently of its local decoder closure.
+// Validate the answer with the pinned definition supplied by this workflow.
+fn match_operations(first: StepOperation, second: StepOperation) -> Bool {
+  case first, second {
+    QuestionFor(FormQuestion(left, a), reviewer),
+      QuestionFor(FormQuestion(right, b), other)
+    ->
+      #(left, reviewer, to_string(get_form_definition(a)))
+      == #(right, other, to_string(get_form_definition(b)))
+    _, _ -> first == second
+  }
+}
+
+fn require_fact(
+  snapshot: StepSnapshot,
+) -> Result(#(StepFact, Access), Error(AgentError)) {
+  case snapshot.fact {
+    Some(Available(fact)) -> Ok(#(fact, snapshot.access))
+    Some(Removed) ->
+      Error(workflow_error(
+        snapshot.plan.step,
+        WorkflowResultMissing(snapshot.plan.step.key),
+      ))
+    None ->
+      Error(workflow_error(
+        snapshot.plan.step,
+        WorkflowIncomplete(snapshot.plan.step.key),
+      ))
+  }
+}
+
+fn get_timer(
+  plan: StepPlan,
+  fact: StepFact,
+) -> Result(StepResult(Nil), Error(AgentError)) {
+  case fact {
+    TimerDue(until) -> Ok(StepPaused(WaitingForTimer(until)))
+    TimerElapsed -> Ok(StepDone(Nil))
+    _ -> Error(workflow_error(plan.step, WorkflowChanged(plan.step.key)))
+  }
+}
+
+fn get_answer(
+  plan: StepPlan,
+  fact: StepFact,
+) -> Result(StepResult(Answer), Error(AgentError)) {
+  case plan.operation, fact {
+    QuestionFor(..), QuestionOpen(id) -> Ok(StepPaused(WaitingForDecision(id)))
+    QuestionFor(question, _), QuestionAnswered(_, answer) ->
+      validate_response(question, answer)
+    _, _ -> Error(workflow_error(plan.step, WorkflowChanged(plan.step.key)))
+  }
+}
+
+fn validate_response(
+  question: Question,
+  answer: Answer,
+) -> Result(StepResult(Answer), Error(AgentError)) {
+  use checked <- try(validate_answer(question, answer))
+  Ok(StepDone(checked))
+}
+
+fn get_time(
+  plan: StepPlan,
+  fact: StepFact,
+) -> Result(StepResult(Timestamp), Error(AgentError)) {
+  case fact {
+    ObservedTime(at) -> Ok(StepDone(at))
+    _ -> Error(workflow_error(plan.step, WorkflowChanged(plan.step.key)))
+  }
+}
+
+fn get_random(
+  plan: StepPlan,
+  fact: StepFact,
+) -> Result(StepResult(BitArray), Error(AgentError)) {
+  case fact {
+    ObservedRandom(bytes) -> Ok(StepDone(bytes))
+    _ -> Error(workflow_error(plan.step, WorkflowChanged(plan.step.key)))
+  }
+}
+
+fn require_tool_entry(
+  fact: StepFact,
+  step: StepKey,
+  effect: Effect,
+) -> Result(Entry(ToolResult), Error(AgentError)) {
+  case fact {
+    ToolEntry(Finished(_) as entry) -> Ok(entry)
+    ToolEntry(PendingEffect(actual, _) as entry) if actual == effect -> Ok(entry)
+    _ -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
 fn step_to_json(step: StepKey, stage: Bool) -> Json {
   case stage {
     True -> preprocessed_array([string(step.key)])
@@ -405,8 +955,7 @@ fn create_replay_binding(plan: Plan) -> Binding {
   let key = plan.step
   case is_stage(plan) {
     True -> StageInvocation(key.workflow.agent, key.workflow.version, key.key)
-    False ->
-      WorkflowInvocation(key.workflow.agent, key.workflow.version, key.key)
+    False -> create_named_binding(key)
   }
 }
 
@@ -417,17 +966,8 @@ fn load_progress(
   use snapshot <- try(flow.load(flow.parent, plan))
   let key = plan.step
   let binding = create_replay_binding(plan)
-  let replay =
-    build_replay(
-      Finished(Available(snapshot)),
-      pinned: binding,
-      under: snapshot.access,
-    )
-  case replay {
-    UseRecorded(saved) -> validate_plan(plan, saved)
-    _ ->
-      Error(workflow_error(key, WorkflowUnavailable(key.key, snapshot.access)))
-  }
+  use Nil <- try(require_observation(key, binding, snapshot.access))
+  validate_plan(plan, snapshot)
 }
 
 fn validate_plan(

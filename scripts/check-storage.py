@@ -879,6 +879,7 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_definition_history.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_helper_messages.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_workflow_routes.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_workflow_observations.sql").read_text())
     check_competing_helper_message(psql, env, support)
     execute(support + (ROOT / "test/sql/helper_questions.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_helper_questions.sql").read_text())
