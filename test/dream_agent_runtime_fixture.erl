@@ -1,5 +1,5 @@
 -module(dream_agent_runtime_fixture).
--export([read_with_link/1, report_version/2, release_owner/2, await_release/0, restart_registry/1, stop_host/1,
+-export([rescue/1, read_with_link/1, report_version/2, release_owner/2, await_release/0, restart_registry/1, stop_host/1,
          registry_shutdown/1, schema_reader/1, read_version/1,
          restart_under_stale_schema/2]).
 
@@ -59,3 +59,11 @@ read_with_link(Version) ->
 
 report_version(Parent, Version) ->
     Parent ! {self(), Version}.
+
+%% Keep the caller alive to inspect its next snapshot after unwinding.
+rescue(Work) ->
+    try Work() of
+        Value -> {ok, Value}
+    catch
+        error:Reason -> {error, Reason}
+    end.

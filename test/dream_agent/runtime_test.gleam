@@ -1,45 +1,62 @@
 //// Verify startup, isolation and recovery through the public runtime API.
 
-import dream_access.{create_agent_ref}
+import dream_access.{
+  type Principal, Actor, Allow, ForPerson, Principal, add_approval, allow, ask,
+  create_agent_ref, permission, role, rules,
+}
+import dream_agent/access.{Operate}
 import dream_agent/agent.{type AgentBinding, agent, create_binding, model}
+import dream_agent/authorization.{
+  type ManagedAuthority, AccessDenied, Applied, Current, Inactive,
+  ReviewRequired,
+}
 import dream_agent/config.{
   type Pin, type Registry, type StoredOutput, Pin, StoredOutput, add_agent,
-  add_child, add_provider, add_registration, create_config, create_registration,
-  find_active_pin, restore_state, serialize_input, validate_config,
+  add_child, add_provider, add_registration, add_secret_text, create_config,
+  create_registration, find_active_pin, restore_state, serialize_input,
+  validate_config,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
+import dream_agent/execution.{type Run, ReaderId, Run, RunAudience, SharedOrder}
 import dream_agent/failure.{
   DuplicateAgentName, DuplicateProvider, ExposedProbe, HiddenProbe,
   InactivePolicy, InvalidRegistryShutdown, InvalidRestartCount,
   InvalidRestartPeriod,
 }
-import dream_agent/identity.{DefinitionVersion}
+import dream_agent/goal.{Assessment, NotAssessed}
+import dream_agent/identity.{DefinitionVersion, RunId, RunVersion, SessionId}
 import dream_agent/migration.{schema_version}
 import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
-  type Reason, ConfigInvalid, IsolationFailed, OwnershipLost, RuntimeNotFound,
-  RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate,
+  type Reason, Automatic, Completed, ConfigInvalid, Finished, IsolationFailed,
+  OwnershipLost, ProviderTurn, RunFinished, Running, RuntimeNotFound,
+  RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, TextOutput,
+  WaitingForTask,
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/runtime.{
-  type Isolation, type RegistryShutdown, type RestartPolicy, type Runtime,
-  type RuntimeConfig, type RuntimeName, Isolated, RegistryShutdown,
-  RestartPolicy, RuntimeConfig, Unsafe,
+  type Activity, type Isolation, type LiveAccess, type RegistryShutdown,
+  type RestartPolicy, type Runtime, type RuntimeConfig, type RuntimeName,
+  ApplyingFunction, CallingModel, Idle, Isolated, LiveAccess, RegistryShutdown,
+  RestartPolicy, RunningTool, RuntimeConfig, Unsafe, WaitingFor,
+  run_with_activity,
 }
 import dream_agent/turn.{
   type Plan, NeedModel, Produced, apply_reply, create_reply, get_plan,
 }
 import dream_agent/usage.{Usage}
 import dream_errors.{type Error, Failed, get_cause}
-import dream_test/matchers.{be_equal, or_fail_with, should}
+import dream_test/matchers.{be_equal, be_greater_than, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, nil}
+import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{
-  type Pid, type Subject, Killed, kill, new_subject, receive_forever, self, send,
-  spawn_unlinked,
+  type Pid, type Subject, Killed, Normal, kill, monitor, new_selector,
+  new_subject, receive_forever, select_specific_monitor,
+  selector_receive_forever, self, send, spawn_unlinked,
 }
 import gleam/erlang/reference.{type Reference}
 import gleam/option.{None}
@@ -53,6 +70,8 @@ import snippets/hosted_runtime.{hosted_runtime}
 import snippets/local_runtime.{local_runtime}
 import snippets/locate_runtime.{locate_runtime}
 import snippets/named_definition.{named_definition}
+import snippets/observe_workers.{observe_workers}
+import snippets/provider_activity.{provider_activity}
 import snippets/registered.{text_definition}
 import snippets/runtime_preflight.{runtime_preflight}
 import snippets/runtime_snapshot.{runtime_snapshot}
@@ -694,6 +713,440 @@ pub fn tests() -> TestSuite {
         "Expected the operation to recheck the installed schema for a hosted restart",
       )
     }),
+    it("report a waiting worker and remove its row before it parks", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let #(pid, stop) = active_worker(runtime)
+      let assert Ok(Applied([row])) = inspect_workers(runtime, "lab")
+      let assert Normal = stop_worker(pid, stop)
+
+      // Act
+      let actual = #(
+        row.run_id,
+        row.agent_path,
+        row.doing,
+        inspect_workers(runtime, "lab"),
+      )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        RunId(nil),
+        "lead/helper",
+        WaitingFor(ProviderTurn),
+        Ok(Applied([])),
+      ))
+      |> or_fail_with("Only the live worker should appear in the node snapshot")
+    }),
+    it(
+      "withhold a worker from an authorized operator in another organization",
+      fn() {
+        // Arrange
+        let runtime = live_runtime()
+        let #(pid, stop) = active_worker(runtime)
+
+        // Act
+        let actual = inspect_workers(runtime, "other")
+        let assert Normal = stop_worker(pid, stop)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(Applied([])))
+        |> or_fail_with("Operate must stay within the operator's organization")
+      },
+    ),
+    it("exclude activity from another runtime on the same node", fn() {
+      // Arrange
+      let first = live_runtime()
+      let second = live_runtime()
+      let #(pid, stop) = active_worker(first)
+
+      // Act
+      let actual = inspect_workers(second, "lab")
+      let assert Normal = stop_worker(pid, stop)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Applied([])))
+      |> or_fail_with("Each runtime has an independent local registry")
+    }),
+    it("remove a worker killed in the middle of a provider wait", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let #(pid, _stop) = active_worker(runtime)
+      let watcher = monitor(pid)
+      kill(pid)
+      let assert Killed =
+        new_selector()
+        |> select_specific_monitor(watcher, fn(down) { down.reason })
+        |> selector_receive_forever
+
+      // Act
+      let actual = inspect_workers(runtime, "lab")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Applied([])))
+      |> or_fail_with(
+        "A dead worker must disappear without a final status write",
+      )
+    }),
+    it("protect the path and both model labels", fn() {
+      // Arrange
+      let runtime = live_runtime()
+
+      // Act
+      let actual =
+        read_activity(runtime, CallingModel("sensitive-host", "v-sensitive"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        RunId(nil),
+        "lead/[secret]",
+        CallingModel("[secret]-host", "v-[secret]"),
+      ))
+      |> or_fail_with(
+        "Provider and model labels may include registered secrets",
+      )
+    }),
+    it(
+      "protect a tool label and call reference without reading arguments",
+      fn() {
+        // Arrange
+        let runtime = live_runtime()
+
+        // Act
+        let actual =
+          read_activity(
+            runtime,
+            RunningTool("tool-sensitive", "sensitive-call"),
+          )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          RunId(nil),
+          "lead/[secret]",
+          RunningTool("tool-[secret]", "[secret]-call"),
+        ))
+        |> or_fail_with(
+          "Tool inputs are absent and both labels must be protected",
+        )
+      },
+    ),
+    it("protect the label of an active application function", fn() {
+      // Arrange
+      let runtime = live_runtime()
+
+      // Act
+      let actual = read_activity(runtime, ApplyingFunction("save-sensitive"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        RunId(nil),
+        "lead/[secret]",
+        ApplyingFunction("save-[secret]"),
+      ))
+      |> or_fail_with("Application function labels need the same protection")
+    }),
+    it("protect the identifiers of an outstanding task", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let waiting =
+        WaitingFor(WaitingForTask("sensitive-box", "task-sensitive"))
+
+      // Act
+      let actual = read_activity(runtime, waiting)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        RunId(nil),
+        "lead/[secret]",
+        WaitingFor(WaitingForTask("[secret]-box", "task-[secret]")),
+      ))
+      |> or_fail_with("Task references are operational metadata")
+    }),
+    it("audit current operator authority before returning an idle worker", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let events = new_subject()
+      let current = authority("lab")
+      let configured =
+        LiveAccess(current, fn(state, _) { Ok(state) }, fn(_, record) {
+          send(events, record)
+          Ok(Nil)
+        })
+      let assert Ok(Ok(Applied([row]))) =
+        run_with_activity(
+          live_run("lab"),
+          runtime,
+          path: "lead",
+          doing: Idle,
+          during: fn() { observe_workers(runtime, configured, operator("lab")) },
+        )
+      let event = receive_forever(events)
+
+      // Act
+      let actual = #(
+        row.doing,
+        event.actor,
+        event.action.operation,
+        event.action.organization,
+        event.verdict,
+      )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Idle, current.actor, Operate, "lab", Allow))
+      |> or_fail_with(
+        "The live view and its audit must use the current operator",
+      )
+    }),
+    it("refuse a revoked operator before reading a stopped runtime", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let assert Ok(Nil) = stop_selected(runtime)
+      let original = access("lab")
+      let revoked = Inactive(original.transaction.actor, "lab", None, "revoked")
+      let configured = LiveAccess(..original, transaction: revoked)
+
+      // Act
+      let actual = observe_workers(runtime, configured, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AccessDenied("revoked")))
+      |> or_fail_with("Revocation must prevent even probing the old runtime")
+    }),
+    it("refuse a mismatched authority source before any inspection", fn() {
+      // Arrange
+      let runtime = live_runtime()
+
+      // Act
+      let actual = observe_workers(runtime, access("other"), operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(AccessDenied("The operator belongs to another organization.")),
+      )
+      |> or_fail_with(
+        "A foreign authority cannot select a different organization",
+      )
+    }),
+    it("fail the view if its audit cannot be recorded", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let configured =
+        LiveAccess(..access("lab"), record: fn(_, _) {
+          Error(problem(OwnershipLost))
+        })
+
+      // Act
+      let actual = observe_workers(runtime, configured, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with("Do not expose activity before recording the decision")
+    }),
+    it("reject a live view after the runtime has stopped", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Act
+      let actual = inspect_workers(runtime, "lab")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RuntimeNotFound)))
+      |> or_fail_with("A missing runtime differs from a live empty registry")
+    }),
+    it("prevent a worker from starting through a stopped handle", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Act
+      let actual = provider_activity(live_run("lab"), runtime, fn() { panic })
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RuntimeNotFound)))
+      |> or_fail_with("No worker callback should run after shutdown")
+    }),
+    it("isolate an old worker handle from a replacement at the same name", fn() {
+      // Arrange
+      let name = named("one")
+      let assert Ok(older) = local_runtime(name)
+      let assert Ok(Nil) = stop_selected(older)
+      let assert Ok(_newer) = local_runtime(name)
+
+      // Act
+      let actual = provider_activity(live_run("lab"), older, fn() { panic })
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RuntimeNotFound)))
+      |> or_fail_with("The old handle must never register on a replacement")
+    }),
+    it("isolate a prior live view from a replacement at the same name", fn() {
+      // Arrange
+      let name = named("one")
+      let assert Ok(older) = local_runtime(name)
+      let assert Ok(Nil) = stop_selected(older)
+      let assert Ok(_newer) = local_runtime(name)
+
+      // Act
+      let actual = inspect_workers(older, "lab")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RuntimeNotFound)))
+      |> or_fail_with(
+        "A prior runtime must not resolve to the replacement's activity",
+      )
+    }),
+    it("keep a completed run out of the live worker registry", fn() {
+      // Arrange
+      let outcome = Completed(TextOutput("private"))
+      let run = Run(..live_run("lab"), status: Finished(outcome))
+      let runtime = live_runtime()
+
+      // Act
+      let actual = provider_activity(run, runtime, fn() { panic })
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunFinished(outcome))))
+      |> or_fail_with("A finished run cannot register more activity")
+    }),
+    it(
+      "read only mailbox counts and retain the activity start across samples",
+      fn() {
+        // Arrange
+        let runtime = live_runtime()
+        let assert Ok(#(before, after)) =
+          provider_activity(live_run("lab"), runtime, fn() {
+            let inbox = new_subject()
+            let assert Ok(Applied([before])) = inspect_workers(runtime, "lab")
+            send(inbox, "private message")
+            let assert Ok(Applied([after])) = inspect_workers(runtime, "lab")
+            let assert "private message" = receive_forever(inbox)
+            #(before, after)
+          })
+
+        // Act
+        let actual = #(after.waiting_messages, after.since)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(before.waiting_messages + 1, before.since))
+        |> or_fail_with(
+          "Reading the queue length must leave the message with its worker",
+        )
+      },
+    ),
+    it("measure work in the worker process during the current activity", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let assert Ok(#(before, after)) =
+        provider_activity(live_run("lab"), runtime, fn() {
+          let assert Ok(Applied([before])) = inspect_workers(runtime, "lab")
+          let assert Ok(Applied([after])) = inspect_workers(runtime, "lab")
+          #(before, after)
+        })
+
+      // Act
+      let actual = after.work_done
+
+      // Assert
+      actual
+      |> should
+      |> be_greater_than(before.work_done)
+      |> or_fail_with("BEAM reductions should reflect work between samples")
+    }),
+    it("include measured worker memory in a local snapshot", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let #(pid, stop) = active_worker(runtime)
+      let assert Ok(Applied([row])) = inspect_workers(runtime, "lab")
+      let assert Normal = stop_worker(pid, stop)
+
+      // Act
+      let actual = row.memory_bytes
+
+      // Assert
+      actual
+      |> should
+      |> be_greater_than(0)
+      |> or_fail_with("A live worker must have memory assigned to it")
+    }),
+    it("preserve the approval requirement without inspecting any process", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let assert Ok(Nil) = stop_selected(runtime)
+      let required = ask(answered_by: role("ops"))
+      let needs_review = permission(Operate) |> add_approval(required)
+      let policy = rules() |> allow(role("on-duty"), to: needs_review)
+      let original = access("lab")
+      let pending = Current(original.transaction.actor, "lab", None, policy)
+      let configured = LiveAccess(..original, transaction: pending)
+
+      // Act
+      let actual = observe_workers(runtime, configured, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ReviewRequired(required)))
+      |> or_fail_with(
+        "An outstanding review cannot grant access to live activity",
+      )
+    }),
+    it("keep the registry clean after an active callback raises", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let assert Error(_) =
+        rescue(fn() {
+          provider_activity(live_run("lab"), runtime, fn() {
+            panic as "interrupted"
+          })
+        })
+
+      // Act
+      let actual = inspect_workers(runtime, "lab")
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Applied([])))
+      |> or_fail_with(
+        "An exception must unwind the activity scope even if its caller survives",
+      )
+    }),
     it("pass the supplied shutdown interval to the registry worker", fn() {
       // Act
       let actual = worker_shutdown()
@@ -707,6 +1160,96 @@ pub fn tests() -> TestSuite {
       )
     }),
   ])
+}
+
+fn operator(organization: String) -> Principal {
+  Principal("alex", organization, ["cached-role"])
+}
+
+fn live_run(organization: String) -> Run {
+  let pin = Pin(create_agent_ref(nil), DefinitionVersion("one"))
+  Run(
+    RunId(nil),
+    RunVersion(max),
+    Automatic,
+    SessionId(nil),
+    SharedOrder,
+    pin,
+    organization,
+    Running,
+    None,
+    Assessment(NotAssessed, [], []),
+    [],
+    RunAudience(ReaderId(organization, "alex"), []),
+  )
+}
+
+fn live_runtime() -> Runtime(Nil) {
+  let config = settings("one", current_schema)
+  let assert Ok(name) =
+    named_definition(
+      RuntimeConfig(
+        ..config,
+        agents: add_secret_text(config.agents, "sensitive"),
+      ),
+    )
+  let assert Ok(runtime) = local_runtime(name)
+  runtime
+}
+
+fn authority(organization: String) -> ManagedAuthority {
+  let person = Principal("alex", organization, ["on-duty"])
+  let permissions = rules() |> allow(role("on-duty"), to: permission(Operate))
+  Current(Actor(ForPerson(person), []), organization, None, permissions)
+}
+
+fn access(organization: String) -> LiveAccess(ManagedAuthority) {
+  LiveAccess(authority(organization), fn(current, _) { Ok(current) }, fn(_, _) {
+    Ok(Nil)
+  })
+}
+
+fn inspect_workers(runtime: Runtime(Nil), organization: String) {
+  observe_workers(runtime, access(organization), operator(organization))
+}
+
+fn read_activity(runtime: Runtime(Nil), activity: Activity) {
+  let assert Ok(row) =
+    run_with_activity(
+      live_run("lab"),
+      runtime,
+      path: "lead/sensitive",
+      doing: activity,
+      during: fn() {
+        let assert Ok(Applied([item])) = inspect_workers(runtime, "lab")
+        item
+      },
+    )
+  #(row.run_id, row.agent_path, row.doing)
+}
+
+fn active_worker(runtime: Runtime(Nil)) {
+  let ready = new_subject()
+  let pid =
+    spawn_unlinked(fn() {
+      let stop = new_subject()
+      let assert Ok(Nil) =
+        provider_activity(live_run("lab"), runtime, fn() {
+          send(ready, stop)
+          receive_forever(stop)
+        })
+      Nil
+    })
+  let stop = receive_forever(ready)
+  #(pid, stop)
+}
+
+fn stop_worker(pid: Pid, stop: Subject(Nil)) {
+  let watcher = monitor(pid)
+  send(stop, Nil)
+  new_selector()
+  |> select_specific_monitor(watcher, fn(down) { down.reason })
+  |> selector_receive_forever
 }
 
 fn problem(reason: Reason) -> Error(AgentError) {
@@ -990,3 +1533,6 @@ fn read_from_helper(_services: Nil) -> Result(Int, Error(AgentError)) {
 
 @external(erlang, "dream_agent_runtime_fixture", "read_with_link")
 fn read_with_link(version: Int) -> Int
+
+@external(erlang, "dream_agent_runtime_fixture", "rescue")
+fn rescue(work: fn() -> value) -> Result(value, Dynamic)
