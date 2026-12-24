@@ -36,6 +36,10 @@ Pre-upgrade references remain in their original history. Never infer an earlier 
 
 The ninth migration, `9_topic_delivery.sql`, separates publication, delivery and subject mappings from outbound feeds. Store the organization from trusted context. Supply the message key and codec version and keep the body behind `data_ref`. The publisher reference identifies the trusted publication source. For a schedule it points to occurrence metadata without granting anyone a principal. The lookup index supports the host's deduplication policy. The schema sets no deduplication window.
 
+Install migration 41 before relying on the session ordering default. Omit `input_order` when creating a session to share one inbound order across sources, or pass `per_source` to order inputs within each source. Explicit `shared` has the same effect as omission. SQL NULL is invalid. Existing sessions keep their stored choice.
+
+Read the session's ordering on reconnect and handoff. Update `active_agent` without changing `input_order`. A conflicting update fails as a whole. This setting does not order outbound feed events.
+
 Use the opaque subscriber UUID in `agent_ref`. Resolve the session by organization, subscriber and subject. A subjectless message needs a new session. The driver supplies that session. The active agent can change on handoff without changing the original subscription or session order. The delivery trigger reads the publication, so the writer needs read access to `agent_topic_messages` in the same scope.
 
 Under the current tree lease, insert the new run with `caused_by_message` and bind its pending delivery in the same transaction. The database checks the organization, message, subscriber, session and run together at commit. A rollback leaves the original delivery pending. The dispatcher still owns admission, ordering, wake-ups and any related feed entries. Applying the migration starts no work.
