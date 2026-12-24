@@ -8,8 +8,7 @@ import dream_agent/anthropic.{create_anthropic_model}
 import dream_agent/anthropic_stream_test.{structured_chunks}
 import dream_agent/error.{AgentError, format_error, handle_tripwire}
 import dream_agent/event.{
-  CheckedText, Cursor, Entry, EventId, FeedId, RunFinished, RunStarted,
-  create_checked_text,
+  Cursor, Entry, EventId, FeedId, RunFinished, RunStarted, create_checked_text,
 }
 import dream_agent/guardrail.{Pass, Trip, input_guardrail, output_guardrail}
 import dream_agent/identity.{RunId}
@@ -32,6 +31,7 @@ import snippets/check_rewrite.{check_rewrite}
 import snippets/display_reply.{display_reply}
 import snippets/guarded_agent.{guarded_agent}
 import snippets/public_updates.{public_updates}
+import snippets/read_display.{read_display}
 import snippets/route_event.{route_event}
 import snippets/streamed_message.{streamed_message}
 
@@ -210,12 +210,13 @@ pub fn tests() -> TestSuite {
       let assert Ok(update) = display_reply(agent, text)
 
       // Act
-      let actual = public_events(update)
+      let #(progress, delivered) = public_events(update)
+      let actual = #(progress, read_display(delivered))
 
       // Assert
       actual
       |> should
-      |> be_equal(#(RunStarted("help"), CheckedText("public.example")))
+      |> be_equal(#(RunStarted("help"), Some("public.example")))
       |> or_fail_with("Checked text should still reach the authorized reader")
     }),
     it("apply current output checks again to a stored reply", fn() {
