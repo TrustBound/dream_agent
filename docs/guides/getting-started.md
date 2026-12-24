@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Recover workflow observations](#workflow-observations) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
 
 <a id="usage"></a>
 
@@ -4177,6 +4177,89 @@ Install migration 30 for managed workflows. Use the exact strings from the key h
 For `Begin`, validate the selected slot and registration against that committed plan. Call `agent_start_workflow_child` with its group and position keys, authenticated parent version and current ownership. This creates the child, its private journal, the parent spawn record and the link to the position in one transaction. Finish the spawn record separately after commit. On a competing claim, read the existing admission before making any further decision. For `Continue`, recover only the linked child. The runner must recheck permission at each effect.
 
 Use `agent_finish_workflow_child` with the checked terminal child version and result sequence. It references the child's own committed result. Keep typed failures and results in the protected store. Rebuild each position from `agent_workflow_children` and the scoped journal. Supply `Recorded(child, Removed)` if content has gone. Finish the parent group through the ordinary journal writer once all positions have a recorded outcome. Commit audit, charges and required triggers with the corresponding transitions.
+
+<a id="workflow-observations"></a>
+
+## Recover workflow observations
+
+Make a `StepJournal` with the current parent, an authorized loader and a transactional start operation. Use `run_step` for waits, questions, clock readings and random bytes. Constructing a step performs no work. `StepPaused` carries the original timer deadline or decision ID. Continue the workflow with the value in `StepDone` only after the transition commits.
+
+### Recover workflow observations <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_observations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Matcher}
+import dream_agent/error.{type AgentError}
+import dream_agent/question.{type Answer, type Question}
+import dream_agent/workflow.{
+  type Step, type StepJournal, type StepResult, ask_step, current_time_step,
+  random_step, run_step, wait_step,
+}
+import dream_errors.{type Error}
+import gleam/time/duration.{type Duration}
+import gleam/time/timestamp.{type Timestamp}
+
+pub fn follow_up(delay: Duration) -> Step(Nil) {
+  wait_step(key: "follow-up", for: delay)
+}
+
+pub fn ask_owner(question: Question, reviewer: Matcher) -> Step(Answer) {
+  ask_step(key: "owner", question:, answered_by: reviewer)
+}
+
+pub fn observed_at(
+  journal: StepJournal,
+) -> Result(StepResult(Timestamp), Error(AgentError)) {
+  current_time_step(key: "observed") |> run_step(journal)
+}
+
+pub fn sample(
+  journal: StepJournal,
+) -> Result(StepResult(BitArray), Error(AgentError)) {
+  random_step(key: "sample") |> run_step(journal)
+}
+```
+
+Scope every load to the parent organization, run and definition version. Keep the request in protected storage. Use the developer key with `WorkflowInvocation` for authorization. Use the encoded key below for storage. Named child plans share this namespace, so changing an operation into a child at the same key is a conflict.
+
+### Keep the original workflow position <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_position.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/workflow.{type StepPlan, operation_to_key}
+
+pub fn journal_position(plan: StepPlan) -> String {
+  operation_to_key(plan)
+}
+```
+
+On each load, return a `StepSnapshot` with the original plan and current access. Return `None` only for a genuinely absent step. Return `Some(Removed)` when a required body has gone. Never rebuild the saved plan from unchecked caller data. Resolve the original registered question schema before validating the answer. An answer supplies data and grants no authority.
+
+Install migration 34 and grant workflow writers SELECT on `agent_workflow_observations`. The start adapter also needs INSERT and access to the related timer, decision, action and journal tables. Under the tree lock, recheck the parent version, authority, budget and absence of the key. If another owner already committed, read its record. A failed start can have an uncertain outcome. Reconcile it through the journal before considering more work.
+
+- For `ReadTime` and `ReadRandom`, sample in the admission transaction. Persist the exact timestamp or bytes under a removable reference. Supply it as `sample_ref` in `agent_observation`. If interrupted after admission, use the original sample to finish the step.
+- For `Delay`, insert the run's `wake_run` timer and bind it in the same transaction. Restore its recorded deadline on takeover. Resolve the timer, journal and durable wake-up together when it fires.
+- For `QuestionFor`, call `agent_open_decision` for a question with the same request reference. Use the updated run version to bind its ID in the same transaction. Return `QuestionOpen` until the answer has been consumed. Resolve `QuestionAnswered` only from that linked decision.
+- For `InvokeTool`, bind the current tool reference, action and revision. Verify the complete protected request, precondition, approval and current authority. Commit the admission before dispatch. The destination enforces business preconditions and duplicate handling.
+
+Call `agent_start_workflow_observation` with the current tree owner and generation, run version, encoded key, request reference and typed observation. Complete the journal in a later transaction through `agent_finish_step`. The library checks the plan and access again on readback.
+
+### Check a workflow effect <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_receipt.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/message.{type ToolResult}
+import dream_agent/replay.{type Replay}
+import dream_agent/workflow.{type StepJournal, type ToolAction, run_tool_step}
+import dream_errors.{type Error}
+
+pub fn check_write(
+  action: ToolAction,
+  journal: StepJournal,
+) -> Result(Replay(ToolResult), Error(AgentError)) {
+  run_tool_step(action, journal, key: "write")
+}
+```
+
+Inspect the returned `Replay`. Reuse a recorded result or an independently verified receipt for that exact revision. A status check, inconclusive lookup, missing body or evidence mismatch does not authorize another dispatch. Preserve the tool outcome separately from the goal assessment.
 
 <a id="typed-stages"></a>
 

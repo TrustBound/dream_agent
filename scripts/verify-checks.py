@@ -184,6 +184,24 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a random observation substituted for workflow time",
+                          'let observed: Step(Timestamp) = random_step(key: "observed")\n  observed',
+                          ["Type mismatch", "Timestamp", "BitArray"],
+                          "import dream_agent/workflow.{type Step, random_step}\n"
+                          "import gleam/time/timestamp.{type Timestamp}")
+        expect_type_error(copy, "a delay substituted for a workflow question",
+                          'fn(delay: Duration) { let value: Step(Answer) = wait_step(key: "owner", for: delay) value }',
+                          ["Type mismatch", "Answer", "Nil"],
+                          "import dream_agent/workflow.{type Step, wait_step}\n"
+                          "import dream_agent/question.{type Answer}\n"
+                          "import gleam/time/duration.{type Duration}")
+        expect_type_error(copy, "a run substituted for the tool of a workflow action",
+                          'fn(effect: Effect) { ToolAction(RunId(nil), effect, json.null(), None) }',
+                          ["Type mismatch", "ToolRef", "RunId"],
+                          "import dream_agent/workflow.{ToolAction}\n"
+                          "import dream_agent/identity.{RunId}\n"
+                          "import dream_agent/replay.{type Effect}\n"
+                          "import gleam/json\nimport gleam/option.{None}")
         expect_type_error(copy, "a binding substituted for an agent diagram definition",
                           'agent.agent_to_mermaid(helper)',
                           ["Type mismatch", "AgentBinding", "Agent"])

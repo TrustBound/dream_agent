@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Recover workflow waits, answers, time, random bytes and tool evidence with `StepJournal`. Install migration 34. Workflow writers need read access to `agent_workflow_observations`, and observation writers need insert access.
 - Draw standalone and nested agents with `agent_to_mermaid`. Follow stage order, route choices, joins and distinct handoffs without running a handler.
 - Use `recovery.restore_fork` to check authorized source links and recover typed input and completed facts under the recorded definition before continuing a branch.
 - Bind typed classifier choices through `config.add_route`. Install migration 33 for immutable target selection and grant workflow writers read access to `agent_workflow_routes`. Handle `Routed` and `ExpectedRouteChoices` in exhaustive matches.
