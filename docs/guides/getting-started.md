@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority)
 
 <a id="usage"></a>
 
@@ -3804,3 +3804,38 @@ With `NoRows`, return the refusal and skip the store operation. With `RequireAll
 For PostgreSQL, apply migration 25. Bind the complete set as an array of `agent_reader_columns` with the accountable reader first. Bind the organization, optional person ID, roles and ownership flag from each `ReaderColumns` value. Use `agent_visible_to_readers` in the same statement as the tenant and resource filters. Pass the array and the row's organization, owner ID, everyone flag, permitted roles and owner visibility flag. Keep the transaction's tenant policy in force.
 
 Apply this condition before ranking results, aggregating, paging or changing rows. Each reader must qualify for that row. Ownership restrictions still require a matching audience. A missing reader or an empty array cannot admit a row. Never combine roles across readers or load separate result sets to compare in memory. The [PostgreSQL fixture](https://github.com/TrustBound/dream_agent/blob/1.0.0/test/sql/25_store_predicates.sql) exercises a ranked read and a bulk change.
+
+<a id="managed-authority"></a>
+
+## Managed authority
+
+Use `run_authorized` inside the harness transaction for a protected operation. A trusted `ManagedStore` resolves the caller and target, records each scoped verdict and performs the local change on allowance. Bind the same transaction to all three steps. Lock the live facts or validate their versions at commit. A failed lookup, audit write or local change returns its typed error. Roll back on error. Keep the protected result private until commit.
+
+### Check access at dispatch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/access.{Dispatch}
+import dream_agent/action.{type ActionRef, type ActionRevision}
+import dream_agent/authorization.{
+  type ManagedResult, type ManagedStore, run_authorized,
+}
+import dream_agent/error.{type AgentError}
+import dream_errors.{type Error}
+
+pub fn save_dispatch(
+  action: ActionRef,
+  store: ManagedStore(transaction, caller, receipt),
+  revision revision: ActionRevision,
+  by caller: caller,
+) -> Result(ManagedResult(receipt), Error(AgentError)) {
+  run_authorized(Dispatch(action, revision), store, by: caller)
+}
+```
+
+In `load`, authenticate the caller and resolve the current organization, membership, grants, sponsorship, path and resource owner. Supply `Current` with the organization's current rule list. Supply `Inactive` when the authenticated caller has lost authority. A revoked grant records a denial with the original actor path and an invalid scope. Do not use roles saved at run start for a fresh decision.
+
+In `record`, persist the action, path, verdict and decisive basis against the original policy snapshot. Commit `AccessDenied` and `ReviewRequired` as audit outcomes without running `apply`. The harness decides how to handle the review. In `apply`, use only the checked action and the locked resource. A query must still enforce every reader's row predicate.
+
+Use the matching `Operation` for every check. Check a start against the managed binding. Check a conversation separately from diagnostics or the journal. Check ordinary memory writes separately from publication of a procedure version. Apply the same rule list to decisions, messages, evidence, assessments, run control, schedules and administration. A successful check conveys no authority for a later operation.
+
+For a tool, check the bound tool and any applicable server. Recheck all required permissions at dispatch, including `Dispatch` for the exact intended action and revision. Confirm the effective approval, current ownership and other admission conditions in that transaction. Commit only local dispatch state. Keep the external call outside the database transaction and enforce business preconditions at the destination.

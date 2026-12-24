@@ -28,6 +28,7 @@ import dream_agent/exposure_test
 import dream_agent/gate_test
 import dream_agent/history_test
 import dream_agent/limit_test
+import dream_agent/managed_test
 import dream_agent/message_test
 import dream_agent/migration_test
 import dream_agent/mock_model_test
@@ -103,6 +104,7 @@ pub fn main() {
     bedrock_claude_test.tests(),
     compaction_test.tests(),
     limit_test.tests(),
+    managed_test.tests(),
     message_test.tests(),
     migration_test.tests(),
     mock_model_test.tests(),

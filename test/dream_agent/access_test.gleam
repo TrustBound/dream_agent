@@ -338,7 +338,7 @@ pub fn tests() -> TestSuite {
   ])
 }
 
-fn operations() -> List(Operation) {
+pub fn operations() -> List(Operation) {
   let producer = create_agent_ref(nil)
   let run = RunId(nil)
   let pin = Pin(producer, DefinitionVersion("v1"))

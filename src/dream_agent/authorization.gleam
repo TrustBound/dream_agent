@@ -1,9 +1,9 @@
-//// Check a proposed managed tool against the current Dream Access rules.
-//// This operation cannot dispatch a tool or create a standing grant.
+//// Check live authority on managed operations. A proposal check grants
+//// no dispatch rights. Run the final check in the protected transaction.
 
 import dream_access.{
-  type Approval, type AuditRecord, type Rules, type Verdict, Action, Allow, Ask,
-  Deny, Outstanding, authorize_with_audit,
+  type Actor, type Approval, type AuditRecord, type Rules, type Verdict, Action,
+  Allow, Ask, AuditRecord, Deny, InvalidScope, Outstanding, authorize_with_audit,
 }
 import dream_agent/access.{
   type Operation, type ToolBinding, CallTool, get_tool, get_tool_ref,
@@ -20,7 +20,56 @@ import gleam/dynamic.{type Dynamic}
 import gleam/json.{type Json, to_string}
 import gleam/list.{reverse}
 import gleam/option.{type Option, None, Some, unwrap}
+import gleam/result.{map, try}
 import gleam/set.{type Set, contains, insert, new}
+
+/// Current authority resolved for the exact target. Refresh the actor's
+/// membership, path, sponsorship and grant at this transaction boundary.
+pub type ManagedAuthority {
+  /// The caller and delegation remain valid. Apply the current rules.
+  Current(
+    actor: Actor,
+    organization: String,
+    owner: Option(String),
+    rules: Rules(Operation),
+  )
+  /// The authenticated actor has lost authority, for example through grant
+  /// revocation. Preserve its path for audit without evaluating stale rights.
+  Inactive(
+    actor: Actor,
+    organization: String,
+    owner: Option(String),
+    reason: String,
+  )
+}
+
+/// A trusted adapter for one protected transaction. Keep the authority
+/// source and target locked or validate their versions at commit.
+pub type ManagedStore(transaction, caller, value) {
+  /// Load current facts, record the verdict and apply only the checked action.
+  /// A read must still enforce its audience. A dispatch must verify current
+  /// ownership, the approved revision and any other required permissions.
+  ManagedStore(
+    transaction: transaction,
+    load: fn(transaction, Operation, caller) ->
+      Result(ManagedAuthority, Error(AgentError)),
+    record: fn(transaction, AuditRecord(Operation)) ->
+      Result(Nil, Error(AgentError)),
+    apply: fn(transaction, AuditRecord(Operation)) ->
+      Result(value, Error(AgentError)),
+  )
+}
+
+/// Commit the audit fact for each outcome. Only an allowed operation
+/// invokes the protected callback. No outcome is a transferable grant.
+pub type ManagedResult(value) {
+  /// The callback finished. Observe its result only after commit.
+  Applied(value)
+  /// The harness must resolve this requirement before acting.
+  ReviewRequired(approval: Approval)
+  /// The operation did not run. Preserve the refusal in the audit store.
+  AccessDenied(reason: String)
+}
 
 /// Trusted target and policy for this check. Resolve rules against the
 /// supplied arguments each time. Supply only the matching hooks, in order.
@@ -123,6 +172,65 @@ pub fn authorize_tool(
   let review = Review(request, [], insert(new(), call.revision), None, new())
   let context = Context(binding, policy, services)
   validate_proposal(review, context, policy.before, None)
+}
+
+/// Check one managed operation inside the harness transaction. A previous
+/// check never substitutes for this one. A failure to resolve authority or
+/// save evidence stops the operation. Commit a refusal as an audited outcome.
+/// Do not perform external effects from the transaction callback.
+///
+/// ### Check access at dispatch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/access.{Dispatch}
+/// import dream_agent/action.{type ActionRef, type ActionRevision}
+/// import dream_agent/authorization.{
+///   type ManagedResult, type ManagedStore, run_authorized,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn save_dispatch(
+///   action: ActionRef,
+///   store: ManagedStore(transaction, caller, receipt),
+///   revision revision: ActionRevision,
+///   by caller: caller,
+/// ) -> Result(ManagedResult(receipt), Error(AgentError)) {
+///   run_authorized(Dispatch(action, revision), store, by: caller)
+/// }
+/// ```
+pub fn run_authorized(
+  operation: Operation,
+  store: ManagedStore(transaction, caller, value),
+  by caller: caller,
+) -> Result(ManagedResult(value), Error(AgentError)) {
+  use authority <- try(store.load(store.transaction, operation, caller))
+  let record = authorize_operation(operation, authority)
+  use Nil <- try(store.record(store.transaction, record))
+  handle_authority(record, store)
+}
+
+fn authorize_operation(
+  operation: Operation,
+  authority: ManagedAuthority,
+) -> AuditRecord(Operation) {
+  let action = Action(operation, authority.organization, authority.owner)
+  case authority {
+    Current(actor, _, _, rules) -> authorize_with_audit(rules, actor, action)
+    Inactive(actor, _, _, reason) ->
+      AuditRecord(actor, action, Deny(reason), InvalidScope)
+  }
+}
+
+fn handle_authority(
+  record: AuditRecord(Operation),
+  store: ManagedStore(transaction, caller, value),
+) -> Result(ManagedResult(value), Error(AgentError)) {
+  case record.verdict {
+    Allow -> map(store.apply(store.transaction, record), Applied)
+    Ask(approval) -> Ok(ReviewRequired(approval))
+    Deny(reason) -> Ok(AccessDenied(reason))
+  }
 }
 
 fn validate_proposal(
