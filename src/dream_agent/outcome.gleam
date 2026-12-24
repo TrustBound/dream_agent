@@ -9,6 +9,7 @@ import dream_agent/failure.{
 }
 import dream_agent/identity.{type DecisionId, type RuleId, type RunId}
 import dream_agent/limit.{type BudgetScope, type Limit}
+import dream_uuid.{type ParseError}
 import gleam/dynamic.{type Dynamic}
 import gleam/json.{type DecodeError, type Json}
 import gleam/otp/actor.{type StartError}
@@ -208,6 +209,8 @@ pub type Reason {
   RuleNotFound(RuleId)
   /// Run not found.
   RunNotFound
+  /// The proposed helper ID was not a UUID.
+  InvalidHelperId(reason: ParseError)
   /// Decision not found.
   DecisionNotFound
   /// The run has yet to produce a terminal result.

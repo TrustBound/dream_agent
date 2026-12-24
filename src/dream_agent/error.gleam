@@ -25,12 +25,12 @@ import dream_agent/outcome.{
   ConfigInvalid, ContentRemoved, CopyFailed, CrashThresholdReached,
   DecisionChanged, DecisionClosed, DecisionNotFound, DefinitionUnavailable,
   EditDoesNotFit, ExposureUnbounded, FeedMismatch, GuardrailCrashed,
-  GuardrailRejected, HistoryDenied, InvalidAllowance, InvalidRateHeader,
-  InvalidRule, InvalidStepReply, InvalidUsage, IsolationFailed, LimitReached,
-  McpFailed, MessageInvalid, MigrationConflict, ModelStepMismatch,
-  ModelStepUnavailable, OutputPending, OwnershipLost, PlaybackExhausted,
-  PlaybackKeyConflict, PlaybackStopped, PriceNotSet, ProviderFailed,
-  ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
+  GuardrailRejected, HistoryDenied, InvalidAllowance, InvalidHelperId,
+  InvalidRateHeader, InvalidRule, InvalidStepReply, InvalidUsage,
+  IsolationFailed, LimitReached, McpFailed, MessageInvalid, MigrationConflict,
+  ModelStepMismatch, ModelStepUnavailable, OutputPending, OwnershipLost,
+  PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped, PriceNotSet,
+  ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
   RealModelCallRefused, ReceiptConflict, RecordingMismatch, RepeatedRateHeader,
   RuleBindingChanged, RuleNotFound, RuleScopeMismatch, RunChanged, RunFinished,
   RunNotFound, RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed,
@@ -164,6 +164,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     RuleBindingChanged(_) -> Conflict("Rule registration changed", error)
     RuleScopeMismatch -> Failed("Rule scope mismatch", error)
     RuleNotFound(_) -> NotFound("Organization rule not found", error)
+    InvalidHelperId(_) -> Invalid("Invalid helper identifier", error)
     RunNotFound -> NotFound("Run not found", error)
     DecisionNotFound -> NotFound("Decision not found", error)
     OutputPending -> Conflict("Run output pending", error)

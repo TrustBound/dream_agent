@@ -33,7 +33,7 @@ type Existing {
 }
 
 /// The exact version required by this build.
-pub const schema_version = 31
+pub const schema_version = 32
 
 const files = [
   #(1, "sessions_runs_steps.sql"),
@@ -67,6 +67,7 @@ const files = [
   #(29, "organization_rules.sql"),
   #(30, "workflow_children.sql"),
   #(31, "definition_history.sql"),
+  #(32, "helper_messages.sql"),
 ]
 
 /// Validate the single value read from agent_schema_version before starting

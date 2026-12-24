@@ -174,6 +174,16 @@ def main():
                           ["Type mismatch", "RpcId", "RunId"],
                           "import dream_agent/mcp.{Call}\nimport dream_agent/identity.{RunId}\n"
                           "import gleam/option.{None}")
+        expect_type_error(copy, "a session ID submitted as a helper address",
+                          'HelperId(SessionId(nil))',
+                          ["Type mismatch", "SessionId", "RunId"],
+                          "import dream_agent/subagent.{HelperId}\n"
+                          "import dream_agent/identity.{SessionId}")
+        expect_type_error(copy, "a message addressed with an unbound display name",
+                          'fn(pin: Pin) { HelperAddress("helper", "name", SessionId(nil), pin) }',
+                          ["Type mismatch", "RunId", "String"],
+                          "import dream_agent/subagent.{HelperAddress}\n"
+                          "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
         expect_type_error(copy, "an unbound agent used for workflow execution",
                           'fn(flow: Workflow(Nil), codecs: Definition(String, String)) { '
                           'run_agent_step(flow, key: "review", agent: definition, definition: codecs, input: "draft") }',

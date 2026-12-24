@@ -600,6 +600,35 @@ def check_competing_park(psql, env, support):
     print("Verified a competing report prevents a stale parent from parking")
 
 
+def check_competing_helper_message(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+    """
+    setup = connection + """
+        BEGIN ISOLATION LEVEL REPEATABLE READ;
+        SELECT count(*) FROM agent_helper_messages WHERE organization='red'
+          AND child_id=pg_temp.id(21010);
+    """
+    delivery = """SELECT FROM agent_save_helper_message(
+        'red',pg_temp.id(21000),pg_temp.id(401),2,pg_temp.id(21002),
+        ROW(pg_temp.id(21200),pg_temp.id(21201),pg_temp.id(21010),pg_temp.id(21202))::agent_scoped_message,
+        ROW(pg_current_xact_id(),true,pg_temp.id(21008),'red',pg_temp.id(21000),
+            pg_temp.id(21011),pg_temp.id(72),'v2',
+            ROW(pg_temp.id(21200),pg_temp.id(21201),pg_temp.id(21010),pg_temp.id(21202))::agent_scoped_message
+        )::agent_message_grant,pg_temp.id(21113),pg_temp.id(21114),NULL)"""
+    competing = connection + delivery + ";"
+    attempt = "SELECT pg_temp.reject($q$" + delivery + "$q$,'40001'); ROLLBACK;"
+    check_stale_snapshot(psql, env, setup, competing, attempt)
+    inspect = competing + """
+        SELECT pg_temp.verify((SELECT count(*)=1 FROM agent_steps
+          WHERE run_id=pg_temp.id(21113) AND payload_ref=pg_temp.id(21202)),
+          'a fresh retry after the competing delivery uses the existing step');
+    """
+    subprocess.run(psql, input=inspect, text=True, env=env, check=True)
+    print("Verified one helper input after competing deliveries and reconnect")
+
+
 def check_stale_snapshot(psql, env, setup, competing, attempt):
     with subprocess.Popen(psql, env=env, text=True, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as stale:
@@ -847,6 +876,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_rules.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_workflow.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_definition_history.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_helper_messages.sql").read_text())
+    check_competing_helper_message(psql, env, support)
     execute(support + (ROOT / "test/sql/helper_questions.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_helper_questions.sql").read_text())
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
