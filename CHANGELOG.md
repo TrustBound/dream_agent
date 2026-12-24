@@ -8,6 +8,7 @@
 
 ### Added
 
+- Document and verify that each delegated managed operation preserves earlier refusals and outstanding review requirements.
 - Verify live tenant isolation before managed startup and restart. Migration 27 supplies a reversible database probe. The runtime requires an explicit probe adapter.
 - Apply the selected tool permission mode after rules and rewrites. Present plans for review and route allowed proposals to a classifier without conferring dispatch authority.
 - Bind one organization or trusted runtime coordination to the current PostgreSQL transaction. Migration 26 also applies the role check to the runtime journal procedure.

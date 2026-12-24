@@ -3847,6 +3847,10 @@ In `record`, persist the action, path, verdict and decisive basis against the or
 
 Use the matching `Operation` for every check. Check a start against the managed binding. Check a conversation separately from diagnostics or the journal. Check ordinary memory writes separately from publication of a procedure version. Apply the same rule list to decisions, messages, evidence, assessments, run control, schedules and administration. A successful check conveys no authority for a later operation.
 
+For delegated work, keep the original person and the full ordered path of opaque agent references. Apply the person's current permissions first. Each additional agent can narrow that result or add review. A broader rule for a later helper cannot revive a denial or erase a pending review. Validate a stand-in grant at each protected operation. An independent agent needs its own permission even when a sponsor has the requested right.
+
+The [delegation property tests](https://github.com/TrustBound/dream_agent/blob/1.0.0/test/dream_agent/delegation_test.gleam) compare the result after each link with the preceding authority. They cover the managed operation set, rule shapes, review requirements, resource ownership, organization changes and all three delegation policies.
+
 For a tool, check the bound tool and any applicable server. Recheck all required permissions at dispatch, including `Dispatch` for the exact intended action and revision. Confirm the effective approval, current ownership and other admission conditions in that transaction. Commit only local dispatch state. Keep the external call outside the database transaction and enforce business preconditions at the destination.
 
 <a id="helper-questions"></a>
