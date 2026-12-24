@@ -1,16 +1,18 @@
 //// Public failure context. Keep private causes out of display text.
 
 import dream_agent/failure.{
-  type ProviderFailure, ConnectionFailed, DestinationNotWritten,
+  type ProviderFailure, ConnectionFailed, ConnectionLost, DestinationNotWritten,
   DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, ExposedProbe,
   FolderNotRead, FutureMigration, HiddenProbe, InactivePolicy,
-  InvalidCopyCommand, InvalidCrashThreshold, InvalidReadCapacity,
-  InvalidRecentCount, InvalidRegistryShutdown, InvalidRequest,
-  InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
-  InvalidTokenThreshold, MissingExecution, Overloaded, PackageNotFound,
-  ProviderMismatch, ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch,
-  TimestampInUse, UnexpectedRequest, WorkflowChanged, WorkflowIncomplete,
-  WorkflowResultMissing, WorkflowUnavailable,
+  InvalidCopyCommand, InvalidCrashThreshold, InvalidDocument, InvalidEnvelope,
+  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
+  InvalidRegistryShutdown, InvalidRequest, InvalidRestartCount,
+  InvalidRestartPeriod, InvalidTokenMeasurement, InvalidTokenThreshold,
+  MissingExecution, Overloaded, PackageNotFound, ProviderMismatch, RemoteFailure,
+  RepeatedMember, ReusedRequest, ScriptExhausted, ScriptStopped, SourceNotRead,
+  StateMismatch, TimestampInUse, UnexpectedRequest, UnmatchedResponse,
+  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -21,16 +23,16 @@ import dream_agent/outcome.{
   EditDoesNotFit, ExposureUnbounded, FeedMismatch, GuardrailCrashed,
   GuardrailRejected, HistoryDenied, InvalidAllowance, InvalidRateHeader,
   InvalidRule, InvalidStepReply, InvalidUsage, IsolationFailed, LimitReached,
-  MessageInvalid, MigrationConflict, ModelStepMismatch, ModelStepUnavailable,
-  OutputPending, OwnershipLost, PlaybackExhausted, PlaybackKeyConflict,
-  PlaybackStopped, PriceNotSet, ProviderFailed, ProviderGateMissing,
-  ProviderGateStopped, ProviderTurnClosed, RealModelCallRefused, ReceiptConflict,
-  RecordingMismatch, RepeatedRateHeader, RuleBindingChanged, RuleNotFound,
-  RuleScopeMismatch, RunChanged, RunFinished, RunNotFound, RuntimeNotFound,
-  RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid,
-  StoredOutputInvalid, SubscriberUnavailable, ToolBindingMismatch,
-  ToolRunnerFailed, TrippedGuardrail, UnknownAgent, UnknownProvider,
-  WorkflowFailed,
+  McpFailed, MessageInvalid, MigrationConflict, ModelStepMismatch,
+  ModelStepUnavailable, OutputPending, OwnershipLost, PlaybackExhausted,
+  PlaybackKeyConflict, PlaybackStopped, PriceNotSet, ProviderFailed,
+  ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
+  RealModelCallRefused, ReceiptConflict, RecordingMismatch, RepeatedRateHeader,
+  RuleBindingChanged, RuleNotFound, RuleScopeMismatch, RunChanged, RunFinished,
+  RunNotFound, RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed,
+  SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
+  SubscriberUnavailable, ToolBindingMismatch, ToolRunnerFailed, TrippedGuardrail,
+  UnknownAgent, UnknownProvider, WorkflowFailed,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_cause,
@@ -75,6 +77,16 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     ProviderGateStopped -> Unavailable("Provider gate stopped", error)
     ProviderTurnClosed -> Conflict("Provider turn closed", error)
     ProviderFailed(_, failure) -> provider_failure_to_error(error, failure)
+    McpFailed(_, ConnectionLost) -> Unavailable("MCP connection closed", error)
+    McpFailed(_, ReusedRequest(_)) -> Conflict("MCP request ID reused", error)
+    McpFailed(_, UnmatchedResponse(_)) ->
+      NotFound("MCP request unavailable", error)
+    McpFailed(_, InvalidDocument)
+    | McpFailed(_, RepeatedMember)
+    | McpFailed(_, InvalidEnvelope)
+    | McpFailed(_, InvalidPacket(_)) -> Invalid("Invalid MCP message", error)
+    McpFailed(_, RemoteFailure(..)) ->
+      Failed("MCP server returned an error", error)
     WorkflowFailed(WorkflowChanged(_)) ->
       Conflict("Workflow step changed", error)
     WorkflowFailed(WorkflowIncomplete(_)) ->

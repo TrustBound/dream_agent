@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Preserve workflow versions](#definition-history)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Preserve workflow versions](#definition-history) · [Correlate MCP messages](#mcp-messages)
 
 <a id="usage"></a>
 
@@ -3838,6 +3838,61 @@ pub fn deliver(
 Persist the resolved `depth`, `concurrent_agents` and `agent_counting` in the root's limits. Write `count_unfinished` or `count_executing` from the effective setting. A missing counting field on a previous tree means `count_unfinished`. Preserve the budget and inherited controls in the same tree. A new child inherits its parent’s controls.
 
 Use `agent_resume_member` to change a ready or waiting run to running. A wake-up alone cannot reserve capacity. Starting and resuming use the same tree row. They update that row without changing ownership so an older transaction cannot reuse a slot that a competitor just acquired. Propagate a database conflict to the harness. The framework does not select a retry policy.
+
+<a id="mcp-messages"></a>
+
+## Correlate MCP messages
+
+Start a session in the process that owns the connection. Use the registered server name for private error attribution. Share only the `Session` with authorized callers. Keep the `Transport` and outgoing subject private. Separate connections have separate request histories, even for the same server name.
+
+### Connect a transport to a private session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_transport.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/mcp.{
+  type Incoming, type Outbound, type Session, type Transport, handle_packet,
+  start_session, stop_session,
+}
+import dream_errors.{type Error}
+import gleam/erlang/process.{type Subject}
+
+pub fn open_transport(
+  server: String,
+) -> #(Session, Transport, Subject(Outbound)) {
+  start_session(server:)
+}
+
+pub fn accept_document(
+  transport: Transport,
+  document: String,
+) -> Result(Incoming, Error(AgentError)) {
+  handle_packet(transport, document)
+}
+
+pub fn close_transport(transport: Transport) -> Nil {
+  stop_session(transport)
+}
+```
+
+The owner receives `Outbound` documents. Bind each wire send and any request-specific stream to its ID. Pass a complete document from that connection to `handle_packet`. A `PeerRequest` needs its own authorization before answering. A `Notification` expects no reply. A `Matched` result confirms local routing, including for a remote error. It says nothing about whether the requested operation succeeded. Method-specific schemas, transport framing, credentials and protocol negotiation remain separate.
+
+### Start an independent client request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/identity.{type RpcId}
+import dream_agent/mcp.{type Pending, type Session, Call, start_request}
+import gleam/option.{None}
+
+pub fn start_ping(session: Session, id: RpcId) -> Pending {
+  start_request(session, Call(id, "ping", None))
+}
+```
+
+For each [MCP request](https://modelcontextprotocol.io/specification/2025-11-25/basic#requests), choose a fresh `TextId` or `IntegerId`. Text and integer forms differ. A session remembers used client IDs until close, releasing each reply address when the response arrives. A request ID only correlates [JSON-RPC](https://www.jsonrpc.org/specification) replies. Keep action identity and authorization separate.
+
+The requesting process selects on `pending.replies` with its own wait policy. On completion, call `demonitor_process(pending.watch)`. If waiting ends early, retain the selector for late evidence or finish the caller process. Ending a local wait does not cancel a remote operation. Inspect `McpFailed(server, failure)` privately. The remote message and optional data can contain secrets. Apply the method's decoder and content checks before using any response.
+
+Close the session on disconnect. Pending callers observe `ConnectionLost` through their monitors. Reconcile uncertain actions before dispatching any new work. Reconnect with a new router and keep old input on the original connection. If an adapter resumes an existing protocol session it must preserve that session's used IDs across transport changes.
 
 <a id="definition-history"></a>
 

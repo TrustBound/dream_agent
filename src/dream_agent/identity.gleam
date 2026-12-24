@@ -37,3 +37,12 @@ pub type DefinitionVersion {
   /// A harness-supplied version identifying the definition and codecs.
   DefinitionVersion(String)
 }
+
+/// A JSON-RPC correlation identifier, scoped to one direction of one
+/// connection. The two representations have distinct identities.
+pub type RpcId {
+  /// A JSON string, preserved exactly after JSON decoding.
+  TextId(String)
+  /// A JSON integer, including zero.
+  IntegerId(Int)
+}
