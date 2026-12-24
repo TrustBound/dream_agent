@@ -10,33 +10,463 @@ import dream_agent/failure.{
 }
 import dream_agent/identity.{type RpcId, IntegerId, TextId}
 import dream_agent/mcp.{
-  type Answer, type HttpResponse, type HttpTransport, type Outbound,
-  type Pending, type Session, Call, Discovering, Discovery, HttpResponse,
-  HttpTransport, Inconclusive, InvalidDiscovery, InvalidOffer, LegacyHandshake,
+  type Answer, type Discovery, type HttpResponse, type HttpTransport,
+  type Incoming, type Outbound, type Pending, type Session, type Transport,
+  Accept, Call, Cancel, Decline, Discovering, Discovery, ElicitationModes,
+  ElicitationRequested, HttpResponse, HttpTransport, Inconclusive, Initializing,
+  InvalidDiscovery, InvalidInitialization, InvalidOffer, Legacy, LegacyHandshake,
   Matched, Modern, ModernRejected, Notification, PeerRequest, Post, PostNotice,
   Primed, Undiscovered, VersionRequired, start_request,
 }
 import dream_agent/outcome.{McpFailed}
-import dream_errors.{Conflict, Failed, Invalid, NotFound, Unavailable}
+import dream_errors.{
+  type Error, Conflict, Failed, Invalid, NotFound, Unavailable,
+}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import gleam/dict.{from_list, new}
 import gleam/dynamic.{int, string}
-import gleam/dynamic/decode.{DecodeError}
+import gleam/dynamic/decode.{DecodeError, dynamic}
 import gleam/erlang/process.{
   type Subject, demonitor_process, kill, new_subject, receive_forever,
   selector_receive_forever, send, spawn, spawn_unlinked,
 }
-import gleam/json.{string as json_string}
+import gleam/json.{object, parse as parse_json, string as json_string}
 import gleam/option.{type Option, None, Some}
+import gleam/result.{is_error}
 import snippets/mcp_discovery.{probe_server, read_protocol}
+import snippets/mcp_legacy.{answer_peer, expects_reply, initialize_peer}
 import snippets/mcp_post.{read_document, send_request}
 import snippets/mcp_request.{start_ping}
 import snippets/mcp_transport.{accept_document, close_transport, open_transport}
 
 pub fn tests() -> TestSuite {
   describe("MCP connection", [
+    it("send initialization before allowing a legacy decision", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_legacy()
+      let assert Ok(expected) =
+        parse_json(
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"elicitation\":{}},\"clientInfo\":{\"name\":\"Harness\",\"version\":\"1.0\"}}}",
+          dynamic,
+        )
+      // Act
+      let pending = initialize_peer(session, build_client())
+      let #(id, document) = read_document(receive_forever(wire))
+      let assert Error(_) = load_question(transport)
+      let assert Ok(decoded) = parse_json(document, dynamic)
+      let actual = #(id, decoded, read_protocol(session))
+      let _watch = pending
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        IntegerId(8),
+        expected,
+        Ok(Initializing(
+          IntegerId(8),
+          "2025-11-25",
+          ElicitationModes(True, False),
+        )),
+      ))
+      |> or_fail_with(
+        "Expected the legacy connection to send initialization before allowing a legacy decision",
+      )
+    }),
+    it("reuse the initialized session for a later ping", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_initialized()
+      // Act
+
+      let #(_, notice) = read_document(receive_forever(wire))
+      let pending = start_ping(session, IntegerId(9))
+      let #(id, _) = read_document(receive_forever(wire))
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{}}",
+        )
+      let actual = #(notice, id, load_answer(pending), read_protocol(session))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+        IntegerId(9),
+        Ok(new()),
+        Ok(Legacy("2025-11-25", new(), ElicitationModes(True, False))),
+      ))
+      |> or_fail_with(
+        "Expected the legacy connection to reuse the initialized session for a later ping",
+      )
+    }),
+    it("return accept with content on the original peer request", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_initialized()
+      let _notice = receive_forever(wire)
+      let assert Ok(ElicitationRequested(request, TextId("check"), _)) =
+        load_question(transport)
+      // Act
+
+      let assert Ok(Nil) =
+        answer_peer(
+          request,
+          Accept(Some(from_list([#("city", json_string("York"))]))),
+        )
+      let assert Error(_) = answer_peer(request, Decline)
+      let assert Error(_) = load_question(transport)
+      let assert Ok(Legacy(_, _, _)) = read_protocol(session)
+      let actual = read_document(receive_forever(wire))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        TextId("check"),
+        "{\"jsonrpc\":\"2.0\",\"id\":\"check\",\"result\":{\"action\":\"accept\",\"content\":{\"city\":\"York\"}}}",
+      ))
+      |> or_fail_with(
+        "Expected the legacy connection to return accept with content on the original peer request",
+      )
+    }),
+    it("return decline without content on the original peer request", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_initialized()
+      let _notice = receive_forever(wire)
+      let assert Ok(ElicitationRequested(request, TextId("check"), _)) =
+        load_question(transport)
+      // Act
+
+      let assert Ok(Nil) = answer_peer(request, Decline)
+      let assert Error(_) = answer_peer(request, Decline)
+      let assert Error(_) = load_question(transport)
+      let assert Ok(Legacy(_, _, _)) = read_protocol(session)
+      let actual = read_document(receive_forever(wire))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        TextId("check"),
+        "{\"jsonrpc\":\"2.0\",\"id\":\"check\",\"result\":{\"action\":\"decline\"}}",
+      ))
+      |> or_fail_with(
+        "Expected the legacy connection to return decline without content on the original peer request",
+      )
+    }),
+    it("return cancel without content on the original peer request", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_initialized()
+      let _notice = receive_forever(wire)
+      let assert Ok(ElicitationRequested(request, TextId("check"), _)) =
+        load_question(transport)
+      // Act
+
+      let assert Ok(Nil) = answer_peer(request, Cancel)
+      let assert Error(_) = answer_peer(request, Decline)
+      let assert Error(_) = load_question(transport)
+      let assert Ok(Legacy(_, _, _)) = read_protocol(session)
+      let actual = read_document(receive_forever(wire))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        TextId("check"),
+        "{\"jsonrpc\":\"2.0\",\"id\":\"check\",\"result\":{\"action\":\"cancel\"}}",
+      ))
+      |> or_fail_with(
+        "Expected the legacy connection to return cancel without content on the original peer request",
+      )
+    }),
+    it("withhold initialization after malformed data", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_legacy()
+      let pending = initialize_peer(session, build_client())
+      let _sent = receive_forever(wire)
+      // Act
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}",
+        )
+      let _answer = load_answer(pending)
+      let assert Ok(InvalidInitialization(_)) = read_protocol(session)
+      let actual = load_question(transport) |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the legacy connection to withhold initialization after malformed data",
+      )
+    }),
+    it("withhold initialization after an unsupported version", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_legacy()
+      let pending = initialize_peer(session, build_client())
+      let _sent = receive_forever(wire)
+      // Act
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"protocolVersion\":\"other\",\"serverInfo\":{\"name\":\"host\",\"version\":\"v\"},\"capabilities\":{}}}",
+        )
+      let _answer = load_answer(pending)
+      let assert Ok(VersionRequired(["other"])) = read_protocol(session)
+      let actual = load_question(transport) |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the legacy connection to withhold initialization after an unsupported version",
+      )
+    }),
+    it("withhold initialization after a remote error", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_legacy()
+      let pending = initialize_peer(session, build_client())
+      let _sent = receive_forever(wire)
+      // Act
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"error\":{\"code\":-32603,\"message\":\"failure\"}}",
+        )
+      let _answer = load_answer(pending)
+      let assert Ok(Inconclusive) = read_protocol(session)
+      let actual = load_question(transport) |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the legacy connection to withhold initialization after a remote error",
+      )
+    }),
+    it("reject a reused client identifier during initialization", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_legacy()
+      // Act
+      let pending =
+        initialize_peer(session, Discovery(..build_client(), id: IntegerId(7)))
+      let assert Error(_) = load_answer(pending)
+      let _wire = wire
+      let actual = read_protocol(session)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(LegacyHandshake))
+      |> or_fail_with(
+        "Expected the legacy connection to reject a reused client identifier during initialization",
+      )
+    }),
+    it("refuse initialization on a modern connection", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("modern")
+      let _wire = wire
+      // Act
+      let actual =
+        initialize_peer(session, build_client()) |> load_answer |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the legacy connection to refuse initialization on a modern connection",
+      )
+    }),
+    it("keep initialization out of a negotiated modern session", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_transport("catalog")
+      let probe =
+        probe_server(
+          session,
+          Discovery(IntegerId(7), "2026-07-28", "Harness", "1", new()),
+        )
+      let _sent = receive_forever(wire)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{},\"ttlMs\":3000,\"cacheScope\":\"private\"}}",
+        )
+      let assert Ok(_) = load_answer(probe)
+      // Act
+
+      let assert Error(_) =
+        load_answer(initialize_peer(session, build_client()))
+      let actual = read_protocol(session)
+
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Modern("2026-07-28", ["2026-07-28"])))
+      |> or_fail_with(
+        "Expected the legacy connection to keep initialization out of a negotiated modern session",
+      )
+    }),
+    it("keep server replies separate from simultaneous outgoing requests", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_initialized()
+      let notice = receive_forever(wire)
+      let pending = start_ping(session, TextId("check"))
+      let outgoing = receive_forever(wire)
+      let assert Ok(ElicitationRequested(request, _, _)) =
+        load_question(transport)
+      // Act
+
+      let assert Ok(Nil) = answer_peer(request, Decline)
+      let response = receive_forever(wire)
+      let assert False = expects_reply(response)
+      let assert False = expects_reply(notice)
+      let assert True = expects_reply(outgoing)
+      let http = build_fixture(Error(ConnectionLost))
+      let assert Error(_) = send_request(notice, http)
+      let assert Error(_) = send_request(response, http)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":\"check\",\"result\":{}}",
+        )
+      let actual = load_answer(pending)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(new()))
+      |> or_fail_with(
+        "Expected the legacy connection to keep server replies separate from simultaneous outgoing requests",
+      )
+    }),
+    it("keep browser acknowledgements free of form content", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_legacy()
+      let client =
+        Discovery(
+          ..build_client(),
+          capabilities: from_list([
+            #("elicitation", object([#("url", object([]))])),
+          ]),
+        )
+      let pending = initialize_peer(session, client)
+      let _init = receive_forever(wire)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"protocolVersion\":\"2025-11-25\",\"serverInfo\":{\"name\":\"catalog\",\"version\":\"1\"},\"capabilities\":{}}}",
+        )
+      let assert Ok(_) = load_answer(pending)
+      let _notice = receive_forever(wire)
+      // Act
+
+      let assert Error(_) = load_question(transport)
+      let assert Ok(ElicitationRequested(request, _, _)) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":\"web\",\"method\":\"elicitation/create\",\"params\":{\"mode\":\"url\",\"message\":\"Sign in\",\"url\":\"https://example.org/login\",\"elicitationId\":\"ref\"}}",
+        )
+      let assert Error(_) = answer_peer(request, Accept(Some(new())))
+      let assert Ok(Nil) = answer_peer(request, Accept(None))
+      let actual = read_document(receive_forever(wire))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        TextId("web"),
+        "{\"jsonrpc\":\"2.0\",\"id\":\"web\",\"result\":{\"action\":\"accept\"}}",
+      ))
+      |> or_fail_with(
+        "Expected the legacy connection to keep browser acknowledgements free of form content",
+      )
+    }),
+    it("reject form requests for absent capabilities", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_legacy()
+      let client = Discovery(..build_client(), capabilities: new())
+      let pending = initialize_peer(session, client)
+      let _init = receive_forever(wire)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"protocolVersion\":\"2025-11-25\",\"serverInfo\":{\"name\":\"catalog\",\"version\":\"1\"},\"capabilities\":{}}}",
+        )
+      let assert Ok(_) = load_answer(pending)
+      let _notice = receive_forever(wire)
+      // Act
+      let actual = load_question(transport) |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the legacy connection to reject form requests for absent capabilities",
+      )
+    }),
+    it("reject form requests for malformed capabilities", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_legacy()
+      let client =
+        Discovery(
+          ..build_client(),
+          capabilities: from_list([#("elicitation", json_string("bad"))]),
+        )
+      let pending = initialize_peer(session, client)
+      let _init = receive_forever(wire)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"protocolVersion\":\"2025-11-25\",\"serverInfo\":{\"name\":\"catalog\",\"version\":\"1\"},\"capabilities\":{}}}",
+        )
+      let assert Ok(_) = load_answer(pending)
+      let _notice = receive_forever(wire)
+      // Act
+      let actual = load_question(transport) |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the legacy connection to reject form requests for malformed capabilities",
+      )
+    }),
+    it("refuse unknown modes and incomplete requests", fn() {
+      // Arrange
+      let #(_session, transport, wire) = open_initialized()
+      let _notice = receive_forever(wire)
+      // Act
+      let assert Error(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"custom\",\"message\":\"Hi\"}}",
+        )
+      let actual =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"elicitation/create\",\"params\":{\"message\":\"Hi\"}}",
+        )
+        |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the legacy connection to refuse unknown modes and incomplete requests",
+      )
+    }),
     it(
       "encode the client and preferred protocol on the discovery request",
       fn() {
@@ -3120,4 +3550,48 @@ fn run_blocked_post(outgoing: Outbound, ready: Subject(Subject(Nil))) -> Nil {
     )
   let assert Ok(Nil) = send_request(outgoing, http)
   Nil
+}
+
+fn open_legacy() -> #(Session, Transport, Subject(Outbound)) {
+  let #(session, transport, wire) = open_transport("catalog")
+  let probe = Discovery(IntegerId(7), "2026-07-28", "Harness", "1.0", new())
+  let pending = probe_server(session, probe)
+  let _outgoing = receive_forever(wire)
+  let assert Ok(Matched(IntegerId(7))) =
+    accept_document(
+      transport,
+      "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"unknown\"}}",
+    )
+  let assert Error(_) = load_answer(pending)
+  #(session, transport, wire)
+}
+
+fn build_client() -> Discovery {
+  Discovery(
+    IntegerId(8),
+    "2025-11-25",
+    "Harness",
+    "1.0",
+    from_list([#("elicitation", object([]))]),
+  )
+}
+
+fn open_initialized() -> #(Session, Transport, Subject(Outbound)) {
+  let #(session, transport, wire) = open_legacy()
+  let pending = initialize_peer(session, build_client())
+  let _outgoing = receive_forever(wire)
+  let assert Ok(Matched(IntegerId(8))) =
+    accept_document(
+      transport,
+      "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"protocolVersion\":\"2025-11-25\",\"serverInfo\":{\"name\":\"catalog\",\"version\":\"1\"},\"capabilities\":{}}}",
+    )
+  let assert Ok(_) = load_answer(pending)
+  #(session, transport, wire)
+}
+
+fn load_question(transport: Transport) -> Result(Incoming, Error(AgentError)) {
+  accept_document(
+    transport,
+    "{\"jsonrpc\":\"2.0\",\"id\":\"check\",\"method\":\"elicitation/create\",\"params\":{\"message\":\"Confirm\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}}}",
+  )
 }

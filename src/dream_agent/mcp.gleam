@@ -18,6 +18,9 @@ import dream_agent/internal/agent/callback.{run_guarded}
 import dream_agent/internal/mcp/json_rpc.{
   type Packet, Notice, Request, Response, parse_packet, serialize_request,
 }
+import dream_agent/internal/mcp/legacy.{
+  build_handshake, build_parameters, serialize_answer, serialize_initialized,
+}
 import dream_agent/internal/provider/sse.{
   type Frame, type Reader, create_reader, parse_frame, validate_end,
 }
@@ -47,10 +50,13 @@ import gleam/erlang/process.{
   selector_receive_forever, self, send, spawn, spawn_unlinked,
 }
 import gleam/function.{identity}
-import gleam/json.{type Json, dict as json_dict, object, string as json_string}
+import gleam/json.{
+  type Json, dict as json_dict, object, parse as parse_json,
+  string as json_string, to_string as json_text,
+}
 import gleam/list.{contains, reverse}
 import gleam/option.{type Option, None, Some}
-import gleam/result.{map, map_error, try}
+import gleam/result.{map, map_error, try, unwrap}
 import gleam/string.{lowercase, split_once, trim}
 
 /// A private connection between a transport and its callers.
@@ -75,7 +81,12 @@ pub type Call {
 /// An authorized transport writes the JSON document and handles framing.
 pub opaque type Outbound {
   /// Bind request-scoped streams to this same ID.
-  Outbound(session: Session, id: RpcId, document: String)
+  Outbound(
+    session: Session,
+    id: RpcId,
+    document: String,
+    expects_response: Bool,
+  )
 }
 
 /// An adapter supplies credentials, endpoint, version-specific headers and
@@ -131,8 +142,41 @@ pub type Incoming {
   Matched(id: RpcId)
   /// The server is asking for an operation. Check policy before answering.
   PeerRequest(id: RpcId, method: String, params: Option(Dict(String, Dynamic)))
+  /// Send the untrusted prompt through the application's authorized decision queue.
+  ElicitationRequested(
+    request: Elicitation,
+    id: RpcId,
+    params: Dict(String, Dynamic),
+  )
   /// A one-way message. Never send a response.
   Notification(method: String, params: Option(Dict(String, Dynamic)))
+}
+
+/// Modes advertised by this client during initialization.
+pub type ElicitationModes {
+  /// Form values and browser acknowledgements use different reply shapes.
+  ElicitationModes(form: Bool, url: Bool)
+}
+
+type PromptMode {
+  Form
+  Url
+}
+
+/// An incoming decision bound to exactly one server connection and request.
+pub opaque type Elicitation {
+  /// Only the connection router creates a reply handle.
+  Elicitation(session: Session, id: RpcId)
+}
+
+/// A reviewed decision. Validate accepted content against the requested schema.
+pub type LegacyAnswer {
+  /// Return the authorized form values or omit content for URL mode.
+  Accept(content: Option(Dict(String, Json)))
+  /// The user refused the request.
+  Decline
+  /// The user dismissed the request.
+  Cancel
 }
 
 /// Describe the authorized client's preferred modern version and metadata.
@@ -165,6 +209,16 @@ pub type Protocol {
   InvalidDiscovery(errors: List(DecodeError))
   /// Use the older initialization path before sending operations.
   LegacyHandshake
+  /// Await the initialize response on this connection.
+  Initializing(id: RpcId, requested: String, elicits: ElicitationModes)
+  /// Initialization succeeded and the initialized notification was queued.
+  Legacy(
+    version: String,
+    capabilities: Dict(String, Dynamic),
+    elicits: ElicitationModes,
+  )
+  /// The server returned malformed initialization data.
+  InvalidInitialization(errors: List(DecodeError))
   /// Inspect the private reply and resolve the transport failure or invalid result.
   Inconclusive
 }
@@ -289,6 +343,8 @@ type Startup {
 type Command {
   Start(Call, Subject(Answer))
   Discover(Discovery, Subject(Answer))
+  Initialize(Discovery, Subject(Answer))
+  Respond(RpcId, LegacyAnswer, Subject(Result(Nil, Error(AgentError))))
   ReadProtocol(Subject(Result(Protocol, Error(AgentError))))
   Claim(RpcId, Pid, Subject(Result(Exchange, Error(AgentError))))
   Finish(Exchange, Observation, Subject(Result(Nil, Error(AgentError))))
@@ -305,6 +361,7 @@ type State {
     outbound: Subject(Outbound),
     requests: Dict(RpcId, Option(Subject(Answer))),
     protocol: Protocol,
+    elicitations: Dict(RpcId, Option(PromptMode)),
   )
 }
 
@@ -609,10 +666,10 @@ pub fn run_post(
   outbound: Outbound,
   transport: HttpTransport(stream),
 ) -> Result(Nil, Error(AgentError)) {
-  let session = outbound.session
-  use claim <- try(run_command(session, Claim(outbound.id, self(), _)))
-  let observation = run_exchange(outbound, transport, claim.discover)
-  run_command(session, Finish(claim, observation, _))
+  case outbound.expects_response {
+    True -> run_request_post(outbound, transport)
+    False -> Error(build_error(InvalidEnvelope, outbound.session.server))
+  }
 }
 
 /// Route one complete document from this transport. An unknown ID or invalid message leaves all pending requests unchanged. A matched remote error goes to its caller.
@@ -695,6 +752,369 @@ pub fn stop_session(transport: Transport) -> Nil {
   Nil
 }
 
+/// Check whether this outgoing document needs a correlated response.
+///
+/// ### Initialize an older peer and return a reviewed answer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_legacy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/mcp.{
+///   type Discovery, type Elicitation, type LegacyAnswer, type Outbound,
+///   type Pending, type Session, is_request, save_legacy_answer,
+///   start_initialization,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn initialize_peer(session: Session, client: Discovery) -> Pending {
+///   start_initialization(session, client)
+/// }
+///
+/// pub fn answer_peer(
+///   request: Elicitation,
+///   answer: LegacyAnswer,
+/// ) -> Result(Nil, Error(AgentError)) {
+///   save_legacy_answer(request, answer)
+/// }
+///
+/// pub fn expects_reply(message: Outbound) -> Bool {
+///   is_request(message)
+/// }
+/// ```
+pub fn is_request(message: Outbound) -> Bool {
+  message.expects_response
+}
+
+/// Begin initialization after discovery identifies a legacy peer.
+///
+/// ### Initialize an older peer and return a reviewed answer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_legacy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/mcp.{
+///   type Discovery, type Elicitation, type LegacyAnswer, type Outbound,
+///   type Pending, type Session, is_request, save_legacy_answer,
+///   start_initialization,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn initialize_peer(session: Session, client: Discovery) -> Pending {
+///   start_initialization(session, client)
+/// }
+///
+/// pub fn answer_peer(
+///   request: Elicitation,
+///   answer: LegacyAnswer,
+/// ) -> Result(Nil, Error(AgentError)) {
+///   save_legacy_answer(request, answer)
+/// }
+///
+/// pub fn expects_reply(message: Outbound) -> Bool {
+///   is_request(message)
+/// }
+/// ```
+pub fn start_initialization(session: Session, client: Discovery) -> Pending {
+  start_pending(session, Initialize(client, _))
+}
+
+/// Queue an authorized response once on the connection that received the request.
+///
+/// ### Initialize an older peer and return a reviewed answer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_legacy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/mcp.{
+///   type Discovery, type Elicitation, type LegacyAnswer, type Outbound,
+///   type Pending, type Session, is_request, save_legacy_answer,
+///   start_initialization,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn initialize_peer(session: Session, client: Discovery) -> Pending {
+///   start_initialization(session, client)
+/// }
+///
+/// pub fn answer_peer(
+///   request: Elicitation,
+///   answer: LegacyAnswer,
+/// ) -> Result(Nil, Error(AgentError)) {
+///   save_legacy_answer(request, answer)
+/// }
+///
+/// pub fn expects_reply(message: Outbound) -> Bool {
+///   is_request(message)
+/// }
+/// ```
+pub fn save_legacy_answer(
+  request: Elicitation,
+  answer: LegacyAnswer,
+) -> Result(Nil, Error(AgentError)) {
+  run_command(request.session, Respond(request.id, answer, _))
+}
+
+fn handle_initialize(
+  state: State,
+  client: Discovery,
+  reply: Subject(Answer),
+) -> State {
+  case state.protocol {
+    LegacyHandshake -> start_legacy(state, client, reply)
+    _ -> {
+      send(reply, Error(build_error(DiscoveryConflict, state.session.server)))
+      state
+    }
+  }
+}
+
+fn start_legacy(
+  state: State,
+  client: Discovery,
+  reply: Subject(Answer),
+) -> State {
+  let params =
+    build_parameters(
+      client.version,
+      client.client_name,
+      client.client_version,
+      client.capabilities,
+    )
+  let next =
+    handle_start(state, Call(client.id, "initialize", Some(params)), reply)
+  case has_key(state.requests, client.id) {
+    True -> state
+    False ->
+      State(
+        ..next,
+        protocol: Initializing(
+          client.id,
+          client.version,
+          get_modes(client.capabilities),
+        ),
+      )
+  }
+}
+
+fn handle_handshake(
+  state: State,
+  id: RpcId,
+  observation: Observation,
+) -> Protocol {
+  case state.protocol {
+    Initializing(expected, requested, elicits) if id == expected ->
+      parse_initialization(state, id, observation.answer, requested, elicits)
+    _ -> apply_observation(state.protocol, id, observation)
+  }
+}
+
+fn parse_initialization(
+  state: State,
+  id: RpcId,
+  answer: RawAnswer,
+  requested: String,
+  elicits: ElicitationModes,
+) -> Protocol {
+  case answer {
+    Error(_) -> Inconclusive
+    Ok(payload) -> handle_initialized(state, id, payload, requested, elicits)
+  }
+}
+
+fn handle_initialized(
+  state: State,
+  id: RpcId,
+  payload: Dict(String, Dynamic),
+  requested: String,
+  elicits: ElicitationModes,
+) -> Protocol {
+  let value = properties(list.map(to_list(payload), build_property))
+  case run(value, build_handshake()) {
+    Error(errors) -> InvalidInitialization(errors)
+    Ok(#(version, capabilities)) ->
+      match_handshake(state, id, version, requested, capabilities, elicits)
+  }
+}
+
+fn match_handshake(
+  state: State,
+  id: RpcId,
+  version: String,
+  requested: String,
+  capabilities: Dict(String, Dynamic),
+  elicits: ElicitationModes,
+) -> Protocol {
+  case version == requested {
+    True -> {
+      send(
+        state.outbound,
+        Outbound(state.session, id, serialize_initialized(), False),
+      )
+      Legacy(version, capabilities, elicits)
+    }
+    False -> VersionRequired([version])
+  }
+}
+
+fn get_modes(capabilities: Dict(String, Json)) -> ElicitationModes {
+  case get(capabilities, "elicitation") {
+    Error(Nil) -> ElicitationModes(False, False)
+    Ok(value) -> parse_modes(value)
+  }
+}
+
+fn parse_modes(value: Json) -> ElicitationModes {
+  parse_json(json_text(value), dict(string, dict(string, dynamic)))
+  |> map(build_modes)
+  |> unwrap(ElicitationModes(False, False))
+}
+
+fn build_modes(modes: Dict(String, Dict(String, Dynamic))) -> ElicitationModes {
+  ElicitationModes(
+    modes == new() || has_key(modes, "form"),
+    has_key(modes, "url"),
+  )
+}
+
+fn route_elicitation(
+  state: State,
+  id: RpcId,
+  params: Option(Dict(String, Dynamic)),
+) -> #(State, Result(Incoming, Error(AgentError))) {
+  case state.protocol, params, has_key(state.elicitations, id) {
+    Legacy(_, _, modes), Some(fields), False ->
+      handle_elicitation(state, id, fields, modes)
+    _, _, _ -> #(
+      state,
+      Error(build_error(InvalidEnvelope, state.session.server)),
+    )
+  }
+}
+
+fn handle_elicitation(
+  state: State,
+  id: RpcId,
+  fields: Dict(String, Dynamic),
+  modes: ElicitationModes,
+) -> #(State, Result(Incoming, Error(AgentError))) {
+  let value = properties(list.map(to_list(fields), build_property))
+  case run(value, build_prompt()) {
+    Error(errors) -> #(
+      state,
+      Error(build_error(InvalidPacket(errors), state.session.server)),
+    )
+    Ok(mode) -> route_mode(mode, modes, state, id, fields)
+  }
+}
+
+fn route_mode(
+  mode: String,
+  modes: ElicitationModes,
+  state: State,
+  id: RpcId,
+  fields: Dict(String, Dynamic),
+) -> #(State, Result(Incoming, Error(AgentError))) {
+  case mode {
+    "form" if modes.form -> save_prompt(state, id, fields, Form)
+    "url" if modes.url -> save_prompt(state, id, fields, Url)
+    _ -> #(state, Error(build_error(InvalidEnvelope, state.session.server)))
+  }
+}
+
+fn build_prompt() -> Decoder(String) {
+  use _ <- field("message", string)
+  use mode <- optional_field("mode", "form", string)
+  build_fields(mode)
+}
+
+fn build_fields(mode: String) -> Decoder(String) {
+  case mode {
+    "form" -> build_form(mode)
+    "url" -> build_url(mode)
+    _ -> success(mode)
+  }
+}
+
+fn build_form(mode: String) -> Decoder(String) {
+  use _ <- field("requestedSchema", dict(string, dynamic))
+  success(mode)
+}
+
+fn build_url(mode: String) -> Decoder(String) {
+  use _ <- field("url", string)
+  use _ <- field("elicitationId", string)
+  success(mode)
+}
+
+fn save_prompt(
+  state: State,
+  id: RpcId,
+  fields: Dict(String, Dynamic),
+  mode: PromptMode,
+) -> #(State, Result(Incoming, Error(AgentError))) {
+  let next =
+    State(..state, elicitations: insert(state.elicitations, id, Some(mode)))
+  #(next, Ok(ElicitationRequested(Elicitation(state.session, id), id, fields)))
+}
+
+fn handle_decision(
+  state: State,
+  id: RpcId,
+  answer: LegacyAnswer,
+  reply: Subject(Result(Nil, Error(AgentError))),
+) -> State {
+  case get(state.elicitations, id) {
+    Ok(Some(mode)) -> handle_mode(state, id, answer, reply, mode)
+    Ok(None) | Error(Nil) -> {
+      send(
+        reply,
+        Error(build_error(UnmatchedResponse(id), state.session.server)),
+      )
+      state
+    }
+  }
+}
+
+fn handle_mode(
+  state: State,
+  id: RpcId,
+  answer: LegacyAnswer,
+  reply: Subject(Result(Nil, Error(AgentError))),
+  mode: PromptMode,
+) -> State {
+  case mode, answer {
+    Url, Accept(Some(_)) | Form, Accept(None) -> {
+      send(reply, Error(build_error(InvalidEnvelope, state.session.server)))
+      state
+    }
+    _, _ -> {
+      let document = serialize_answer(id, build_decision(answer))
+      send(state.outbound, Outbound(state.session, id, document, False))
+      send(reply, Ok(Nil))
+      State(..state, elicitations: insert(state.elicitations, id, None))
+    }
+  }
+}
+
+fn build_decision(answer: LegacyAnswer) -> List(#(String, Json)) {
+  case answer {
+    Decline -> [#("action", json_string("decline"))]
+    Cancel -> [#("action", json_string("cancel"))]
+    Accept(None) -> [#("action", json_string("accept"))]
+    Accept(Some(values)) -> [
+      #("action", json_string("accept")),
+      #("content", json_dict(values, identity, identity)),
+    ]
+  }
+}
+
+fn run_request_post(
+  outbound: Outbound,
+  transport: HttpTransport(stream),
+) -> Result(Nil, Error(AgentError)) {
+  let session = outbound.session
+  use claim <- try(run_command(session, Claim(outbound.id, self(), _)))
+  let observation = run_exchange(outbound, transport, claim.discover)
+  run_command(session, Finish(claim, observation, _))
+}
+
 fn start_pending(
   session: Session,
   command: fn(Subject(Answer)) -> Command,
@@ -754,6 +1174,7 @@ fn start_router(
       outbound,
       new(),
       Undiscovered,
+      new(),
     ),
   )
 }
@@ -767,6 +1188,10 @@ fn run_router(selector: Selector(Command), state: State) -> Nil {
     Finish(claim, answer, reply) ->
       run_router(selector, handle_finish(state, claim, answer, reply))
     Start(call, reply) -> run_router(selector, handle_start(state, call, reply))
+    Initialize(client, reply) ->
+      run_router(selector, handle_initialize(state, client, reply))
+    Respond(id, answer, reply) ->
+      run_router(selector, handle_decision(state, id, answer, reply))
     Discover(probe, reply) ->
       run_router(selector, handle_discovery(state, probe, reply))
     ReadProtocol(reply) -> run_router(selector, handle_read(state, reply))
@@ -970,7 +1395,7 @@ fn handle_start(state: State, call: Call, reply: Subject(Answer)) -> State {
       let requests = insert(state.requests, call.id, Some(reply))
       send(
         state.outbound,
-        Outbound(state.session, call.id, serialize_call(call)),
+        Outbound(state.session, call.id, serialize_call(call), True),
       )
       State(..state, requests:)
     }
@@ -992,6 +1417,8 @@ fn route_input(
   packet: Packet,
 ) -> #(State, Result(Incoming, Error(AgentError))) {
   case packet {
+    Request(id, "elicitation/create", params) ->
+      route_elicitation(state, id, params)
     Request(id, method, params) -> #(state, Ok(PeerRequest(id, method, params)))
     Notice(method, params) -> #(state, Ok(Notification(method, params)))
     Response(id, answer) -> route_response(state, id, answer)
@@ -1006,7 +1433,7 @@ fn route_response(
   case get(state.requests, id) {
     Ok(Some(caller)) -> {
       let protocol =
-        apply_observation(state.protocol, id, Observation(answer, SharedWire))
+        handle_handshake(state, id, Observation(answer, SharedWire))
       send(caller, map_error(answer, build_error(_, state.session.server)))
       #(
         State(..state, protocol:, requests: insert(state.requests, id, None)),
@@ -1056,7 +1483,7 @@ fn handle_finish(
   observation: Observation,
   reply: Subject(Result(Nil, Error(AgentError))),
 ) -> State {
-  let protocol = apply_observation(state.protocol, claim.id, observation)
+  let protocol = handle_handshake(state, claim.id, observation)
   let answer =
     map_error(observation.answer, build_error(_, state.session.server))
   demonitor_process(claim.watch)
@@ -1085,11 +1512,7 @@ fn remove_exchange(state: State, watch: Monitor) -> State {
     Ok(#(id, caller)) -> {
       let reason = PostInterrupted(id)
       send(caller, Error(build_error(reason, state.session.server)))
-      apply_observation(
-        state.protocol,
-        id,
-        Observation(Error(reason), NoEvidence),
-      )
+      handle_handshake(state, id, Observation(Error(reason), NoEvidence))
     }
     Error(Nil) -> state.protocol
   }

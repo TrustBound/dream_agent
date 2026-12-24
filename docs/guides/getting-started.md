@@ -4262,6 +4262,39 @@ On [stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transp
 
 An active or settled selection returns `DiscoveryConflict` on a competing probe. A new connection begins at `Undiscovered`. The caller owns waiting, connection replacement and any further dispatch.
 
+### Initialize an older peer and return a reviewed answer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_legacy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/mcp.{
+  type Discovery, type Elicitation, type LegacyAnswer, type Outbound,
+  type Pending, type Session, is_request, save_legacy_answer,
+  start_initialization,
+}
+import dream_errors.{type Error}
+
+pub fn initialize_peer(session: Session, client: Discovery) -> Pending {
+  start_initialization(session, client)
+}
+
+pub fn answer_peer(
+  request: Elicitation,
+  answer: LegacyAnswer,
+) -> Result(Nil, Error(AgentError)) {
+  save_legacy_answer(request, answer)
+}
+
+pub fn expects_reply(message: Outbound) -> Bool {
+  is_request(message)
+}
+```
+
+Only after `LegacyHandshake`, use a fresh request ID, an explicitly supported legacy version and the client's permitted capabilities. Inspect `load_protocol` after the exchange. A valid response for the requested version queues `notifications/initialized` on the same connection. A differing version yields `VersionRequired`. Inspect `InvalidInitialization` for malformed replies. Wait for the transport to write the notification before sending operations.
+
+The stdio writer sends one-way documents in order. For HTTP, route the initialized notification and replies to peer requests as one-way POSTs using the document from `outbound_to_wire`. Check `is_request` before dispatch. Only client requests use `run_post`. The adapter owns the negotiated version header, the server's session token and connection closure. Never pass a token or request handle between connections.
+
+Treat `ElicitationRequested` as untrusted input. Check the negotiated mode and schema, authenticate the peer and submit the request to the authorized decision queue. Keep the opaque handle private and correlate it with that decision. Validate the reviewed response before calling `save_legacy_answer`. Use `Accept(Some(fields))` for form data, `Accept(None)` for URL acknowledgement, `Decline` for refusal or `Cancel` for dismissal. Never request credentials in a form. Success means the response was queued. It does not confirm delivery.
+
 <a id="mcp-stdio"></a>
 
 ## Connect sandboxed MCP stdio
