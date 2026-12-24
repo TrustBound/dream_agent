@@ -11,9 +11,13 @@ import gleam/list.{reverse}
 import gleam/option.{type Option}
 import gleam/result.{map, try}
 
+pub type Structure {
+  Structure(name: String, stages: List(Target), handoffs: List(Structure))
+}
+
 pub type Target {
   Target(
-    name: String,
+    structure: Structure,
     agent: AgentRef,
     version: DefinitionVersion,
     contract: LocalContract,
@@ -95,6 +99,16 @@ pub type Cursor(output) {
   )
 }
 
+pub fn get_targets(path: Path(input, output)) -> List(Target) {
+  case path {
+    Linked(_, sequence) -> [
+      sequence.target,
+      ..list.map(reverse(sequence.reversed), get_target)
+    ]
+    _ -> []
+  }
+}
+
 pub fn add_child(
   path: Path(input, middle),
   child: Child(middle, output),
@@ -131,6 +145,10 @@ pub fn create_cursor(
     fn(body) { apply_transform(body, sequence.read, transform, check) },
     1,
   )
+}
+
+fn get_target(link: Link) -> Target {
+  link.target
 }
 
 fn apply_transform(

@@ -599,7 +599,7 @@ fn create_stage(
     StageWork(
       cursor.target.version,
       create_stage_key(cursor.position, cursor.target.routing),
-      cursor.target.name,
+      cursor.target.structure.name,
       input,
     )
   Stage(StepRequest(work, binding, StageAnswer), Composed(cursor, parent))

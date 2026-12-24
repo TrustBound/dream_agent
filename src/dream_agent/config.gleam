@@ -4,8 +4,8 @@
 import dream_access.{type AgentRef}
 import dream_agent/agent.{
   type Agent, type AgentBinding, add_link, get_agent, get_agent_ref,
-  get_compactions, get_name as get_agent_name, get_path, get_tools,
-  require_choices, validate_agent,
+  get_compactions, get_name as get_agent_name, get_path, get_structure,
+  get_tools, require_choices, validate_agent,
 }
 import dream_agent/compaction.{validate_compactions}
 import dream_agent/error.{type AgentError}
@@ -13,8 +13,8 @@ import dream_agent/failure.{DuplicateAgentName, DuplicateProvider}
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/stages.{
-  type Link, type Receipt, type Selected, type Target, Child, Classifier, Direct,
-  Fixed, Linked, Selected, Target,
+  type Receipt, type Selected, type Target, Child, Classifier, Direct, Fixed,
+  Linked, Selected, Target, get_targets,
 }
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/limit.{
@@ -1066,7 +1066,7 @@ fn create_candidate(
     Pin(get_agent_ref(binding), definition.version),
     get_agent_name(get_agent(binding)),
     validate_execution(get_agent(binding)),
-    get_targets(get_agent(binding)),
+    get_targets(get_path(get_agent(binding))),
     create_entry(binding, definition),
   )
 }
@@ -1255,7 +1255,7 @@ fn create_target(
   definition: Definition(input, output),
 ) -> Target {
   Target(
-    get_agent_name(get_agent(child)),
+    get_structure(get_agent(child)),
     get_agent_ref(child),
     definition.version,
     create_contract(child, definition),
@@ -1343,20 +1343,6 @@ fn match_target(
 
 fn missing_route(_missing: Nil) -> Error(AgentError) {
   create_error(DefinitionUnavailable)
-}
-
-fn get_targets(agent: Agent(services, input, output)) -> List(Target) {
-  case get_path(agent) {
-    Linked(_, sequence) -> [
-      sequence.target,
-      ..map(reverse(sequence.reversed), get_target)
-    ]
-    _ -> []
-  }
-}
-
-fn get_target(link: Link) -> Target {
-  link.target
 }
 
 fn require_targets(
