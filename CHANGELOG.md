@@ -8,6 +8,7 @@
 
 ### Added
 
+- Route typed run updates and developer diagnostics to separate subjects with current access checks and a single event origin.
 - Check provider receipts, read stable step positions, recover a committed model step on a rebuilt turn and surface unresolved attempts without repeating a send.
 - Start independent named runtimes directly or under a host supervisor, find registrations and stop a specific instance.
 - Validate caller-supplied runtime supervision settings, agent registrations and installed schema before startup.

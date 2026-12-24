@@ -15,14 +15,15 @@ import dream_agent/outcome.{
   AmbiguousAgent, AmbiguousToolCalls, AnswerInvalid, AnswerRefused, BudgetNotSet,
   ConfigInvalid, ContentRemoved, CopyFailed, DecisionChanged, DecisionClosed,
   DecisionNotFound, DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded,
-  HistoryDenied, InvalidAllowance, InvalidRateHeader, InvalidStepReply,
-  LimitReached, MessageInvalid, MigrationConflict, ModelStepMismatch,
-  ModelStepUnavailable, OwnershipLost, PlaybackExhausted, PlaybackKeyConflict,
-  PlaybackStopped, PriceNotSet, ProviderFailed, ProviderGateMissing,
-  ProviderGateStopped, ProviderTurnClosed, RealModelCallRefused,
-  RecordingMismatch, RepeatedRateHeader, RunChanged, RunFinished, RunNotFound,
-  RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate,
-  StoredInputInvalid, StoredOutputInvalid, UnknownAgent, UnknownProvider,
+  FeedMismatch, HistoryDenied, InvalidAllowance, InvalidRateHeader,
+  InvalidStepReply, LimitReached, MessageInvalid, MigrationConflict,
+  ModelStepMismatch, ModelStepUnavailable, OwnershipLost, PlaybackExhausted,
+  PlaybackKeyConflict, PlaybackStopped, PriceNotSet, ProviderFailed,
+  ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
+  RealModelCallRefused, RecordingMismatch, RepeatedRateHeader, RunChanged,
+  RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
+  RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
+  SubscriberUnavailable, UnknownAgent, UnknownProvider,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
@@ -129,6 +130,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     DefinitionUnavailable -> Failed("Definition unavailable", error)
     HistoryDenied(_) -> Failed("History access denied", error)
     AmbiguousToolCalls -> Invalid("Ambiguous tool calls in history", error)
+    SubscriberUnavailable -> Unavailable("Subscriber unavailable", error)
+    FeedMismatch -> Conflict("Entry belongs to another feed", error)
     ContentRemoved -> Failed("Content removed", error)
     ModelStepMismatch -> Conflict("Model step does not match its record", error)
     ModelStepUnavailable -> Invalid("No model request is pending", error)

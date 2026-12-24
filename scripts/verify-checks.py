@@ -97,6 +97,27 @@ def main():
                           "import dream_agent/driver.{Reconcile}\n"
                           "import dream_agent/action.{ActionRef}")
 
+        event_imports = (
+            "import dream_agent/event.{type Diagnostic, type Entry, type Subscription, "
+            "type Update, type FeedId, type Cursor, type EventId, route_entry, start_updates}\n"
+            "import gleam/erlang/process.{type Subject}"
+        )
+        expect_type_error(copy, "a diagnostic sent through a public subscription",
+                          'fn(public: Subscription(Update), draft: Entry(Diagnostic)) { '
+                          'route_entry(public, draft) }',
+                          ["Type mismatch", "Diagnostic", "Update"], event_imports)
+        expect_type_error(copy, "a public update used as a diagnostic",
+                          'fn(private: Subscription(Diagnostic), update: Entry(Update)) { '
+                          'route_entry(private, update) }',
+                          ["Type mismatch", "Diagnostic", "Update"], event_imports)
+        expect_type_error(copy, "a diagnostic subject substituted at public registration",
+                          'fn(feed: FeedId, private: Subject(Entry(Diagnostic))) { '
+                          'start_updates(feed, fn(_, _) { Ok(Nil) }, by: Principal("lee", "red", []), to: private) }',
+                          ["Type mismatch", "Diagnostic", "Update"], event_imports)
+        expect_type_error(copy, "an event ID used as a feed cursor",
+                          'fn(id: EventId) { let position: Cursor = id\n position }',
+                          ["Type mismatch", "EventId", "Cursor"], event_imports)
+
         expect_type_error(copy, "a missing managed principal",
                           'StartCommand(agent: helper, input: "read")',
                           ["Incorrect arity", " - by"])
