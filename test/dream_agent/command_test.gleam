@@ -1,7 +1,7 @@
 //// Exercise managed commands with an independently supplied transactional adapter.
 
 import dream_access.{type Principal, Principal, create_agent_ref}
-import dream_agent/action.{ActionRef}
+import dream_agent/action.{ActionRef, ActionRevision}
 import dream_agent/agent.{
   type AgentBinding, add_tool, agent, create_binding, model,
 }
@@ -16,12 +16,12 @@ import dream_agent/execution.{
   type Acceptance, type ActionBinding, type InputKey, type InputSource,
   type RecordedInput, type ReturnWhen, type Run, type RunAudience,
   type RunRequest, type RunStore, type Submission, Acceptance, ActionBinding,
-  ExistingSession, InputKey, InputSource, NewSession, OnFinish, OnPauseOrFinish,
-  PerSourceOrder, ReaderId, RecordedInput, Run, RunAudience, RunStore,
-  SharedOrder, StartCommand, Submission, add_action, add_parts,
-  create_continuation, create_request, create_run, run_next_step, set_budget,
-  set_goal, set_input, set_limits, set_readers, set_session, set_session_order,
-  set_source,
+  ExistingSession, FinishedStep, InputKey, InputSource, NewSession, OnFinish,
+  OnPauseOrFinish, PerSourceOrder, ReaderId, RecordedInput, Run, RunAudience,
+  RunStore, SharedOrder, StartCommand, StartedStep, Submission, add_action,
+  add_parts, create_continuation, create_request, create_run, run_next_step,
+  set_budget, set_goal, set_input, set_limits, set_readers, set_session,
+  set_session_order, set_source,
 }
 import dream_agent/goal.{
   Achieved, Assessment, EvidenceRef, GoalRef, NotAssessed, PartiallyAchieved,
@@ -37,12 +37,24 @@ import dream_agent/limit.{
 import dream_agent/message.{UserText}
 import dream_agent/outcome.{
   type Driver, type Reason, type RunStatus, Automatic, BudgetNotSet, Cancelled,
-  Completed, DefinitionUnavailable, Failed, Finished, HistoryDenied, Manual,
-  OwnershipLost, ProviderTurn, Ready, RunChanged, RunFinished, RunNotFound,
-  Running, StoredInputInvalid, TextOutput, ToolBindingMismatch, UnknownAgent,
-  Waiting,
+  Completed, ContentRemoved, DefinitionUnavailable, Failed, Finished,
+  HistoryDenied, Manual, OwnershipLost, ProviderTurn, Ready, RunChanged,
+  RunFinished, RunNotFound, Running, StoredInputInvalid, TextOutput,
+  ToolBindingMismatch, ToolCallStep, UnknownAgent, UserMessageStep, Waiting,
 }
 import dream_agent/provider.{Model, ModelOptions}
+import dream_agent/recovery.{
+  type ForkBody, type ForkHistory, type ForkLink, type ForkRecovery,
+  type JournalStep, ForkFact, ForkHistory, ForkInput, ForkLink, ForkRecovery,
+  JournalStep,
+}
+import dream_agent/replay.{
+  type Binding, AccessDenied, AgentDefinition, Authorized, Available, Confirmed,
+  Effect, MissingDefinition, PendingEffect, Removed, StageInvocation,
+  WorkflowInvocation,
+}
+import snippets/recover_branch.{recover_branch}
+
 import dream_agent/tool.{get_definition, set_strict_input}
 import dream_errors.{type Error}
 import dream_uuid.{max, namespace_dns, namespace_oid, namespace_url, nil}
@@ -79,6 +91,527 @@ type Transcript {
 
 pub fn tests() -> TestSuite {
   describe("Managed run commands", [
+    it(
+      "retain the original tool receipt and nested source positions across gaps",
+      fn() {
+        // Arrange
+        let branch = history()
+        let input = ForkInput(original().key.source, original().value)
+        let completed = ForkFact(ToolCallStep, "refund-receipt")
+        // Act
+        let actual = restore(branch)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(
+            ForkRecovery(original(), "hello", [
+              #(initial_link(), input),
+              #(write_link(), completed),
+            ]),
+          ),
+        )
+        |> or_fail_with(
+          "Expected fork recovery to retain the original tool receipt and nested source positions across gaps",
+        )
+      },
+    ),
+    it(
+      "admit a checked fork through its historical version after an active upgrade",
+      fn() {
+        // Arrange
+        let store = fork_store(history())
+        // Act
+        let actual = automatic_run(continuation(), store, by: caller())
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(RunId(nil)))
+        |> or_fail_with(
+          "Expected fork recovery to admit a checked fork through its historical version after an active upgrade",
+        )
+      },
+    ),
+    it(
+      "preserve the pause before admission when a required source is revoked",
+      fn() {
+        // Arrange
+        let step = JournalStep(..receipt(), access: AccessDenied)
+        let commands = fork_store(with_receipt_step(step))
+        let store =
+          RunStore(..commands, accept: fn(_, _) {
+            panic as "Changed an unverified fork"
+          })
+        // Act
+        let actual = automatic_run(continuation(), store, by: caller())
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(problem_without_run(HistoryDenied("Fork unavailable"))),
+        )
+        |> or_fail_with(
+          "Expected fork recovery to preserve the pause before admission when a required source is revoked",
+        )
+      },
+    ),
+    it("withhold a removed receipt before continuing", fn() {
+      // Arrange
+      let branch =
+        with_receipt_step(
+          JournalStep(..receipt(), entry: replay.Finished(Removed)),
+        )
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(ContentRemoved)))
+      |> or_fail_with(
+        "Expected fork recovery to withhold a removed receipt before continuing",
+      )
+    }),
+    it("refuse an unavailable recorded definition", fn() {
+      // Arrange
+      let branch =
+        with_receipt_step(JournalStep(..receipt(), access: MissingDefinition))
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(DefinitionUnavailable)))
+      |> or_fail_with(
+        "Expected fork recovery to refuse an unavailable recorded definition",
+      )
+    }),
+    it("refuse a current authorization for a different version", fn() {
+      // Arrange
+      let branch =
+        with_receipt_step(
+          JournalStep(
+            ..receipt(),
+            access: Authorized(AgentDefinition(
+              pin().agent,
+              DefinitionVersion("new"),
+            )),
+          ),
+        )
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(DefinitionUnavailable)))
+      |> or_fail_with(
+        "Expected fork recovery to refuse a current authorization for a different version",
+      )
+    }),
+    it("reject a different binding under an unchanged pin", fn() {
+      // Arrange
+      let branch = history()
+      let registry = commands(automatic()).registry
+      let replacement =
+        agent(name: "other")
+        |> model(Model("example", "local", ModelOptions([])))
+        |> create_binding(reference: pin().agent)
+      // Act
+      let actual =
+        recover_branch(
+          branch,
+          registry,
+          replacement,
+          original().definition,
+          caller(),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(DefinitionUnavailable)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a different binding under an unchanged pin",
+      )
+    }),
+    it("refuse an incompatible recorded input before admission", fn() {
+      // Arrange
+      let stored = StoredInput(pin(), "")
+      let branch =
+        with_input_step(fact(
+          initial_link(),
+          ForkInput(original().key.source, stored),
+        ))
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem_without_run(StoredInputInvalid(UnexpectedEndOfInput))),
+      )
+      |> or_fail_with(
+        "Expected fork recovery to refuse an incompatible recorded input before admission",
+      )
+    }),
+    it(
+      "recover a replacement user input with the original version and receipt",
+      fn() {
+        // Arrange
+        let changed = StoredInput(pin(), "\"corrected\"")
+        let input = ForkInput(original().key.source, changed)
+        let branch = with_input_step(fact(initial_link(), input))
+        let completed = ForkFact(ToolCallStep, "refund-receipt")
+        // Act
+        let actual = restore(branch)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(
+            ForkRecovery(
+              RecordedInput(..original(), value: changed),
+              "corrected",
+              [#(initial_link(), input), #(write_link(), completed)],
+            ),
+          ),
+        )
+        |> or_fail_with(
+          "Expected fork recovery to recover a replacement user input with the original version and receipt",
+        )
+      },
+    ),
+    it("reject a named step substituted for the same positional stage", fn() {
+      // Arrange
+      let stage = StageInvocation(pin().agent, pin().version, "1")
+      let named = WorkflowInvocation(pin().agent, pin().version, "1")
+      let link = ForkLink(..write_link(), binding: stage)
+      let replacement =
+        JournalStep(..receipt(), binding: named, access: Authorized(named))
+      let branch =
+        ForkHistory(..history(), links: [initial_link(), link], steps: [
+          saved_input(),
+          replacement,
+        ])
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a named step substituted for the same positional stage",
+      )
+    }),
+    it("deny a fork from another organization", fn() {
+      // Arrange
+      let branch =
+        ForkHistory(
+          ..history(),
+          key: InputKey(..original().key, organization: "other"),
+        )
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(HistoryDenied("Fork unavailable"))))
+      |> or_fail_with(
+        "Expected fork recovery to deny a fork from another organization",
+      )
+    }),
+    it("withhold a missing original source", fn() {
+      // Arrange
+      let branch = ForkHistory(..history(), steps: [saved_input()])
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to withhold a missing original source",
+      )
+    }),
+    it("reject an additional unlinked receipt", fn() {
+      // Arrange
+      let branch =
+        ForkHistory(..history(), steps: [saved_input(), receipt(), receipt()])
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject an additional unlinked receipt",
+      )
+    }),
+    it("reject a changed original sequence", fn() {
+      // Arrange
+      let branch = with_receipt_step(JournalStep(..receipt(), sequence: 2))
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a changed original sequence",
+      )
+    }),
+    it("reject a substituted source session", fn() {
+      // Arrange
+      let branch =
+        with_receipt_step(JournalStep(..receipt(), session: SessionId(nil)))
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a substituted source session",
+      )
+    }),
+    it("reject a different source run", fn() {
+      // Arrange
+      let branch = with_receipt_step(JournalStep(..receipt(), run: RunId(nil)))
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with("Expected fork recovery to reject a different source run")
+    }),
+    it("reject a foreign source organization", fn() {
+      // Arrange
+      let branch =
+        with_receipt_step(JournalStep(..receipt(), organization: "other"))
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a foreign source organization",
+      )
+    }),
+    it("reject a changed original workflow key", fn() {
+      // Arrange
+      let branch =
+        with_receipt_step(
+          JournalStep(
+            ..receipt(),
+            binding: WorkflowInvocation(pin().agent, pin().version, "other"),
+          ),
+        )
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a changed original workflow key",
+      )
+    }),
+    it("reject a link that identifies the fork itself as its origin", fn() {
+      // Arrange
+      let branch =
+        ForkHistory(
+          ..history(),
+          key: InputKey(..original().key, session: write_link().session),
+        )
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a link that identifies the fork itself as its origin",
+      )
+    }),
+    it("reject a repeated original step at a second history position", fn() {
+      // Arrange
+      let branch =
+        ForkHistory(
+          ..history(),
+          links: [
+            initial_link(),
+            ForkLink(..initial_link(), position: 6),
+            write_link(),
+          ],
+          steps: [saved_input(), saved_input(), receipt()],
+        )
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a repeated original step at a second history position",
+      )
+    }),
+    it("reject two links at the same history position", fn() {
+      // Arrange
+      let branch =
+        ForkHistory(..history(), links: [
+          initial_link(),
+          ForkLink(..write_link(), position: 4),
+        ])
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject two links at the same history position",
+      )
+    }),
+    it("reject a result completed after the cut", fn() {
+      // Arrange
+      let branch =
+        ForkHistory(..history(), links: [
+          initial_link(),
+          ForkLink(..write_link(), point: StartedStep(ToolCallStep)),
+        ])
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a result completed after the cut",
+      )
+    }),
+    it("reject a changed recorded step kind", fn() {
+      // Arrange
+      let branch =
+        with_receipt_step(fact(
+          write_link(),
+          ForkFact(UserMessageStep, "changed"),
+        ))
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a changed recorded step kind",
+      )
+    }),
+    it("reject a tool result used as the input", fn() {
+      // Arrange
+      let branch = ForkHistory(..history(), input_position: 9)
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a tool result used as the input",
+      )
+    }),
+    it("refuse a different original delivery", fn() {
+      // Arrange
+      let branch =
+        with_input_step(fact(
+          initial_link(),
+          ForkInput(key().source, original().value),
+        ))
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to refuse a different original delivery",
+      )
+    }),
+    it("reject a new version attached to old input bytes", fn() {
+      // Arrange
+      let branch =
+        with_input_step(fact(
+          initial_link(),
+          ForkInput(
+            original().key.source,
+            StoredInput(
+              Pin(pin().agent, DefinitionVersion("new")),
+              original().value.body,
+            ),
+          ),
+        ))
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject a new version attached to old input bytes",
+      )
+    }),
+    it("withhold an omitted input position", fn() {
+      // Arrange
+      let branch = ForkHistory(..history(), input_position: 5)
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to withhold an omitted input position",
+      )
+    }),
+    it("reject an incomplete history cut", fn() {
+      // Arrange
+      let branch = ForkHistory(..history(), cut: 10)
+      // Act
+      let actual = restore(branch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected fork recovery to reject an incomplete history cut",
+      )
+    }),
+    it(
+      "keep later evidence for a pending action outside the recorded completion set",
+      fn() {
+        // Arrange
+        let effect = Effect(ActionRef(nil), ActionRevision(max))
+        let evidence =
+          Confirmed(
+            effect,
+            EvidenceRef(namespace_dns),
+            Available(ForkFact(ToolCallStep, "late")),
+          )
+        let branch =
+          with_receipt_step(
+            JournalStep(..receipt(), entry: PendingEffect(effect, evidence)),
+          )
+        // Act
+        let actual = restore(branch)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem_without_run(RunChanged)))
+        |> or_fail_with(
+          "Expected fork recovery to keep later evidence for a pending action outside the recorded completion set",
+        )
+      },
+    ),
+
     it(
       "keep the starter separate from named recipients and discard stale role snapshots",
       fn() {
@@ -2440,4 +2973,115 @@ fn accept_shared(
     True -> Ok(snapshot)
     False -> Error(problem(OwnershipLost))
   }
+}
+
+fn recorded_binding() -> Binding {
+  AgentDefinition(pin().agent, pin().version)
+}
+
+fn initial_link() -> ForkLink {
+  ForkLink(
+    4,
+    SessionId(namespace_dns),
+    RunId(namespace_oid),
+    2,
+    recorded_binding(),
+    FinishedStep(UserMessageStep),
+  )
+}
+
+fn write_link() -> ForkLink {
+  ForkLink(
+    9,
+    SessionId(namespace_url),
+    RunId(namespace_dns),
+    1,
+    recorded_binding(),
+    FinishedStep(ToolCallStep),
+  )
+}
+
+fn fact(
+  link: ForkLink,
+  body: ForkBody(String),
+) -> JournalStep(ForkBody(String)) {
+  JournalStep(
+    "studio",
+    link.session,
+    link.run,
+    link.sequence,
+    link.binding,
+    Authorized(link.binding),
+    replay.Finished(Available(body)),
+  )
+}
+
+fn saved_input() -> JournalStep(ForkBody(String)) {
+  fact(initial_link(), ForkInput(original().key.source, original().value))
+}
+
+fn receipt() -> JournalStep(ForkBody(String)) {
+  fact(write_link(), ForkFact(ToolCallStep, "refund-receipt"))
+}
+
+fn history() -> ForkHistory(String) {
+  ForkHistory(
+    original().key,
+    PerSourceOrder,
+    9,
+    4,
+    [initial_link(), write_link()],
+    [saved_input(), receipt()],
+  )
+}
+
+fn restore(
+  history: ForkHistory(String),
+) -> Result(ForkRecovery(String, String, String), Error(AgentError)) {
+  recover_branch(
+    history,
+    commands(automatic()).registry,
+    binding(),
+    original().definition,
+    caller(),
+  )
+}
+
+fn with_receipt_step(
+  step: JournalStep(ForkBody(String)),
+) -> ForkHistory(String) {
+  ForkHistory(..history(), steps: [saved_input(), step])
+}
+
+fn with_input_step(step: JournalStep(ForkBody(String))) -> ForkHistory(String) {
+  ForkHistory(..history(), steps: [step, receipt()])
+}
+
+fn fork_store(
+  history: ForkHistory(String),
+) -> RunStore(Run, String, String, String) {
+  let snapshot = Run(..automatic(), order: PerSourceOrder)
+  let assert Ok(registry) =
+    registered(
+      binding(),
+      binding(),
+      adapter(),
+      current: DefinitionVersion("two"),
+      prior: pin().version,
+    )
+  RunStore(
+    ..commands(snapshot),
+    registry:,
+    recording: fn(_, _, person) {
+      use plan <- try(recover_branch(
+        history,
+        registry,
+        binding(),
+        original().definition,
+        person,
+      ))
+      Ok(plan.recording)
+    },
+    accept: accept_continuation,
+  )
 }

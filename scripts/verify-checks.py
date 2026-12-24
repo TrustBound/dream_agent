@@ -184,6 +184,21 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "an action reference substituted for a fork input source",
+                          'fn(stored: StoredInput) { ForkInput(ActionRef(nil), stored) }',
+                          ["Type mismatch", "InputSource", "ActionRef"],
+                          "import dream_agent/recovery.{ForkInput}\n"
+                          "import dream_agent/config.{type StoredInput}\n"
+                          "import dream_agent/action.{ActionRef}")
+        expect_type_error(copy, "a run substituted for a fork source session",
+                          'ForkLink(3, RunId(nil), RunId(nil), 1, '
+                          'AgentDefinition(create_agent_ref(nil), DefinitionVersion("v1")), '
+                          'execution.FinishedStep(UserMessageStep))',
+                          ["Type mismatch", "SessionId", "RunId"],
+                          "import dream_agent/recovery.{ForkLink}\n"
+                          "import dream_agent/replay.{AgentDefinition}\n"
+                          "import dream_agent/identity.{RunId, DefinitionVersion}\n"
+                          "import dream_agent/outcome.{UserMessageStep}")
         expect_type_error(copy, "a missing target in a typed route",
                           'fn(router: agent.AgentBinding(Nil, String, Desk), codec: Definition(String, Desk), '
                           'target: Definition(String, String)) { add_route(definition, using: router, '

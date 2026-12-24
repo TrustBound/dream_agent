@@ -8,6 +8,7 @@
 
 ### Added
 
+- Use `recovery.restore_fork` to check authorized source links and recover typed input and completed facts under the recorded definition before continuing a branch.
 - Bind typed classifier choices through `config.add_route`. Install migration 33 for immutable target selection and grant workflow writers read access to `agent_workflow_routes`. Handle `Routed` and `ExpectedRouteChoices` in exhaustive matches.
 - Compose typed children with `config.add_stage`, inspect `turn.get_stage_agent` and advance a managed child with `workflow.run_stage`. Handle `Stage` and `StageInvocation` in exhaustive matches. The existing workflow journal stores these positions.
 - Message an authorized background helper by name or run ID through `create_agent_message_tool`. Apply migration 32 for message receipts and continuations. Handle `InvalidHelperId` in exhaustive error matches.
