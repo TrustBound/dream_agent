@@ -19,19 +19,23 @@ import dream_agent/limit.{
   create_budget,
 }
 import dream_agent/outcome.{
-  type Reason, Automatic, Cancelled, Completed, DefinitionUnavailable, Finished,
-  HistoryDenied, LimitReached, Manual, OutputPending, OwnershipLost, RunChanged,
-  RunFinished, Running, TextOutput, UnknownAgent, Waiting,
+  type Driver, type Reason, Automatic, Cancelled, Completed,
+  DefinitionUnavailable, Finished, HistoryDenied, LimitReached, Manual,
+  OutputPending, OwnershipLost, Ready, RunChanged, RunFinished, Running,
+  TextOutput, UnknownAgent, Waiting, WaitingForAgent,
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/subagent.{
-  type Child, type HelperStore, type Parent, type TreeClaim, Child, HelperStore,
-  Parent, TreeClaim, get_child, start_helper,
+  type BackgroundStore, type Child, type HelperStore, type Parent, type Parking,
+  type ReportReceipt, type TreeClaim, BackgroundStore, Child, Delivery,
+  HelperStore, KeepRunning, Parent, Parked, ReportReceipt, ReportTrigger,
+  TreeClaim, get_child, start_helper,
 }
 import dream_errors.{type Error}
 import dream_uuid.{max, namespace_dns, namespace_oid, namespace_url, nil}
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import snippets/adapter.{adapter}
+import snippets/background_reports.{park_if_idle, take_report}
 import snippets/helper_journal.{ask_helper, deliver, recover}
 import snippets/registered.{text_definition}
 
@@ -41,6 +45,241 @@ import dream_test/unit.{describe, it}
 
 pub fn tests() -> TestSuite {
   describe("Helper journals", [
+    it("leave a busy parent running if a report beat the wait", fn() {
+      // Arrange
+      let store = background(KeepRunning, None)
+
+      // Act
+      let actual = park_if_idle(parent(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(parent()))
+      |> or_fail_with(
+        "Expected to leave a busy parent running if a report beat the wait",
+      )
+    }),
+    it("keep the outstanding children in their spawn order", fn() {
+      // Arrange
+      let store =
+        background(
+          Parked(RunVersion(namespace_url), child().run.id, [
+            RunId(namespace_url),
+          ]),
+          None,
+        )
+
+      // Act
+      let actual = park_if_idle(parent(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(parked(Automatic)))
+      |> or_fail_with(
+        "Expected to keep the outstanding children in their spawn order",
+      )
+    }),
+    it("reject a parked parent without a new version", fn() {
+      // Arrange
+      let store =
+        background(Parked(parent().run.version, child().run.id, []), None)
+
+      // Act
+      let actual = park_if_idle(parent(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(parent().run.id, RunChanged)))
+      |> or_fail_with(
+        "Expected to reject a parked parent without a new version",
+      )
+    }),
+    it("reject the tree root substituted for a pending child", fn() {
+      // Arrange
+      let store =
+        background(
+          Parked(RunVersion(max), child().run.id, [parent().claim.root]),
+          None,
+        )
+
+      // Act
+      let actual = park_if_idle(parent(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(parent().run.id, RunChanged)))
+      |> or_fail_with(
+        "Expected to reject the tree root substituted for a pending child",
+      )
+    }),
+    it("preserve a lost claim when parking", fn() {
+      // Arrange
+      let current = background(KeepRunning, None)
+      let store =
+        BackgroundStore(..current, park: fn(_, _) {
+          Error(problem(parent().run.id, OwnershipLost))
+        })
+
+      // Act
+      let actual = park_if_idle(parent(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(parent().run.id, OwnershipLost)))
+      |> or_fail_with("Expected to preserve a lost claim when parking")
+    }),
+    it("resume an automatic parent with the original report identity", fn() {
+      // Arrange
+      let current = parked(Automatic)
+      let store = background(KeepRunning, Some(receipt()))
+      let expected =
+        Parent(
+          ..current,
+          run: Run(..current.run, version: RunVersion(max), status: Running),
+        )
+
+      // Act
+      let actual = take_report(current, store, ReportTrigger(namespace_oid))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Some(Delivery(expected, child().run.id, 2))))
+      |> or_fail_with(
+        "Expected to resume an automatic parent with the original report identity",
+      )
+    }),
+    it("make a manual report available without driving another step", fn() {
+      // Arrange
+      let current = parked(Manual)
+      let store = background(KeepRunning, Some(receipt()))
+      let expected =
+        Parent(
+          ..current,
+          run: Run(..current.run, version: RunVersion(max), status: Ready),
+        )
+
+      // Act
+      let actual = take_report(current, store, ReportTrigger(namespace_oid))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Some(Delivery(expected, child().run.id, 2))))
+      |> or_fail_with(
+        "Expected to make a manual report available without driving another step",
+      )
+    }),
+    it("deliver to a still running parent without changing the driver", fn() {
+      // Arrange
+      let current = parent()
+      let store = background(KeepRunning, Some(receipt()))
+      let expected =
+        Parent(
+          ..current,
+          run: Run(..current.run, version: RunVersion(max), status: Running),
+        )
+
+      // Act
+      let actual = take_report(current, store, ReportTrigger(namespace_oid))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Some(Delivery(expected, child().run.id, 2))))
+      |> or_fail_with(
+        "Expected to deliver to a still running parent without changing the driver",
+      )
+    }),
+    it("leave an already consumed wake-up alone", fn() {
+      // Arrange
+      let current = parked(Automatic)
+      let store = background(KeepRunning, None)
+
+      // Act
+      let actual = take_report(current, store, ReportTrigger(namespace_oid))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(None))
+      |> or_fail_with("Expected to leave an already consumed wake-up alone")
+    }),
+    it("propagate a lost claim when taking a report", fn() {
+      // Arrange
+      let current = parked(Automatic)
+      let store = background(KeepRunning, Some(receipt()))
+
+      // Act
+      let actual = take_report(current, store, ReportTrigger(nil))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(parent().run.id, OwnershipLost)))
+      |> or_fail_with("Expected to propagate a lost claim when taking a report")
+    }),
+    it("reject a child claiming to be its own parent", fn() {
+      // Arrange
+      let current = parked(Automatic)
+      let store =
+        background(
+          KeepRunning,
+          Some(ReportReceipt(..receipt(), child: current.run.id)),
+        )
+
+      // Act
+      let actual = take_report(current, store, ReportTrigger(namespace_oid))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(parent().run.id, RunChanged)))
+      |> or_fail_with(
+        "Expected to reject a child claiming to be its own parent",
+      )
+    }),
+    it("reject a response reusing the parked version", fn() {
+      // Arrange
+      let current = parked(Automatic)
+      let store =
+        background(
+          KeepRunning,
+          Some(ReportReceipt(..receipt(), version: current.run.version)),
+        )
+
+      // Act
+      let actual = take_report(current, store, ReportTrigger(namespace_oid))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(parent().run.id, RunChanged)))
+      |> or_fail_with(
+        "Expected to reject a response reusing the parked version",
+      )
+    }),
+    it("preserve cancellation after a late report", fn() {
+      // Arrange
+      let end = Cancelled("lee", "done")
+      let current =
+        Parent(..parent(), run: Run(..parent().run, status: Finished(end)))
+      let store = background(KeepRunning, Some(receipt()))
+
+      // Act
+      let actual = take_report(current, store, ReportTrigger(namespace_oid))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(parent().run.id, RunFinished(end))))
+      |> or_fail_with("Expected to preserve cancellation after a late report")
+    }),
     it("start a bound helper with its own durable ID", fn() {
       // Arrange
       let store = commands(child())
@@ -768,4 +1007,41 @@ fn record(
     True, True, True -> Ok(Nil)
     _, _, _ -> Error(problem(value.run.id, OwnershipLost))
   }
+}
+
+fn parked(driver: Driver) -> Parent {
+  let waiting =
+    Waiting([
+      WaitingForAgent(child().run.id),
+      WaitingForAgent(RunId(namespace_url)),
+    ])
+  Parent(
+    ..parent(),
+    run: Run(
+      ..parent().run,
+      driver:,
+      version: RunVersion(namespace_url),
+      status: waiting,
+    ),
+  )
+}
+
+fn receipt() -> ReportReceipt {
+  ReportReceipt(child().run.id, 2, RunVersion(max))
+}
+
+fn background(
+  parking: Parking,
+  report: Option(ReportReceipt),
+) -> BackgroundStore(#(Parking, Option(ReportReceipt))) {
+  BackgroundStore(
+    store: #(parking, report),
+    park: fn(pair, _) { Ok(pair.0) },
+    consume: fn(pair, _, trigger) {
+      case trigger == ReportTrigger(namespace_oid) {
+        True -> Ok(pair.1)
+        False -> Error(problem(parent().run.id, OwnershipLost))
+      }
+    },
+  )
 }

@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Commit background reports with durable parent wake-ups. Use `save_helper_wait` and `apply_report` with PostgreSQL migration 17 to recover a missed notification without advancing a manual run.
 - Add separate helper journals under the shared tree claim, typed report recovery and PostgreSQL migration 16. Apply the migration before using the updated managed runtime.
 - **Breaking**. `Shape` gains the `agent_counting` field. Update direct constructors and patterns. Every unfinished agent counts by default. Use `set_agent_counting(CountExecuting)` to release a slot while parked.
 - Check proposed tool input with Dream Access, preserve review requirements across hooks and bind validated rewrites to revisions issued by the harness.

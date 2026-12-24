@@ -9,15 +9,17 @@ import dream_agent/config.{
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/execution.{type Run, get_output}
-import dream_agent/identity.{type RunId}
+import dream_agent/execution.{type Run, Run, get_output}
+import dream_agent/identity.{type RunId, type RunVersion}
 import dream_agent/limit.{type ResolvedControls}
 import dream_agent/outcome.{
-  Finished, Ready, RunChanged, RunFinished, Running, Waiting,
+  type RunStatus, Automatic, Finished, Manual, Ready, RunChanged, RunFinished,
+  Running, Waiting, WaitingForAgent,
 }
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
-import gleam/option.{None, Some}
+import gleam/list.{contains, map}
+import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 
 /// Current ownership of the lead and all its descendants.
@@ -59,6 +61,44 @@ pub type HelperStore(store, services) {
     start: fn(store, Parent, StoredInput) -> Result(Child, Error(AgentError)),
     read: fn(store, RunId) -> Result(Child, Error(AgentError)),
     report: fn(store, TreeClaim, Child) -> Result(Nil, Error(AgentError)),
+  )
+}
+
+/// A wake-up identity allocated when the background helper is accepted.
+pub type ReportTrigger {
+  /// Keep the identity distinct from the run and the ownership claim.
+  ReportTrigger(Uuid)
+}
+
+/// The store decides under lock whether the parent still needs to park.
+pub type Parking {
+  /// A report already arrived or there are no pending children.
+  KeepRunning
+  /// The committed wait has at least one pending child in spawn order.
+  Parked(version: RunVersion, first: RunId, others: List(RunId))
+}
+
+/// Durable report identity and the resulting version of the parent.
+pub type ReportReceipt {
+  /// Use the parent session and this step to retrieve authorized content.
+  ReportReceipt(child: RunId, sequence: Int, version: RunVersion)
+}
+
+/// A consumed wake-up. The referenced report is untrusted tool data.
+pub type Delivery {
+  /// The caller sees the updated run only after the transaction commits.
+  Delivery(parent: Parent, child: RunId, sequence: Int)
+}
+
+/// The adapter checks eligibility, access, version and current claim under
+/// lock. The stored session order governs which trigger can be taken.
+pub type BackgroundStore(store) {
+  /// Return None when the report was consumed or cannot be claimed.
+  BackgroundStore(
+    store: store,
+    park: fn(store, Parent) -> Result(Parking, Error(AgentError)),
+    consume: fn(store, Parent, ReportTrigger) ->
+      Result(Option(ReportReceipt), Error(AgentError)),
   )
 }
 
@@ -335,6 +375,94 @@ pub fn save_report(
   Ok(output)
 }
 
+/// Commit a wait only after checking for reports that arrived during parking.
+/// Call when the parent has no other work to do.
+///
+/// ### Park an idle parent and apply a report <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/background_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{
+///   type BackgroundStore, type Delivery, type Parent, type ReportTrigger,
+///   apply_report, save_helper_wait,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn park_if_idle(
+///   parent: Parent,
+///   commands: BackgroundStore(store),
+/// ) -> Result(Parent, Error(AgentError)) {
+///   save_helper_wait(parent, commands)
+/// }
+///
+/// pub fn take_report(
+///   parent: Parent,
+///   commands: BackgroundStore(store),
+///   trigger: ReportTrigger,
+/// ) -> Result(Option(Delivery), Error(AgentError)) {
+///   apply_report(parent, commands, trigger:)
+/// }
+/// ```
+pub fn save_helper_wait(
+  parent: Parent,
+  commands: BackgroundStore(store),
+) -> Result(Parent, Error(AgentError)) {
+  use Nil <- try(validate_parent(parent.run))
+  use parking <- try(commands.park(commands.store, parent))
+  case parking {
+    KeepRunning -> Ok(parent)
+    Parked(version, first, others) -> {
+      let children = [first, ..others]
+      use Nil <- try(validate_senders(parent, children))
+      let waits = map(children, WaitingForAgent)
+      apply_transition(parent, version, Waiting(waits))
+    }
+  }
+}
+
+/// Apply a committed report transition. A notification alone cannot advance
+/// the parent. Manual runs still require the harness to request a step.
+///
+/// ### Park an idle parent and apply a report <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/background_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{
+///   type BackgroundStore, type Delivery, type Parent, type ReportTrigger,
+///   apply_report, save_helper_wait,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn park_if_idle(
+///   parent: Parent,
+///   commands: BackgroundStore(store),
+/// ) -> Result(Parent, Error(AgentError)) {
+///   save_helper_wait(parent, commands)
+/// }
+///
+/// pub fn take_report(
+///   parent: Parent,
+///   commands: BackgroundStore(store),
+///   trigger: ReportTrigger,
+/// ) -> Result(Option(Delivery), Error(AgentError)) {
+///   apply_report(parent, commands, trigger:)
+/// }
+/// ```
+pub fn apply_report(
+  parent: Parent,
+  commands: BackgroundStore(store),
+  trigger trigger: ReportTrigger,
+) -> Result(Option(Delivery), Error(AgentError)) {
+  use Nil <- try(require_open(parent.run))
+  use receipt <- try(commands.consume(commands.store, parent, trigger))
+  case receipt {
+    None -> Ok(None)
+    Some(accepted) -> build_delivery(parent, accepted)
+  }
+}
+
 fn load_child(
   id: RunId,
   commands: HelperStore(store, services),
@@ -347,17 +475,10 @@ fn load_child(
 }
 
 fn validate_parent(parent: Run) -> Result(Nil, Error(AgentError)) {
+  use Nil <- try(require_open(parent))
   case parent.status {
-    Finished(outcome) ->
-      Error(
-        agent_error_to_dream_error(AgentError(
-          Some(parent.id),
-          None,
-          RunFinished(outcome),
-        )),
-      )
     Running -> Ok(Nil)
-    Ready | Waiting(_) -> Error(create_mismatch(parent.id))
+    _ -> Error(create_mismatch(parent.id))
   }
 }
 
@@ -428,4 +549,60 @@ fn validate_result(
 
 fn create_mismatch(run: RunId) -> Error(AgentError) {
   agent_error_to_dream_error(AgentError(Some(run), None, RunChanged))
+}
+
+fn require_open(run: Run) -> Result(Nil, Error(AgentError)) {
+  case run.status {
+    Finished(outcome) ->
+      Error(
+        agent_error_to_dream_error(AgentError(
+          Some(run.id),
+          None,
+          RunFinished(outcome),
+        )),
+      )
+    Ready | Waiting(_) | Running -> Ok(Nil)
+  }
+}
+
+fn build_delivery(
+  parent: Parent,
+  receipt: ReportReceipt,
+) -> Result(Option(Delivery), Error(AgentError)) {
+  use Nil <- try(validate_senders(parent, [receipt.child]))
+  let status = get_delivery_status(parent.run)
+  use updated <- try(apply_transition(parent, receipt.version, status))
+  Ok(Some(Delivery(updated, receipt.child, receipt.sequence)))
+}
+
+fn validate_senders(
+  parent: Parent,
+  children: List(RunId),
+) -> Result(Nil, Error(AgentError)) {
+  case
+    contains(children, parent.run.id),
+    contains(children, parent.claim.root)
+  {
+    False, False -> Ok(Nil)
+    _, _ -> Error(create_mismatch(parent.run.id))
+  }
+}
+
+fn get_delivery_status(run: Run) -> RunStatus {
+  case run.status, run.driver {
+    Waiting(_), Manual -> Ready
+    Waiting(_), Automatic -> Running
+    status, _ -> status
+  }
+}
+
+fn apply_transition(
+  parent: Parent,
+  version: RunVersion,
+  status: RunStatus,
+) -> Result(Parent, Error(AgentError)) {
+  case version == parent.run.version {
+    True -> Error(create_mismatch(parent.run.id))
+    False -> Ok(Parent(..parent, run: Run(..parent.run, version:, status:)))
+  }
 }
