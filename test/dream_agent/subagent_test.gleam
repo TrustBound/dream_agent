@@ -1,6 +1,7 @@
 //// Exercise helper storage and typed recovery without a running supervisor.
 
-import dream_access.{create_agent_ref}
+import dream_access.{Actor, ForPerson, Principal, create_agent_ref}
+import dream_agent/action.{ActionRef, ActionRevision, AttemptId}
 import dream_agent/agent.{type AgentBinding, agent, create_binding, model}
 import dream_agent/config.{
   type Definition, type StoredInput, Pin, StoredInput, add_agent,
@@ -22,32 +23,613 @@ import dream_agent/limit.{
 }
 import dream_agent/outcome.{
   type Driver, type Reason, Automatic, Cancelled, Completed,
-  DefinitionUnavailable, Finished, HistoryDenied, LimitReached, Manual,
-  OutputPending, OwnershipLost, Ready, RunChanged, RunFinished, Running,
-  TextOutput, UnknownAgent, Waiting, WaitingForAgent,
+  DefinitionUnavailable, Finished, HistoryDenied, InvalidHelperId, LimitReached,
+  Manual, OutputPending, OwnershipLost, Ready, RunChanged, RunFinished,
+  RunNotFound, Running, TextOutput, UnknownAgent, Waiting, WaitingForAgent,
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/subagent.{
-  type BackgroundStore, type Child, type HelperStore, type Parent, type Parking,
-  type ReportReceipt, type TreeClaim, BackgroundStore, Child, Delivery,
-  HelperStore, KeepRunning, Parent, Parked, ReportReceipt, ReportTrigger,
-  TreeClaim, get_child, start_helper,
+  type BackgroundStore, type Child, type HelperAddress, type HelperMessage,
+  type HelperSelector, type HelperStore, type MessageStore, type Parent,
+  type Parking, type ReportReceipt, type TreeClaim, BackgroundStore, Child,
+  Delivery, HelperAddress, HelperId, HelperMessage, HelperStore, KeepRunning,
+  MessageReceipt, MessageStore, NamedHelper, Parent, Parked, ReportReceipt,
+  ReportTrigger, TreeClaim, get_child, start_helper,
+}
+import dream_agent/tool.{
+  type ToolCall, Rejected, Returned, ToolCall, ToolFailure, run_tool,
+  text_output,
 }
 import dream_errors.{type Error}
-import dream_uuid.{max, namespace_dns, namespace_oid, namespace_url, nil}
+import dream_uuid.{
+  WrongLength, max, namespace_dns, namespace_oid, namespace_url, nil, to_string,
+}
+import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map}
 import snippets/adapter.{adapter}
 import snippets/background_reports.{park_if_idle, take_report}
 import snippets/helper_journal.{ask_helper, deliver, recover}
+import snippets/message_tool.{message_tool}
 import snippets/registered.{text_definition}
 
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 
+type MessageTrace {
+  Selected(HelperSelector)
+  Checked(HelperMessage)
+  Saved(HelperMessage)
+  Reported(Error(AgentError))
+}
+
 pub fn tests() -> TestSuite {
   describe("Helper journals", [
+    it(
+      "resolve a name and check the full action before saving its message",
+      fn() {
+        // Arrange
+        let store = message_store(child(), child())
+        let expected =
+          HelperMessage(message_call(), address(), child(), "new evidence")
+        // Act
+        let result =
+          run_tool(
+            message_tool(),
+            message_call(),
+            store,
+            arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+          )
+        let actual = #(
+          result,
+          receive_forever(store.transaction),
+          receive_forever(store.transaction),
+          receive_forever(store.transaction),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok(Returned(text_output(to_string(namespace_oid)))),
+          Selected(NamedHelper("research")),
+          Checked(expected),
+          Saved(expected),
+        ))
+        |> or_fail_with(
+          "Expected the message tool to resolve a name and check the full action before saving its message",
+        )
+      },
+    ),
+    it(
+      "address a finished helper by ID and return the new run on its session",
+      fn() {
+        // Arrange
+        let next =
+          Child(..child(), run: Run(..child().run, id: RunId(namespace_url)))
+        let store = message_store(finished(), next)
+        // Act
+        let result =
+          run_tool(
+            message_tool(),
+            message_call(),
+            store,
+            arguments: "{\"by\":\"id\",\"target\":\"6ba7b812-9dad-11d1-80b4-00c04fd430c8\",\"message\":\"new evidence\"}",
+          )
+        let actual = #(result, receive_forever(store.transaction))
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok(Returned(text_output(to_string(namespace_url)))),
+          Selected(HelperId(RunId(namespace_oid))),
+        ))
+        |> or_fail_with(
+          "Expected the message tool to address a finished helper by ID and return the new run on its session",
+        )
+      },
+    ),
+    it("reject a malformed helper ID before lookup", fn() {
+      // Arrange
+      let store = message_store(child(), child())
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"id\",\"target\":\"bad\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(result, receive_forever(store.transaction))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Reported(problem(parent().run.id, InvalidHelperId(WrongLength(3)))),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to reject a malformed helper ID before lookup",
+      )
+    }),
+    it("report an unknown address without attempting delivery", fn() {
+      // Arrange
+      let store =
+        MessageStore(..message_store(child(), child()), resolve: fn(_, _, _) {
+          Ok(None)
+        })
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(result, receive_forever(store.transaction))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Reported(problem(parent().run.id, RunNotFound)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to report an unknown address without attempting delivery",
+      )
+    }),
+    it("refuse a stale caller from a different organization", fn() {
+      // Arrange
+      let store = message_store(child(), child())
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          ToolCall(
+            ..message_call(),
+            actor: Actor(ForPerson(Principal("lee", "other", [])), []),
+          ),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(result, receive_forever(store.transaction))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Reported(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to refuse a stale caller from a different organization",
+      )
+    }),
+    it("refuse a caller from a different parent", fn() {
+      // Arrange
+      let store = message_store(child(), child())
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          ToolCall(..message_call(), run_id: RunId(nil)),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(result, receive_forever(store.transaction))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Reported(problem(RunId(nil), RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to refuse a caller from a different parent",
+      )
+    }),
+    it("refuse an unrelated child with the same display name", fn() {
+      // Arrange
+      let unrelated = Child(..child(), parent: RunId(max))
+      let store = message_store(unrelated, child())
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(NamedHelper("research")),
+        Reported(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to refuse an unrelated child with the same display name",
+      )
+    }),
+    it("refuse a destination in another organization", fn() {
+      // Arrange
+      let foreign =
+        Child(..child(), run: Run(..child().run, organization: "other"))
+      let store = message_store(foreign, foreign)
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(NamedHelper("research")),
+        Reported(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to refuse a destination in another organization",
+      )
+    }),
+    it("verify the resolved name before authorization", fn() {
+      // Arrange
+      let store = message_store(child(), child())
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"unrelated\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(NamedHelper("unrelated")),
+        Reported(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to verify the resolved name before authorization",
+      )
+    }),
+    it("check the proposed ID against the registered address", fn() {
+      // Arrange
+      let store = message_store(child(), child())
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"id\",\"target\":\"6ba7b811-9dad-11d1-80b4-00c04fd430c8\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(HelperId(RunId(namespace_url))),
+        Reported(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to check the proposed ID against the registered address",
+      )
+    }),
+    it("refuse another agent under a matching display name", fn() {
+      // Arrange
+      let substituted =
+        Child(..child(), run: Run(..child().run, pin: parent().run.pin))
+      let store = message_store(substituted, substituted)
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(NamedHelper("research")),
+        Reported(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to refuse another agent under a matching display name",
+      )
+    }),
+    it("refuse another session before authorization", fn() {
+      // Arrange
+      let wrong =
+        Child(
+          ..child(),
+          run: Run(..child().run, session_id: SessionId(namespace_url)),
+        )
+      let store = message_store(wrong, wrong)
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(NamedHelper("research")),
+        Reported(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to refuse another session before authorization",
+      )
+    }),
+    it("keep a private denial out of the model response and skip storage", fn() {
+      // Arrange
+      let store =
+        MessageStore(..message_store(child(), child()), authorize: fn(_, _, _) {
+          Error(problem(parent().run.id, HistoryDenied("private")))
+        })
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(NamedHelper("research")),
+        Reported(problem(parent().run.id, HistoryDenied("private"))),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to keep a private denial out of the model response and skip storage",
+      )
+    }),
+    it("preserve the error when authority changes at commit", fn() {
+      // Arrange
+      let expected =
+        HelperMessage(message_call(), address(), child(), "new evidence")
+      let store =
+        MessageStore(..message_store(child(), child()), save: fn(_, _, _) {
+          Error(problem(parent().run.id, OwnershipLost))
+        })
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(NamedHelper("research")),
+        Checked(expected),
+        Reported(problem(parent().run.id, OwnershipLost)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to preserve the error when authority changes at commit",
+      )
+    }),
+    it("reject a receipt for a different action revision", fn() {
+      // Arrange
+      let expected =
+        HelperMessage(message_call(), address(), child(), "new evidence")
+      let store =
+        MessageStore(
+          ..message_store(child(), child()),
+          save: fn(_, _, message: HelperMessage) {
+            Ok(MessageReceipt(
+              message.call.action_ref,
+              ActionRevision(nil),
+              address(),
+              child(),
+              1,
+              2,
+            ))
+          },
+        )
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(NamedHelper("research")),
+        Checked(expected),
+        Reported(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to reject a receipt for a different action revision",
+      )
+    }),
+    it("reject an unexpected replacement of an active child", fn() {
+      // Arrange
+      let expected =
+        HelperMessage(message_call(), address(), child(), "new evidence")
+      let wrong =
+        Child(..child(), run: Run(..child().run, id: RunId(namespace_url)))
+      let store = message_store(child(), wrong)
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(NamedHelper("research")),
+        Checked(expected),
+        Saved(expected),
+        Reported(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to reject an unexpected replacement of an active child",
+      )
+    }),
+    it("reject a receipt that reuses the finished run", fn() {
+      // Arrange
+      let expected =
+        HelperMessage(message_call(), address(), finished(), "new evidence")
+      let store = message_store(finished(), finished())
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(NamedHelper("research")),
+        Checked(expected),
+        Saved(expected),
+        Reported(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to reject a receipt that reuses the finished run",
+      )
+    }),
+    it("verify session continuity on a new child receipt", fn() {
+      // Arrange
+      let expected =
+        HelperMessage(message_call(), address(), finished(), "new evidence")
+      let wrong =
+        Child(
+          ..child(),
+          run: Run(
+            ..child().run,
+            id: RunId(namespace_url),
+            session_id: SessionId(namespace_url),
+          ),
+        )
+      let store = message_store(finished(), wrong)
+      // Act
+      let result =
+        run_tool(
+          message_tool(),
+          message_call(),
+          store,
+          arguments: "{\"by\":\"name\",\"target\":\"research\",\"message\":\"new evidence\"}",
+        )
+      let actual = #(
+        result,
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+        receive_forever(store.transaction),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(Rejected(ToolFailure("Unable to deliver"))),
+        Selected(NamedHelper("research")),
+        Checked(expected),
+        Saved(expected),
+        Reported(problem(parent().run.id, RunChanged)),
+      ))
+      |> or_fail_with(
+        "Expected the message tool to verify session continuity on a new child receipt",
+      )
+    }),
+
     it("reject a child that drops an inherited reader", fn() {
       // Arrange
       let incomplete =
@@ -1099,6 +1681,64 @@ fn background(
         True -> Ok(pair.1)
         False -> Error(problem(parent().run.id, OwnershipLost))
       }
+    },
+  )
+}
+
+fn address() -> HelperAddress {
+  HelperAddress(
+    "research",
+    child().run.id,
+    child().run.session_id,
+    child().run.pin,
+  )
+}
+
+fn message_call() -> ToolCall {
+  let actor =
+    Actor(ForPerson(Principal("lee", "studio", [])), [parent().run.pin.agent])
+  ToolCall(
+    parent().run.id,
+    "provider call",
+    ActionRef(namespace_url),
+    ActionRevision(max),
+    AttemptId(nil),
+    actor,
+    None,
+    "lead",
+  )
+}
+
+fn message_store(
+  selected: Child,
+  receiver: Child,
+) -> MessageStore(Subject(MessageTrace)) {
+  let trace = new_subject()
+  MessageStore(
+    trace,
+    parent(),
+    fn(log, _, selector) {
+      send(log, Selected(selector))
+      Ok(Some(#(address(), selected)))
+    },
+    fn(log, _, message) {
+      send(log, Checked(message))
+      Ok(Nil)
+    },
+    fn(log, _, message) {
+      send(log, Saved(message))
+      Ok(MessageReceipt(
+        message.call.action_ref,
+        message.call.revision,
+        message.address,
+        receiver,
+        1,
+        2,
+      ))
+    },
+    fn(reason) {
+      send(trace, Reported(reason))
+      ToolFailure("Unable to deliver")
     },
   )
 }

@@ -1,6 +1,7 @@
 //// Optional helper invocation. The harness owns execution and authorization.
 //// Store operations must lock the tree and commit before returning success.
 
+import dream_agent/action.{type ActionRef, type ActionRevision}
 import dream_agent/agent.{type AgentBinding, get_agent_ref}
 import dream_agent/config.{
   type Definition, type Pin, type Registry, type StoredInput, Pin,
@@ -9,18 +10,26 @@ import dream_agent/config.{
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/execution.{type Run, Run, get_output}
-import dream_agent/identity.{type RunId, type RunVersion}
+import dream_agent/execution.{type Run, Run, create_run_error, get_output}
+import dream_agent/identity.{type RunId, type RunVersion, type SessionId, RunId}
+import dream_agent/internal/agent/authority.{get_organization}
 import dream_agent/limit.{type ResolvedControls}
 import dream_agent/outcome.{
-  type RunStatus, Automatic, Finished, Manual, Ready, RunChanged, RunFinished,
-  Running, Waiting, WaitingForAgent,
+  type RunStatus, Automatic, Finished, InvalidHelperId, Manual, Ready,
+  RunChanged, RunFinished, RunNotFound, Running, Waiting, WaitingForAgent,
+}
+import dream_agent/schema.{
+  type Schema, build_schema, enum_schema, field, string_schema,
+}
+import dream_agent/tool.{
+  type Tool, type ToolCall, type ToolFailure, type ToolOutput, IdempotentByKey,
+  set_idempotency, text_output, tool,
 }
 import dream_errors.{type Error}
-import dream_uuid.{type Uuid}
+import dream_uuid.{type ParseError, type Uuid, from_string, to_string}
 import gleam/list.{contains, map}
 import gleam/option.{type Option, None, Some}
-import gleam/result.{try}
+import gleam/result.{map_error, try}
 
 /// Current ownership of the lead and all its descendants.
 pub type TreeClaim {
@@ -100,6 +109,103 @@ pub type BackgroundStore(store) {
     consume: fn(store, Parent, ReportTrigger) ->
       Result(Option(ReportReceipt), Error(AgentError)),
   )
+}
+
+/// A model may propose a name or a persisted run ID. Neither grants access.
+pub type HelperSelector {
+  /// Resolve only inside authorized registrations of this parent.
+  NamedHelper(name: String)
+  /// A finished instance can address its own continued session.
+  HelperId(id: RunId)
+}
+
+/// An address returned by the trusted registration lookup.
+pub type HelperAddress {
+  /// Preserve the original address when the current child is a continuation.
+  HelperAddress(name: String, id: RunId, session: SessionId, pin: Pin)
+}
+
+/// The exact requested operation and its resolved background target.
+pub type HelperMessage {
+  /// The action and revision in the call identify the intended delivery.
+  HelperMessage(
+    call: ToolCall,
+    address: HelperAddress,
+    child: Child,
+    text: String,
+  )
+}
+
+/// The committed routing evidence for one message.
+pub type MessageReceipt {
+  /// Identify both steps without disclosing message content.
+  MessageReceipt(
+    action: ActionRef,
+    revision: ActionRevision,
+    address: HelperAddress,
+    receiver: Child,
+    source_sequence: Int,
+    input_sequence: Int,
+  )
+}
+
+/// A trusted transaction adapter for the managed agent messaging tool.
+/// Resolve the authorized registration and current child in the same scope.
+/// Deny ambiguous names. Check the exact actor and operation under lock.
+/// Record the decision and verify authority and ownership again on save.
+pub type MessageStore(transaction) {
+  /// Persist the original message and accepted input once, even after losing
+  /// an acknowledgement. Return only a checked, model-safe error via report.
+  MessageStore(
+    transaction: transaction,
+    parent: Parent,
+    resolve: fn(transaction, ToolCall, HelperSelector) ->
+      Result(Option(#(HelperAddress, Child)), Error(AgentError)),
+    authorize: fn(transaction, Parent, HelperMessage) ->
+      Result(Nil, Error(AgentError)),
+    save: fn(transaction, Parent, HelperMessage) ->
+      Result(MessageReceipt, Error(AgentError)),
+    report: fn(Error(AgentError)) -> ToolFailure,
+  )
+}
+
+type AddressKind {
+  Name
+  Identifier
+}
+
+type ProposedMessage {
+  ProposedMessage(kind: AddressKind, target: String, text: String)
+}
+
+/// Send a message to a registered background helper by name or run ID.
+/// Supply the trusted store from application services. Keep registration,
+/// authorization, the sender claim and message identity outside model input.
+///
+/// ### Send a message to an authorized helper <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/message_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/subagent.{type MessageStore, create_agent_message_tool}
+/// import dream_agent/tool.{type Tool}
+/// import gleam/function.{identity}
+///
+/// pub fn message_tool() -> Tool(MessageStore(transaction)) {
+///   create_agent_message_tool(identity)
+/// }
+/// ```
+pub fn create_agent_message_tool(
+  store: fn(services) -> MessageStore(transaction),
+) -> Tool(services) {
+  // This stored tool handler gets the transaction adapter from the caller's services.
+  tool(
+    name: "send_agent_message",
+    description: "Send a message to a background helper and return its receiving run ID.",
+    input: build_message_schema(),
+    run: fn(proposal, call, services) {
+      run_message(proposal, call, services, store)
+    },
+  )
+  |> set_idempotency(IdempotentByKey)
 }
 
 /// Start a registered text-input agent with a separate journal. The
@@ -608,5 +714,154 @@ fn apply_transition(
   case version == parent.run.version {
     True -> Error(create_mismatch(parent.run.id))
     False -> Ok(Parent(..parent, run: Run(..parent.run, version:, status:)))
+  }
+}
+
+fn build_message_schema() -> Schema(ProposedMessage) {
+  use kind <- field(
+    "by",
+    enum_schema(#("name", Name), [#("id", Identifier)]),
+    "How to identify the helper",
+  )
+  use target <- field(
+    "target",
+    string_schema(),
+    "Registered helper name or run ID",
+  )
+  use text <- field("message", string_schema(), "Message to deliver")
+  build_schema(ProposedMessage(kind, target, text))
+}
+
+fn run_message(
+  proposal: ProposedMessage,
+  call: ToolCall,
+  services: services,
+  load_store: fn(services) -> MessageStore(transaction),
+) -> Result(ToolOutput, ToolFailure) {
+  let store = load_store(services)
+  use receipt <- try(
+    save_message(proposal, call, store) |> map_error(store.report),
+  )
+  let RunId(id) = receipt.receiver.run.id
+  Ok(text_output(to_string(id)))
+}
+
+fn save_message(
+  proposal: ProposedMessage,
+  call: ToolCall,
+  store: MessageStore(transaction),
+) -> Result(MessageReceipt, Error(AgentError)) {
+  use Nil <- try(validate_sender(store.parent, call))
+  use selector <- try(parse_selector(proposal, call.run_id))
+  use selection <- try(store.resolve(store.transaction, call, selector))
+  case selection {
+    None -> Error(create_run_error(call.run_id, RunNotFound))
+    Some(#(address, child)) ->
+      handle_destination(
+        store,
+        selector,
+        HelperMessage(call, address, child, proposal.text),
+      )
+  }
+}
+
+fn validate_sender(
+  parent: Parent,
+  call: ToolCall,
+) -> Result(Nil, Error(AgentError)) {
+  use Nil <- try(validate_parent(parent.run))
+  case
+    #(parent.run.id, parent.run.organization)
+    == #(call.run_id, get_organization(call.actor))
+  {
+    True -> Ok(Nil)
+    False -> Error(create_mismatch(call.run_id))
+  }
+}
+
+fn parse_selector(
+  proposal: ProposedMessage,
+  run: RunId,
+) -> Result(HelperSelector, Error(AgentError)) {
+  case proposal.kind {
+    Name -> Ok(NamedHelper(proposal.target))
+    Identifier -> parse_helper_id(from_string(proposal.target), run)
+  }
+}
+
+fn parse_helper_id(
+  result: Result(Uuid, ParseError),
+  run: RunId,
+) -> Result(HelperSelector, Error(AgentError)) {
+  case result {
+    Ok(id) -> Ok(HelperId(RunId(id)))
+    Error(reason) -> Error(create_run_error(run, InvalidHelperId(reason)))
+  }
+}
+
+fn handle_destination(
+  store: MessageStore(transaction),
+  selector: HelperSelector,
+  message: HelperMessage,
+) -> Result(MessageReceipt, Error(AgentError)) {
+  use Nil <- try(validate_address(selector, message))
+  use Nil <- try(validate_child(
+    message.child,
+    store.parent,
+    message.address.pin,
+  ))
+  use Nil <- try(store.authorize(store.transaction, store.parent, message))
+  use receipt <- try(store.save(store.transaction, store.parent, message))
+  validate_receipt(receipt, store.parent, message)
+}
+
+fn validate_address(
+  selector: HelperSelector,
+  message: HelperMessage,
+) -> Result(Nil, Error(AgentError)) {
+  case
+    is_matching(selector, message.address),
+    message.address.session == message.child.run.session_id
+  {
+    True, True -> Ok(Nil)
+    _, _ -> Error(create_mismatch(message.call.run_id))
+  }
+}
+
+fn is_matching(selector: HelperSelector, address: HelperAddress) -> Bool {
+  case selector {
+    NamedHelper(name) -> name == address.name
+    HelperId(id) -> id == address.id
+  }
+}
+
+fn validate_receipt(
+  receipt: MessageReceipt,
+  parent: Parent,
+  message: HelperMessage,
+) -> Result(MessageReceipt, Error(AgentError)) {
+  use Nil <- try(validate_child(receipt.receiver, parent, message.address.pin))
+  let expected = #(
+    message.call.action_ref,
+    message.call.revision,
+    message.address,
+    message.address.session,
+  )
+  let actual = #(
+    receipt.action,
+    receipt.revision,
+    receipt.address,
+    receipt.receiver.run.session_id,
+  )
+  case actual == expected, is_receiver(message.child, receipt.receiver) {
+    True, True -> Ok(receipt)
+    _, _ -> Error(create_mismatch(parent.run.id))
+  }
+}
+
+fn is_receiver(original: Child, receiver: Child) -> Bool {
+  case original.run.status {
+    Finished(_) -> receiver.run.id != original.run.id
+    _ -> receiver.run.id == original.run.id
   }
 }
