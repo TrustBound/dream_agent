@@ -5,16 +5,16 @@ import dream_agent/failure.{
   ConnectionFailed, ConnectionLost, DestinationNotWritten, DuplicateAgentName,
   DuplicateProvider, DuplicateReviewSchedule, ExposedProbe, FolderNotRead,
   FutureMigration, HiddenProbe, InactivePolicy, InvalidCopyCommand,
-  InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidPacket,
-  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
-  InvalidRequest, InvalidRestartCount, InvalidRestartPeriod,
-  InvalidTokenMeasurement, InvalidTokenThreshold, MissingExecution,
-  OperationDenied, OperationFailed, Overloaded, PackageNotFound,
-  ProviderMismatch, RemoteFailure, RepeatedMember, ReusedRequest,
-  SandboxInterrupted, SandboxMismatch, ScriptExhausted, ScriptStopped,
-  SourceNotRead, StateMismatch, TimestampInUse, UnexpectedRequest,
-  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
-  WorkflowUnavailable,
+  InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidEvent,
+  InvalidHttpResponse, InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
+  InvalidRegistryShutdown, InvalidRequest, InvalidRestartCount,
+  InvalidRestartPeriod, InvalidTokenMeasurement, InvalidTokenThreshold,
+  MissingExecution, OperationDenied, OperationFailed, Overloaded,
+  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
+  RemoteFailure, RepeatedMember, ReusedRequest, SandboxInterrupted,
+  SandboxMismatch, ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch,
+  TimestampInUse, UnexpectedRequest, UnmatchedResponse, WorkflowChanged,
+  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -90,6 +90,15 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Unavailable("Sandbox session interrupted", error)
     SandboxFailed(BackendCrashed(_)) -> Failed("Sandbox backend crashed", error)
     SandboxFailed(CleanupFailed(_)) -> Failed("Sandbox cleanup failed", error)
+    McpFailed(_, PostInterrupted(_)) ->
+      Unavailable("MCP exchange interrupted", error)
+    McpFailed(_, WrongResponse(..)) ->
+      Conflict("MCP response ID changed", error)
+    McpFailed(_, RejectedPost(..)) -> Failed("MCP HTTP request rejected", error)
+    McpFailed(_, PostFailed(_)) -> Failed("MCP transport failed", error)
+    McpFailed(_, InvalidHttpResponse(..)) ->
+      Invalid("Invalid MCP HTTP response", error)
+    McpFailed(_, InvalidEvent(_)) -> Invalid("Invalid MCP event stream", error)
     McpFailed(_, ConnectionLost) -> Unavailable("MCP connection closed", error)
     McpFailed(_, ReusedRequest(_)) -> Conflict("MCP request ID reused", error)
     McpFailed(_, UnmatchedResponse(_)) ->
