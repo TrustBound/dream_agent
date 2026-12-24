@@ -16,13 +16,13 @@ import dream_agent/outcome.{
   ConfigInvalid, ContentRemoved, CopyFailed, DecisionChanged, DecisionClosed,
   DecisionNotFound, DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded,
   HistoryDenied, InvalidAllowance, InvalidRateHeader, InvalidStepReply,
-  LimitReached, MessageInvalid, MigrationConflict, OwnershipLost,
-  PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped, PriceNotSet,
-  ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
-  RealModelCallRefused, RecordingMismatch, RepeatedRateHeader, RunChanged,
-  RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
-  RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
-  UnknownAgent, UnknownProvider,
+  LimitReached, MessageInvalid, MigrationConflict, ModelStepMismatch,
+  ModelStepUnavailable, OwnershipLost, PlaybackExhausted, PlaybackKeyConflict,
+  PlaybackStopped, PriceNotSet, ProviderFailed, ProviderGateMissing,
+  ProviderGateStopped, ProviderTurnClosed, RealModelCallRefused,
+  RecordingMismatch, RepeatedRateHeader, RunChanged, RunFinished, RunNotFound,
+  RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate,
+  StoredInputInvalid, StoredOutputInvalid, UnknownAgent, UnknownProvider,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
@@ -130,6 +130,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     HistoryDenied(_) -> Failed("History access denied", error)
     AmbiguousToolCalls -> Invalid("Ambiguous tool calls in history", error)
     ContentRemoved -> Failed("Content removed", error)
+    ModelStepMismatch -> Conflict("Model step does not match its record", error)
+    ModelStepUnavailable -> Invalid("No model request is pending", error)
     ExposureUnbounded -> Failed("Cost exposure has no trustworthy bound", error)
     LimitReached(_) -> Failed("Execution reached a limit", error)
     RealModelCallRefused -> Failed("Real model call refused", error)

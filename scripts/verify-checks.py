@@ -84,6 +84,19 @@ def main():
                           "import dream_agent/limit.{ConvertedCostCap}\n"
                           "import dream_agent/money.{conversion, microdollars_to_int}")
 
+        expect_type_error(copy, "a local reply used as a durable disposition",
+                          'fn(reply: Reply, key: ModelKey, attempt: ModelAttempt) { '
+                          'Settled(key, attempt, reply) }',
+                          ["Type mismatch", "AttemptOutcome", "Reply"],
+                          "import dream_agent/driver.{Settled, type ModelKey}\n"
+                          "import dream_agent/turn.{type Reply}\n"
+                          "import dream_agent/provider.{type ModelAttempt}")
+        expect_type_error(copy, "an action reference used as a billable attempt",
+                          'Reconcile(ActionRef(nil))',
+                          ["Type mismatch", "AttemptId", "ActionRef"],
+                          "import dream_agent/driver.{Reconcile}\n"
+                          "import dream_agent/action.{ActionRef}")
+
         expect_type_error(copy, "a missing managed principal",
                           'StartCommand(agent: helper, input: "read")',
                           ["Incorrect arity", " - by"])

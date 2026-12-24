@@ -305,6 +305,130 @@ def check_runtime_versions(versions, files, env):
     print("Verified runtime preflight across committed upgrades, rollback and reinstallation")
 
 
+def check_model_step(psql, env, support):
+    """A separate Gleam VM drives each step against committed PostgreSQL facts."""
+    # The synthetic codec stores the complete scoped request and the sole
+    # variable field of a scripted text receipt. No private body enters audit.
+    subprocess.run(psql, env=env, check=True, text=True, input="""
+        CREATE TABLE fixture_model_content (
+          id uuid PRIMARY KEY, request_key text UNIQUE, body text NOT NULL
+        );
+        GRANT SELECT, INSERT, DELETE ON fixture_model_content TO fixture_writer;
+    """)
+    scope = support + """
+        BEGIN;
+        SET LOCAL ROLE fixture_writer;
+        SET LOCAL dream_agent.organization = 'red';
+    """
+
+    def sql(statement, end="COMMIT", **values):
+        params = [arg for k, v in values.items() for arg in ("-v", f"{k}={v}")]
+        return subprocess.check_output(
+            [*psql, *params], env=env, text=True,
+            input=scope + statement + "\n" + end + ";\n"
+        ).strip()
+
+    def load(ref, number):
+        return sql("""
+            SELECT CASE WHEN request.id IS NULL THEN 'removed'
+                        WHEN s.state='started' THEN 'started|' || request.body
+                        WHEN answer.id IS NULL THEN 'removed'
+                        ELSE 'finished|' || request.body || '|' || answer.body END
+              FROM agent_steps s JOIN agent_billable_attempts a
+                USING (organization, session_id, run_id, sequence)
+              LEFT JOIN fixture_model_content request ON request.id=s.payload_ref
+              LEFT JOIN fixture_model_content answer ON answer.id=s.result_ref
+             WHERE s.organization='red' AND s.run_id=pg_temp.id(11)
+               AND s.definition_version='v1' AND s.kind='model_call'
+               AND s.call_id=:'ref' AND a.attempt_id=pg_temp.id(:number)
+               AND a.provider='dream_mock' AND a.model='orders';
+        """, number=number, ref=ref) or "vacant"
+
+    def drive(ref, number, action, expected):
+        with subprocess.Popen(["gleam", "run", "-m", "model_step_fixture"],
+                              env=env, cwd=ROOT, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as vm:
+            def read(command):
+                tag, _, data = vm.stdout.readline().strip().partition(" ")
+                if tag != command:
+                    raise SystemExit(f"Expected model fixture {command!r}, got {tag!r}")
+                return data
+
+            def reply(text):
+                vm.stdin.write(text + "\n")
+                vm.stdin.flush()
+
+            try:
+                read("fixture")
+                reply(f"{ref}|01940000-0000-7000-8000-{number:012d}")
+                read("load")
+                current = load(ref, number)
+                if (current == "vacant") != (action != "recover"):
+                    raise SystemExit(f"Unexpected vacancy during {action}")
+                reply(current)
+                if action != "recover":
+                    request = read("admit")
+                    sql("""
+                        INSERT INTO fixture_model_content VALUES
+                          (pg_temp.id(:number+10), :'ref', :'request');
+                        SELECT sequence FROM agent_start_step(
+                          'red',pg_temp.id(11),pg_temp.id(401),2,'model_call',:'ref',
+                          NULL,pg_temp.id(:number+10),
+                          ARRAY[ROW(pg_temp.id(:number),'dream_mock','orders')::agent_billable_dispatch]);
+                    """, ref=ref, number=number, request=request)
+                    reply("committed")
+                    read("dispatch")
+                    if load(ref, number) != "started|" + request:
+                        raise SystemExit("The provider could not see its admitted request")
+                    reply("visible")
+                    text = read("finish")
+                    end = "ROLLBACK" if action == "rollback" else "COMMIT"
+                    result = sql("""
+                        INSERT INTO fixture_model_content VALUES
+                          (pg_temp.id(:number+20),NULL,:'text');
+                        SELECT state FROM agent_finish_step(
+                          'red',pg_temp.id(11),pg_temp.id(401),2,
+                          (SELECT sequence FROM agent_billable_attempts
+                            WHERE organization='red' AND attempt_id=pg_temp.id(:number)),
+                          pg_temp.id(:number+20),
+                          ARRAY[ROW(pg_temp.id(:number+30),pg_temp.id(:number),'answer-' || :'ref',
+                            10,2,0,0,1,0,NULL,NULL,NULL,NULL,NULL)::agent_charge],
+                          ARRAY[ROW(pg_temp.id(:number+40),'helper',NULL,ARRAY[pg_temp.id(70)],
+                            'model.returned',:'ref','ok',NULL)::agent_audit_fact],
+                          '{}','{}');
+                    """, end, ref=ref, number=number, text=text)
+                    if result != "finished" or text != "42":
+                        raise SystemExit("Missing scripted response at the result boundary")
+                    reply("committed" if action == "commit" else "lost")
+                read(expected)
+            finally:
+                vm.stdin.close()
+            if vm.stdout.read() or vm.wait():
+                raise SystemExit("Unexpected model driver output or exit")
+
+    drive("double", 7501, "commit", "advanced")
+    drive("double", 7501, "recover", "advanced")
+    drive("interrupted", 7502, "rollback", "unconfirmed")
+    drive("interrupted", 7502, "recover", "reconcile")
+    drive("acknowledgement", 7503, "lost", "unconfirmed")
+    drive("acknowledgement", 7503, "recover", "advanced")
+    sql("DELETE FROM fixture_model_content WHERE id=pg_temp.id(7521);")
+    drive("double", 7501, "recover", "removed")
+    sql("""
+        SELECT pg_temp.verify((SELECT count(*)=3 FROM agent_steps WHERE organization='red'
+          AND run_id=pg_temp.id(11) AND call_id IN ('double','interrupted','acknowledgement')), 'one start per logical step');
+        SELECT pg_temp.verify((SELECT array_agg(attempt_id ORDER BY attempt_id)=ARRAY[pg_temp.id(7501),pg_temp.id(7503)]
+          FROM agent_usage WHERE attempt_id IN (pg_temp.id(7501),pg_temp.id(7502),pg_temp.id(7503))), 'one charge per committed response');
+        SELECT pg_temp.verify((SELECT array_agg(target ORDER BY id)=ARRAY['double','acknowledgement']
+          FROM agent_audit WHERE id IN (pg_temp.id(7541),pg_temp.id(7542),pg_temp.id(7543))
+          AND event='model.returned' AND outcome='ok'), 'only committed dispositions survive');
+        SELECT pg_temp.verify(NOT EXISTS (SELECT FROM fixture_model_content
+          WHERE id=pg_temp.id(7522)), 'rolled back response body');
+    """)
+    subprocess.run(psql, env=env, check=True, text=True, input="DROP TABLE fixture_model_content;")
+    print("Verified committed admission at dispatch, typed replay in a new VM, rollback, lost acknowledgement and removal")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -338,6 +462,7 @@ def check_schema(psql, env):
     check_wakeup_listener(psql, env, support)
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
     check_protected_outputs(psql, env, support)
+    check_model_step(psql, env, support)
     for file, (_, down) in zip(reversed(files), reversed(migrations), strict=True):
         migrate(down)
         if file != files[0]:  # The first migration owns the version table.

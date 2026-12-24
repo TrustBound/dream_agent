@@ -753,6 +753,28 @@ pub fn run_request(
   run_adapter(request, route, events)
 }
 
+/// Check the request reference, model identity and any held state before
+/// reusing a receipt. The journal still owns the attempt association, access
+/// checks and exact comparison with the original request.
+///
+/// ### Check a provider receipt <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/belongs_to_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/provider.{type ModelReceipt, type ModelRequest, match_receipt}
+///
+/// pub fn belongs_to_request(
+///   request: ModelRequest,
+///   receipt: ModelReceipt,
+/// ) -> Bool {
+///   match_receipt(request, receipt)
+/// }
+/// ```
+pub fn match_receipt(request: ModelRequest, receipt: ModelReceipt) -> Bool {
+  let expected = #(request.reference, request.model.provider, request.model.id)
+  #(receipt.reference, receipt.provider, receipt.model_id) == expected
+  && match_states(request, receipt.response)
+}
+
 /// Coordinate one attempt through a provider turn and budget admission.
 /// Allocation, durable accounting and any retry decision belong to the driver.
 /// Use a fresh attempt ID and go through admission again for each new call.
@@ -928,6 +950,10 @@ fn handle_completion(
     Ok(Nil) -> Recorded(result)
     Error(reason) -> Unreconciled(result, reason)
   }
+}
+
+fn match_states(request: ModelRequest, response: ModelResponse) -> Bool {
+  match_state(request.state, request) && match_state(response.state, request)
 }
 
 fn match_state(state: Option(ProviderState), request: ModelRequest) -> Bool {

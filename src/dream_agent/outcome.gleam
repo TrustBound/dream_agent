@@ -236,6 +236,10 @@ pub type Reason {
   AmbiguousToolCalls
   /// Content removed.
   ContentRemoved
+  /// The journal or receipt does not describe this exact model step.
+  ModelStepMismatch
+  /// The transition is waiting for something other than a model reply.
+  ModelStepUnavailable
   /// Cost exposure has no trustworthy bound.
   ExposureUnbounded
   /// Execution reached a limit.

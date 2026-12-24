@@ -11,6 +11,7 @@ import dream_agent/bedrock_stream_test
 import dream_agent/bedrock_test
 import dream_agent/compaction_test
 import dream_agent/config_test
+import dream_agent/driver_test
 import dream_agent/error_test
 import dream_agent/event_stream_test
 import dream_agent/execution_test
@@ -62,6 +63,7 @@ pub fn main() {
     openai_state_test.tests(),
     permission_test.tests(),
     admission_test.tests(),
+    driver_test.tests(),
     protection_test.tests(),
     provider_test.tests(),
     event_stream_test.tests(),

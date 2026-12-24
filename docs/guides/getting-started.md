@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step)
 
 <a id="usage"></a>
 
@@ -2608,5 +2608,63 @@ pub fn observed_response(
   report: RateReport,
 ) -> Result(ModelResponse, ProviderFailure) {
   apply_observation(response, report)
+}
+```
+
+<a id="recover-a-model-step"></a>
+
+## Recover a model step
+
+Use the same state and transition functions as a standalone harness. Pin the authorized organization, run, definition, execution and step position together with a stable request reference. A position survives reconstruction. It grants no authority and cannot create a reply.
+
+The trusted store checks current access, run status, version, definition and source permissions on every load. Return the key and request actually read from storage. Join the disposition to the same attempt. A missing body means `MissingBody`. A failed read returns its error. Neither is a vacancy.
+
+For `Vacant`, supply a fresh attempt ID, a provider and its admission callbacks. Claim that exact key once under the current owner and run version. Commit the request body reference, attempt and any budget exposure together with `agent_start_step` before admission succeeds. A competing claim must fail before dispatch. Use `agent_finish_step` to commit a dispatched outcome with its protected reply, accounting and audit facts. Record a budget refusal separately without claiming a send. Only acknowledge a successful commit. Store data under your versioned codec, never a local reply, callback, credential or process reference.
+
+If the finish acknowledgement is lost, keep `Unconfirmed` private and reload. A start without a disposition yields `Reconcile` with the original attempt ID. A settled refusal or failure yields `Stopped`. A matching committed response becomes a fresh reply for this branch. Only `Advanced` yields the next state. No path schedules a retry or evaluates a goal.
+
+### Check a provider receipt <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/belongs_to_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/provider.{type ModelReceipt, type ModelRequest, match_receipt}
+
+pub fn belongs_to_request(
+  request: ModelRequest,
+  receipt: ModelReceipt,
+) -> Bool {
+  match_receipt(request, receipt)
+}
+```
+
+### Read a stable step position <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/step_position.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/turn.{
+  type StepPosition, type StepRequest, get_request_position,
+}
+
+pub fn step_position(request: StepRequest(work, answer)) -> StepPosition {
+  get_request_position(request)
+}
+```
+
+### Drive the current model request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/durable_model.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/driver.{
+  type ModelEntry, type ModelKey, type ModelProgress, type ModelScope,
+  type RequestSettings, run_model_step,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/turn.{type State}
+import dream_errors.{type Error}
+
+pub fn durable_model(
+  state: State(services, output),
+  load: fn(ModelKey) -> Result(ModelEntry(turn, budget), Error(AgentError)),
+  scope scope: ModelScope,
+  settings settings: RequestSettings,
+) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+  run_model_step(state, load, scope:, settings:)
 }
 ```
