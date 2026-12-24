@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events)
 
 <a id="usage"></a>
 
@@ -2666,5 +2666,76 @@ pub fn durable_model(
   settings settings: RequestSettings,
 ) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
   run_model_step(state, load, scope:, settings:)
+}
+```
+
+<a id="deliver-run-events"></a>
+
+## Deliver run events
+
+Give each reader a subject for public updates and a separately authorized subject if they also need developer diagnostics. Keep raw drafts, arguments and tool reports on the diagnostic channel. Map an execution outcome with `outcome_to_summary` before creating `RunFinished`. A goal assessment is its own event.
+
+The harness chooses who receives the events. Supply trusted checks for `OpenFeed` and `DeliverEntry`. Resolve current access within the reader's organization at each check, including diagnostic permission on the private channel. Verify the originating run, every source and any display labels before sending. Only construct `CheckedText` from content already approved for release. The constructor cannot perform that review. Use separate subjects for separate audiences. A named subject stays bound to the process that opened the subscription. Open a new subscription after a change of owner. A send cannot prove that a process received the entry.
+
+Pass entries in committed order. For example, a parent and a child can each finish step 4. The envelope names the producing run once and retains the event ID and cursor assigned by the journal. A child ID in `AgentSpawned` names the newly created run. This local delivery helper sends the supplied entry. The store owns position allocation, durable replay and recovery.
+
+### Open a public update channel <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/public_updates.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/event.{
+  type AccessCheck, type Entry, type FeedId, type Subscription, type Update,
+  start_updates,
+}
+import dream_errors.{type Error}
+import gleam/erlang/process.{type Subject}
+
+pub fn public_updates(
+  feed: FeedId,
+  authorize: fn(Principal, AccessCheck(Update)) ->
+    Result(Nil, Error(AgentError)),
+  by reader: Principal,
+  to subject: Subject(Entry(Update)),
+) -> Result(Subscription(Update), Error(AgentError)) {
+  start_updates(feed, authorize, by: reader, to: subject)
+}
+```
+
+### Open a separately authorized developer channel <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/developer_diagnostics.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/event.{
+  type AccessCheck, type Diagnostic, type Entry, type FeedId, type Subscription,
+  start_diagnostics,
+}
+import dream_errors.{type Error}
+import gleam/erlang/process.{type Subject}
+
+pub fn developer_diagnostics(
+  feed: FeedId,
+  authorize: fn(Principal, AccessCheck(Diagnostic)) ->
+    Result(Nil, Error(AgentError)),
+  by reader: Principal,
+  to subject: Subject(Entry(Diagnostic)),
+) -> Result(Subscription(Diagnostic), Error(AgentError)) {
+  start_diagnostics(feed, authorize, by: reader, to: subject)
+}
+```
+
+### Deliver a committed entry <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/route_event.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/event.{type Entry, type Subscription, route_entry}
+import dream_errors.{type Error}
+
+pub fn route_event(
+  subscription: Subscription(payload),
+  entry: Entry(payload),
+) -> Result(Nil, Error(AgentError)) {
+  route_entry(subscription, entry)
 }
 ```

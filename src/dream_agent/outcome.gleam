@@ -236,6 +236,10 @@ pub type Reason {
   AmbiguousToolCalls
   /// Content removed.
   ContentRemoved
+  /// The entry belongs to a different timeline from this subscription.
+  FeedMismatch
+  /// A named subscriber disappeared or changed process.
+  SubscriberUnavailable
   /// The journal or receipt does not describe this exact model step.
   ModelStepMismatch
   /// The transition is waiting for something other than a model reply.
