@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Explain how to distinguish missing budgets at acceptance from missing prices at model admission.
 - Build typed run requests, start automatic or manual work and check committed snapshots before advancing.
 - Track run-tree and inherited budgets, count committed dispatches, and reconcile usage with explicit token and cost modes.
 - Validate tool arguments before admission and run protected batches with explicit read capacity, ordered writes and correlated dispositions.
