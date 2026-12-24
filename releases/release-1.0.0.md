@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Read signed Anthropic summary receipts and context edit observations with history provenance.
 - Check tool input and observations, model input and responses, and compaction with typed callbacks.
 - Trace nested operations through a supplied adapter with checked content capture and redaction on both paths.
 - Send modern MCP tool requests with negotiated metadata, a checked schema and explicit authorization.

@@ -1620,6 +1620,52 @@ pub fn check_before_compaction(
 }
 ```
 
+### Read private context updates <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/context_receipt.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/anthropic.{
+  type CompactionReceipt, type ContextEdit, parse_compaction,
+  parse_context_edits,
+}
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/history.{type History, type Source}
+
+pub fn read_summary(
+  body: String,
+  original: History,
+  source: Source,
+) -> Result(CompactionReceipt, ProviderFailure) {
+  parse_compaction(body, from: original, at: source)
+}
+
+pub fn read_edits(
+  context: String,
+) -> Result(List(ContextEdit), ProviderFailure) {
+  parse_context_edits(context)
+}
+```
+
+For an [on-demand summary](https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand), correlate the response with the original request in the trusted driver. Pass the exact history used for the request and the new journal source. Include every additional dependency of the summary in the input provenance. If the chain is incomplete, withhold the summary. Preserve the private usage report, including iteration data, for settlement. The decoder checks the block shape. The provider verifies the signature.
+
+Keep the derived entry in removable storage with its original sources. Read it through `load_history` for the current audience before reuse. Keep subsequent messages separate. Parse the `context_management` object in [context editing](https://platform.claude.com/docs/en/build-with-claude/context-editing) responses for observations only. Cleared input counts do not undo historical charges or remove local journal entries. Use the reauthorized history beginning at the derived entry to prepare the continuation. Supply the returned header and body together. The request builder receives the surviving messages following the summary. Missing proof, missing source access or a different message list prevents serialization. Summary creation and context editing settings remain separate.
+
+### Continue from authorized history <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/continue_summary.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/anthropic.{type Continuation, serialize_continuation}
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/history.{type History}
+import dream_agent/message.{type Message}
+import dream_agent/provider.{type ModelRequest}
+
+pub fn continue_summary(
+  history: History,
+  prepare: fn(List(Message)) -> ModelRequest,
+) -> Result(Continuation, ProviderFailure) {
+  serialize_continuation(history, prepare)
+}
+```
+
 <a id="prepare-an-anthropic-request"></a>
 
 ## Prepare an Anthropic request

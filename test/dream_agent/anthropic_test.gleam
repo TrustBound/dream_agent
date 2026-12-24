@@ -1,7 +1,8 @@
 //// Offline wire fixtures based on the Anthropic Messages reference and
 //// the handle-tool-calls guide linked in the package documentation.
 
-import dream_agent/anthropic.{create_anthropic_model, serialize_request}
+import anthropic_fixture
+import dream_agent/anthropic.{serialize_request}
 import dream_agent/anthropic_stream_test.{restored_turn}
 import dream_agent/error.{AgentError, agent_error_to_dream_error}
 import dream_agent/failure.{
@@ -21,8 +22,8 @@ import dream_agent/message.{
 import dream_agent/outcome.{ProviderFailed}
 import dream_agent/provider.{
   type ModelRequest, CurrentInstructions, HighEffort, LowEffort, MaximumEffort,
-  MediumEffort, Model, ModelOptions, ModelRequest, NoCache, ProviderState,
-  ServerContext, ShortCache, StableInstructions, ToolDefinition,
+  MediumEffort, Model, ModelOptions, ModelRequest, ProviderState, ServerContext,
+  ShortCache, StableInstructions, ToolDefinition,
 }
 import dream_errors.{Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -911,20 +912,7 @@ pub fn tests() -> TestSuite {
 }
 
 pub fn request(messages: List(Message)) -> ModelRequest {
-  ModelRequest(
-    reference: "private-reference",
-    model: create_anthropic_model("sample"),
-    instructions: [],
-    tools: [],
-    messages:,
-    output: None,
-    effort: MediumEffort,
-    max_output_tokens: 50,
-    cache: NoCache,
-    context: ServerContext(False, False),
-    state: None,
-    cache_key: "private-scope",
-  )
+  anthropic_fixture.request(messages)
 }
 
 fn question() -> Message {
