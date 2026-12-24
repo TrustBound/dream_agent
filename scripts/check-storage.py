@@ -535,6 +535,7 @@ def check_schema(psql, env):
         if file.name == "15_exposure_terms.sql":
             execute(support + (ROOT / "test/sql/child_budget.sql").read_text())
             execute(support + (ROOT / "test/sql/reload_budget.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_recovery.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_report.sql").read_text())
     check_competing_park(psql, env, support)
     check_helper_admission(psql, env, support)

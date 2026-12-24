@@ -3,29 +3,30 @@
 import dream_agent/failure.{
   type ProviderFailure, ConnectionFailed, DestinationNotWritten,
   DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, FolderNotRead,
-  FutureMigration, InvalidCopyCommand, InvalidReadCapacity, InvalidRecentCount,
-  InvalidRegistryShutdown, InvalidRequest, InvalidRestartCount,
-  InvalidRestartPeriod, InvalidTokenMeasurement, InvalidTokenThreshold,
-  MissingExecution, Overloaded, PackageNotFound, ProviderMismatch,
-  ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch, TimestampInUse,
-  UnexpectedRequest,
+  FutureMigration, InvalidCopyCommand, InvalidCrashThreshold,
+  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
+  InvalidRequest, InvalidRestartCount, InvalidRestartPeriod,
+  InvalidTokenMeasurement, InvalidTokenThreshold, MissingExecution, Overloaded,
+  PackageNotFound, ProviderMismatch, ScriptExhausted, ScriptStopped,
+  SourceNotRead, StateMismatch, TimestampInUse, UnexpectedRequest,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
   AmbiguousAgent, AmbiguousToolCalls, AnswerInvalid, AnswerRefused,
   AttemptConflict, AttemptNotFound, BudgetChanged, BudgetNotSet, BudgetReached,
-  ConfigInvalid, ContentRemoved, CopyFailed, DecisionChanged, DecisionClosed,
-  DecisionNotFound, DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded,
-  FeedMismatch, HistoryDenied, InvalidAllowance, InvalidRateHeader,
-  InvalidStepReply, InvalidUsage, LimitReached, MessageInvalid,
-  MigrationConflict, ModelStepMismatch, ModelStepUnavailable, OutputPending,
-  OwnershipLost, PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped,
-  PriceNotSet, ProviderFailed, ProviderGateMissing, ProviderGateStopped,
-  ProviderTurnClosed, RealModelCallRefused, ReceiptConflict, RecordingMismatch,
-  RepeatedRateHeader, RunChanged, RunFinished, RunNotFound, RuntimeNotFound,
-  RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid,
-  StoredOutputInvalid, SubscriberUnavailable, ToolBindingMismatch,
-  ToolRunnerFailed, UnknownAgent, UnknownProvider,
+  ConfigInvalid, ContentRemoved, CopyFailed, CrashThresholdReached,
+  DecisionChanged, DecisionClosed, DecisionNotFound, DefinitionUnavailable,
+  EditDoesNotFit, ExposureUnbounded, FeedMismatch, HistoryDenied,
+  InvalidAllowance, InvalidRateHeader, InvalidStepReply, InvalidUsage,
+  LimitReached, MessageInvalid, MigrationConflict, ModelStepMismatch,
+  ModelStepUnavailable, OutputPending, OwnershipLost, PlaybackExhausted,
+  PlaybackKeyConflict, PlaybackStopped, PriceNotSet, ProviderFailed,
+  ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
+  RealModelCallRefused, ReceiptConflict, RecordingMismatch, RepeatedRateHeader,
+  RunChanged, RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
+  RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
+  SubscriberUnavailable, ToolBindingMismatch, ToolRunnerFailed, UnknownAgent,
+  UnknownProvider,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_message,
@@ -89,6 +90,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid protected result count", error)
     ConfigInvalid(InvalidTokenMeasurement(_)) ->
       Invalid("Invalid token measurement", error)
+    ConfigInvalid(InvalidCrashThreshold(_)) ->
+      Invalid("Invalid run crash threshold", error)
     ConfigInvalid(InvalidReadCapacity(_)) ->
       Invalid("Read capacity must be positive", error)
     ConfigInvalid(_) -> Invalid("Invalid schema definition", error)
@@ -106,6 +109,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     RuntimeNotFound -> NotFound("Runtime is not running", error)
     RuntimeStartFailed(_) -> Failed("Cannot start the runtime", error)
     RuntimeStopFailed(_) -> Failed("Cannot stop the runtime", error)
+    CrashThresholdReached(_) -> Failed("Run crash threshold reached", error)
     OwnershipLost -> Conflict("Run ownership changed", error)
     AnswerRefused(_) -> Failed("Decision answer refused", error)
     InvalidStepReply(_) ->

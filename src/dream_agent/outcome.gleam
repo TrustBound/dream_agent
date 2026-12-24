@@ -202,6 +202,8 @@ pub type Reason {
   DecisionChanged
   /// Definition migration conflicted with current state.
   MigrationConflict
+  /// The affected run reached its configured number of unexpected deaths.
+  CrashThresholdReached(count: Int)
   /// Run ownership changed.
   OwnershipLost
   /// No supervisor is registered for this name on this node.

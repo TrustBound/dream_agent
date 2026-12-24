@@ -41,6 +41,7 @@ import dream_agent/provider_test
 import dream_agent/question_test
 import dream_agent/rate_test
 import dream_agent/recorder_test
+import dream_agent/recovery_test
 import dream_agent/replay_test
 import dream_agent/runtime_test
 import dream_agent/schema_test.{reading}
@@ -103,6 +104,7 @@ pub fn main() {
     offline_test.tests(),
     rate_test.tests(),
     recorder_test.tests(),
+    recovery_test.tests(),
     replay_test.tests(),
     runtime_test.tests(),
     schema_test.tests(),
