@@ -171,3 +171,13 @@ pub type MigrationFault {
   /// A new file could not be written exclusively.
   DestinationNotWritten(path: String, code: String)
 }
+
+/// Observations that prevent safe managed startup.
+pub type IsolationFault {
+  /// The probe could not see the row it just created.
+  HiddenProbe
+  /// A different organization could also read the probe.
+  ExposedProbe
+  /// Row security was absent or the ordinary table owner was exempt.
+  InactivePolicy
+}

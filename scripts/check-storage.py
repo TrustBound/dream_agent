@@ -323,24 +323,55 @@ def read_runtime_version(psql, env):
     return value
 
 
-def check_runtime_versions(versions, files, env):
+def check_runtime_versions(versions, files, env, psql):
     upgrades = [file.name.split("_")[0] for file in files]
     required = upgrades[-1]
     # The last down migration drops the table. A fresh installation recreates it.
     expected_versions = [*upgrades, *reversed(upgrades[:-1]), required]
     if versions != expected_versions:
         raise SystemExit(f"Incorrect installed versions: expected {expected_versions}, got {versions}")
+    # Combine the fresh installation with real observations from the
+    # scoped role. Roll back the fixture grants and deliberately bad policies.
+    observations = subprocess.check_output(psql, env=env, text=True, input="""
+        BEGIN;
+        SET LOCAL ROLE fixture_migrator;
+        GRANT SELECT, INSERT ON agent_sessions TO agent_runtime;
+        SET LOCAL ROLE agent_runtime;
+        SELECT agent_probe_isolation('01940000-0000-7000-8000-000000016001');
+        SET LOCAL ROLE fixture_migrator;
+        CREATE POLICY fixture_leak ON agent_sessions FOR SELECT USING (true);
+        SET LOCAL ROLE agent_runtime;
+        SELECT agent_probe_isolation('01940000-0000-7000-8000-000000016001');
+        SET LOCAL ROLE fixture_migrator;
+        DROP POLICY fixture_leak ON agent_sessions;
+        CREATE POLICY fixture_hide ON agent_sessions AS RESTRICTIVE FOR SELECT USING (false);
+        SET LOCAL ROLE agent_runtime;
+        SELECT agent_probe_isolation('01940000-0000-7000-8000-000000016001');
+        SET LOCAL ROLE fixture_migrator;
+        DROP POLICY fixture_hide ON agent_sessions;
+        ALTER TABLE agent_sessions NO FORCE ROW LEVEL SECURITY;
+        SET LOCAL ROLE agent_runtime;
+        SELECT agent_probe_isolation('01940000-0000-7000-8000-000000016001');
+        ROLLBACK;
+    """).splitlines()
+    if observations != ["isolated", "exposed", "hidden", "inactive"]:
+        raise SystemExit(f"Incorrect startup policy observations: {observations}")
     # Run every observed schema through the public startup check in one VM.
     actual = subprocess.check_output(
-        ["gleam", "run", "-m", "runtime_fixture", "--", *versions],
+        ["gleam", "run", "-m", "runtime_fixture", "--", *observations, *versions],
         cwd=ROOT, env=env, text=True,
     ).splitlines()
     expected = [
         f"accepted {version}" if version == required else f"mismatch {version} {required}"
         for version in versions
     ]
+    expected.extend([
+        "started", "Another tenant could read the probe",
+        "Tenant could not read its own probe", "Tenant row security is not enforced",
+    ])
     if actual != expected:
         raise SystemExit(f"Incorrect startup validation: expected {expected}, got {actual}")
+    print("Verified scoped database observations admit only an isolated managed runtime")
     print("Verified runtime preflight across committed upgrades, rollback and reinstallation")
 
 
@@ -781,7 +812,7 @@ def check_schema(psql, env):
         migrate(up)
     migrate(grant)
     versions.append(read_runtime_version(psql, env))
-    check_runtime_versions(versions, files, env)
+    check_runtime_versions(versions, files, env, psql)
     print("PostgreSQL migrations applied, reversed and reapplied successfully")
 
 
