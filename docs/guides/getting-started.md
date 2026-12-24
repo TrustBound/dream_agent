@@ -3851,6 +3851,12 @@ For delegated work, keep the original person and the full ordered path of opaque
 
 The [delegation property tests](https://github.com/TrustBound/dream_agent/blob/1.0.0/test/dream_agent/delegation_test.gleam) compare the result after each link with the preceding authority. They cover the managed operation set, rule shapes, review requirements, resource ownership, organization changes and all three delegation policies.
 
+To reopen a conversation, call `run_authorized` with `ReadConversation(session)`. The trusted store loads the exact session, organization, current owner and authenticated actor. A direct owner needs no matching rule. The managed check preserves the resolved owner and records `Allow` with `Unmatched([])` in that case. This distinguishes personal access from a match in the saved rule list. An explicit denial closes the view and a required review stays pending. A revoked caller, another tenant or an agent path cannot use this personal exception.
+
+A conversation callback must select only what the person sent or was shown. Check current access to each source in the store. The [conversation view example](https://github.com/TrustBound/dream_agent/blob/1.0.0/test/sql/conversation_view.sql) uses a harness record of prior delivery and omits private work, unavailable bodies and revoked sources. Resolve ownership from trusted records, including the represented person for a stand-in and current sponsors for an independent agent.
+
+Check `ReadRuns(agent)` separately for journal entries, including steps, tool input and results. It always needs a matching rule. Check `ReadDiagnostics(agent)` separately for private developer data. A conversation grant cannot open a journal, and journal access cannot reopen another person's conversation.
+
 For a tool, check the bound tool and any applicable server. Recheck all required permissions at dispatch, including `Dispatch` for the exact intended action and revision. Confirm the effective approval, current ownership and other admission conditions in that transaction. Commit only local dispatch state. Keep the external call outside the database transaction and enforce business preconditions at the destination.
 
 <a id="helper-questions"></a>
