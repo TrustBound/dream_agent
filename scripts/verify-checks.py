@@ -184,6 +184,15 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a root request submitted for model sampling",
+                          'fn(request: RootRequest, policy: Sampling(Nil, Nil)) { run_sampling(request, policy) }',
+                          ["Type mismatch", "RootRequest", "SamplingRequest"],
+                          "import dream_agent/mcp.{type RootRequest, type Sampling, run_sampling}")
+        expect_type_error(copy, "a model request submitted for sandbox roots",
+                          'fn(request: SamplingRequest, space: Session(Nil, List(String)), op: Request(Nil)) { run_roots(request, space, op) }',
+                          ["Type mismatch", "RootRequest", "SamplingRequest"],
+                          "import dream_agent/mcp.{type SamplingRequest, run_roots}\n"
+                          "import dream_agent/sandbox.{type Session, type Request}")
         expect_type_error(copy, "a wire ID substituted for an elicitation handle",
                           'save_legacy_answer(TextId("request"), Decline)',
                           ["Type mismatch", "Elicitation", "RpcId"],

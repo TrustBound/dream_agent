@@ -1,30 +1,47 @@
 //// Correlation through the public wire and monitor interfaces.
 
+import dream_access.{Actor, ForPerson, Principal}
+import dream_agent/action.{AttemptId}
+import dream_agent/anthropic_test.{request as model_input}
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/failure.{
   type McpFailure, ConnectionLost, DiscoveryConflict, InvalidDocument,
-  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidPacket, PostFailed,
-  PostInterrupted, RejectedPost, RemoteFailure, RepeatedMember,
-  ResponseUnreadable, ReusedRequest, StreamBroken, UnmatchedResponse,
-  WrongResponse,
+  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidPacket,
+  OperationDenied, PostFailed, PostInterrupted, RejectedPost, RemoteFailure,
+  RepeatedMember, ResponseUnreadable, ReusedRequest, StreamBroken,
+  UnmatchedResponse, WrongResponse,
 }
-import dream_agent/identity.{type RpcId, IntegerId, TextId}
+import dream_agent/identity.{type RpcId, IntegerId, RunId, TextId}
+import dream_agent/limit.{Reservation}
 import dream_agent/mcp.{
   type Answer, type Discovery, type HttpResponse, type HttpTransport,
-  type Incoming, type Outbound, type Pending, type Session, type Transport,
-  Accept, Call, Cancel, Decline, Discovering, Discovery, ElicitationModes,
-  ElicitationRequested, HttpResponse, HttpTransport, Inconclusive, Initializing,
-  InvalidDiscovery, InvalidInitialization, InvalidOffer, Legacy, LegacyHandshake,
-  Matched, Modern, ModernRejected, Notification, PeerRequest, Post, PostNotice,
-  Primed, Undiscovered, VersionRequired, start_request,
+  type Incoming, type Outbound, type Pending, type RootRequest, type Session,
+  type Transport, Accept, Call, Cancel, Decline, Discovering, Discovery,
+  ElicitationModes, ElicitationRequested, HttpResponse, HttpTransport,
+  Inconclusive, Initializing, InvalidDiscovery, InvalidInitialization,
+  InvalidOffer, Legacy, LegacyHandshake, Matched, Modern, ModernRejected,
+  Notification, PeerRequest, Post, PostNotice, Primed, RootsRequested, Sampled,
+  Sampling, SamplingRequested, Undiscovered, VersionRequired, Withheld,
+  start_request,
 }
+import dream_agent/message.{UserMessage, UserText}
+import dream_agent/mock_model.{Closed, Exchange, Received, create_text_reply}
 import dream_agent/outcome.{McpFailed}
+import dream_agent/provider.{
+  Admission, BudgetEntry, BudgetRefused, ModelAttempt, ModelReceived,
+  ModelRequest, Recorded,
+}
+import dream_agent/sandbox.{
+  type Sandbox, Request, Sandbox, Scope, start_session, stop_session,
+}
+import dream_agent/usage.{Usage}
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable,
 }
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
+import dream_uuid.{nil}
 import gleam/dict.{from_list, new}
 import gleam/dynamic.{int, string}
 import gleam/dynamic/decode.{DecodeError, dynamic}
@@ -35,14 +52,363 @@ import gleam/erlang/process.{
 import gleam/json.{object, parse as parse_json, string as json_string}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{is_error}
+import script_support.{load_script_events}
+import snippets/adapter.{capabilities}
+import snippets/finish_fixture.{finish_fixture}
 import snippets/mcp_discovery.{probe_server, read_protocol}
 import snippets/mcp_legacy.{answer_peer, expects_reply, initialize_peer}
 import snippets/mcp_post.{read_document, send_request}
 import snippets/mcp_request.{start_ping}
 import snippets/mcp_transport.{accept_document, close_transport, open_transport}
+import snippets/peer_callbacks.{sample_model, share_paths}
+import snippets/scenario.{scenario}
+import snippets/scripted_model.{scripted_model}
 
 pub fn tests() -> TestSuite {
   describe("MCP connection", [
+    it("refuse callbacks the client did not advertise", fn() {
+      // Arrange
+      let #(_session, transport, wire) = open_initialized()
+      let _notice = receive_forever(wire)
+      // Act
+      let actual = #(
+        is_error(load_roots(transport)),
+        is_error(load_sampling(transport)),
+      )
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(True, True))
+      |> or_fail_with(
+        "Expected the negotiated callback to refuse callbacks the client did not advertise",
+      )
+    }),
+    it("reject sampling with missing parameters", fn() {
+      // Arrange
+      let #(transport, _wire) = open_callbacks()
+      // Act
+      let actual =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"sampling/createMessage\"}",
+        )
+        |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the negotiated callback to reject sampling with missing parameters",
+      )
+    }),
+    it("return only the selected sandbox roots", fn() {
+      // Arrange
+      let #(transport, wire) = open_callbacks()
+      let assert Ok(RootsRequested(request)) = load_roots(transport)
+      // Act
+
+      let assert Ok(Nil) = share_selected(request, ["file:///work"], True)
+      let assert Error(_) = share_selected(request, ["file:///other"], True)
+      let assert Error(_) = load_roots(transport)
+      let actual = read_document(receive_forever(wire))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        IntegerId(20),
+        "{\"jsonrpc\":\"2.0\",\"id\":20,\"result\":{\"roots\":[{\"uri\":\"file:///work\"}]}}",
+      ))
+      |> or_fail_with(
+        "Expected the negotiated callback to return only the selected sandbox roots",
+      )
+    }),
+    it("honor a sandbox denial", fn() {
+      // Arrange
+      let #(transport, _wire) = open_callbacks()
+      let assert Ok(RootsRequested(request)) = load_roots(transport)
+      // Act
+      let actual =
+        share_selected(request, ["file:///private"], False) |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the negotiated callback to honor a sandbox denial",
+      )
+    }),
+    it("refuse a non-file root", fn() {
+      // Arrange
+      let #(transport, _wire) = open_callbacks()
+      let assert Ok(RootsRequested(request)) = load_roots(transport)
+      // Act
+      let actual =
+        share_selected(request, ["https://example.org"], True) |> is_error
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the negotiated callback to refuse a non-file root",
+      )
+    }),
+    it("check permission before model admission", fn() {
+      // Arrange
+      let #(transport, _wire) = open_callbacks()
+      let assert Ok(SamplingRequested(request)) = load_sampling(transport)
+      let input =
+        ModelRequest(
+          ..model_input([UserMessage([UserText("Hello")])]),
+          model: scripted_model(),
+        )
+      let attempt = ModelAttempt(AttemptId(nil), input)
+      let fault = Invalid("Denied", cause(InvalidEnvelope))
+      let events = new_subject()
+      let response =
+        create_text_reply(
+          "private",
+          message_id: "result",
+          usage: Usage(1, 2, 3, 4, 1, 1),
+        )
+      let #(script, provider) =
+        scenario([Exchange(input, Ok(response))], events, fn(_) {
+          capabilities()
+        })
+      let control =
+        Admission(
+          fn(_) { Ok(Nil) },
+          fn(_, _) { Ok([BudgetEntry("run", Reservation)]) },
+          fn(_, _, _) { Ok(Nil) },
+        )
+      let plan =
+        Sampling(fn(_) { Ok(attempt) }, provider, control, new_subject(), fn(_) {
+          Ok(
+            from_list([
+              #("model", json_string("approved")),
+              #("role", json_string("assistant")),
+              #(
+                "content",
+                object([
+                  #("type", json_string("text")),
+                  #("text", json_string("reviewed")),
+                ]),
+              ),
+            ]),
+          )
+        })
+      let selected = Sampling(..plan, authorize: fn(_) { Error(fault) })
+      // Act
+      let assert Error(_) = sample_model(request, selected)
+      let assert Error(_) = sample_model(request, selected)
+      finish_fixture(script)
+      let actual = load_script_events(events)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal([Closed([Exchange(input, Ok(response))])])
+      |> or_fail_with(
+        "Expected the negotiated callback to check permission before model admission",
+      )
+    }),
+    it("keep a budget refusal out of the provider", fn() {
+      // Arrange
+      let #(transport, _wire) = open_callbacks()
+      let assert Ok(SamplingRequested(request)) = load_sampling(transport)
+      let input =
+        ModelRequest(
+          ..model_input([UserMessage([UserText("Hello")])]),
+          model: scripted_model(),
+        )
+      let attempt = ModelAttempt(AttemptId(nil), input)
+      let fault = Invalid("Denied", cause(InvalidEnvelope))
+      let events = new_subject()
+      let response =
+        create_text_reply(
+          "private",
+          message_id: "result",
+          usage: Usage(1, 2, 3, 4, 1, 1),
+        )
+      let #(script, provider) =
+        scenario([Exchange(input, Ok(response))], events, fn(_) {
+          capabilities()
+        })
+      let control =
+        Admission(
+          fn(_) { Ok(Nil) },
+          fn(_, _) { Ok([BudgetEntry("run", Reservation)]) },
+          fn(_, _, _) { Ok(Nil) },
+        )
+      let plan =
+        Sampling(fn(_) { Ok(attempt) }, provider, control, new_subject(), fn(_) {
+          Ok(
+            from_list([
+              #("model", json_string("approved")),
+              #("role", json_string("assistant")),
+              #(
+                "content",
+                object([
+                  #("type", json_string("text")),
+                  #("text", json_string("reviewed")),
+                ]),
+              ),
+            ]),
+          )
+        })
+      let selected =
+        Sampling(
+          ..plan,
+          admission: Admission(..control, admit: fn(_, _) { Error(fault) }),
+        )
+      // Act
+      let assert Ok(Withheld(Recorded(BudgetRefused(_)))) =
+        sample_model(request, selected)
+      let assert Error(_) = sample_model(request, selected)
+      finish_fixture(script)
+      let actual = load_script_events(events)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal([Closed([Exchange(input, Ok(response))])])
+      |> or_fail_with(
+        "Expected the negotiated callback to keep a budget refusal out of the provider",
+      )
+    }),
+    it("keep an unreviewed provider receipt private", fn() {
+      // Arrange
+      let #(transport, _wire) = open_callbacks()
+      let assert Ok(SamplingRequested(request)) = load_sampling(transport)
+      let input =
+        ModelRequest(
+          ..model_input([UserMessage([UserText("Hello")])]),
+          model: scripted_model(),
+        )
+      let attempt = ModelAttempt(AttemptId(nil), input)
+      let fault = Invalid("Denied", cause(InvalidEnvelope))
+      let events = new_subject()
+      let response =
+        create_text_reply(
+          "private",
+          message_id: "result",
+          usage: Usage(1, 2, 3, 4, 1, 1),
+        )
+      let #(script, provider) =
+        scenario([Exchange(input, Ok(response))], events, fn(_) {
+          capabilities()
+        })
+      let control =
+        Admission(
+          fn(_) { Ok(Nil) },
+          fn(_, _) { Ok([BudgetEntry("run", Reservation)]) },
+          fn(_, _, _) { Ok(Nil) },
+        )
+      let plan =
+        Sampling(fn(_) { Ok(attempt) }, provider, control, new_subject(), fn(_) {
+          Ok(
+            from_list([
+              #("model", json_string("approved")),
+              #("role", json_string("assistant")),
+              #(
+                "content",
+                object([
+                  #("type", json_string("text")),
+                  #("text", json_string("reviewed")),
+                ]),
+              ),
+            ]),
+          )
+        })
+      let selected = Sampling(..plan, release: fn(_) { Error(fault) })
+      // Act
+      let assert Ok(Sampled(Recorded(ModelReceived(_, _)), Error(_))) =
+        sample_model(request, selected)
+      let assert Error(_) = sample_model(request, selected)
+      finish_fixture(script)
+      let actual = load_script_events(events)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal([Received(input), Closed([])])
+      |> or_fail_with(
+        "Expected the negotiated callback to keep an unreviewed provider receipt private",
+      )
+    }),
+    it("send a reviewed response through its original connection", fn() {
+      // Arrange
+      let #(transport, wire) = open_callbacks()
+      let assert Ok(SamplingRequested(request)) = load_sampling(transport)
+      let input =
+        ModelRequest(
+          ..model_input([UserMessage([UserText("Hello")])]),
+          model: scripted_model(),
+        )
+      let attempt = ModelAttempt(AttemptId(nil), input)
+      let _fault = Invalid("Denied", cause(InvalidEnvelope))
+      let events = new_subject()
+      let response =
+        create_text_reply(
+          "private",
+          message_id: "result",
+          usage: Usage(1, 2, 3, 4, 1, 1),
+        )
+      let #(script, provider) =
+        scenario([Exchange(input, Ok(response))], events, fn(_) {
+          capabilities()
+        })
+      let control =
+        Admission(
+          fn(_) { Ok(Nil) },
+          fn(_, _) { Ok([BudgetEntry("run", Reservation)]) },
+          fn(_, _, _) { Ok(Nil) },
+        )
+      let plan =
+        Sampling(fn(_) { Ok(attempt) }, provider, control, new_subject(), fn(_) {
+          Ok(
+            from_list([
+              #("model", json_string("approved")),
+              #("role", json_string("assistant")),
+              #(
+                "content",
+                object([
+                  #("type", json_string("text")),
+                  #("text", json_string("reviewed")),
+                ]),
+              ),
+            ]),
+          )
+        })
+      let selected = plan
+      // Act
+      let assert Ok(Sampled(Recorded(ModelReceived(_, _)), Ok(Nil))) =
+        sample_model(request, selected)
+      let assert Error(_) = sample_model(request, selected)
+      finish_fixture(script)
+      let actual = load_script_events(events)
+      let assert #(IntegerId(21), document) =
+        read_document(receive_forever(wire))
+      let assert Ok(expected) =
+        parse_json(
+          "{\"jsonrpc\":\"2.0\",\"id\":21,\"result\":{\"model\":\"approved\",\"role\":\"assistant\",\"content\":{\"type\":\"text\",\"text\":\"reviewed\"}}}",
+          dynamic,
+        )
+      let assert Ok(decoded) = parse_json(document, dynamic)
+      let assert True = decoded == expected
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal([Received(input), Closed([])])
+      |> or_fail_with(
+        "Expected the negotiated callback to send a reviewed response through its original connection",
+      )
+    }),
     it("send initialization before allowing a legacy decision", fn() {
       // Arrange
       let #(session, transport, wire) = open_legacy()
@@ -3594,4 +3960,71 @@ fn load_question(transport: Transport) -> Result(Incoming, Error(AgentError)) {
     transport,
     "{\"jsonrpc\":\"2.0\",\"id\":\"check\",\"method\":\"elicitation/create\",\"params\":{\"message\":\"Confirm\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}}}",
   )
+}
+
+fn open_callbacks() -> #(Transport, Subject(Outbound)) {
+  let #(session, transport, wire) = open_legacy()
+  let client =
+    Discovery(
+      ..build_client(),
+      capabilities: from_list([
+        #("roots", object([])),
+        #("sampling", object([])),
+      ]),
+    )
+  let pending = initialize_peer(session, client)
+  let _sent = receive_forever(wire)
+  let assert Ok(Matched(IntegerId(8))) =
+    accept_document(
+      transport,
+      "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"protocolVersion\":\"2025-11-25\",\"serverInfo\":{\"name\":\"catalog\",\"version\":\"1\"},\"capabilities\":{}}}",
+    )
+  let assert Ok(_) = load_answer(pending)
+  let _notice = receive_forever(wire)
+  #(transport, wire)
+}
+
+fn load_roots(transport: Transport) -> Result(Incoming, Error(AgentError)) {
+  accept_document(
+    transport,
+    "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"roots/list\"}",
+  )
+}
+
+fn load_sampling(transport: Transport) -> Result(Incoming, Error(AgentError)) {
+  accept_document(
+    transport,
+    "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"sampling/createMessage\",\"params\":{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"Hello\"}}],\"maxTokens\":50}}",
+  )
+}
+
+fn select_workspace(
+  paths: List(String),
+) -> Sandbox(List(String), List(String), Bool, List(String)) {
+  Sandbox(
+    paths,
+    fn(settings, _) { Ok(settings) },
+    fn(_, _, allowed) {
+      case allowed {
+        True -> Ok(Nil)
+        False -> Error(OperationDenied("private"))
+      }
+    },
+    fn(resource, _, _) { Ok(resource) },
+    fn(_) { Ok(Nil) },
+  )
+}
+
+fn share_selected(
+  request: RootRequest,
+  paths: List(String),
+  allowed: Bool,
+) -> Result(Nil, Error(AgentError)) {
+  let assert Ok(workspace) =
+    start_session(select_workspace(paths), scope: Scope("red", RunId(nil)))
+  let actor = Actor(ForPerson(Principal("lee", "red", [])), [])
+  let result =
+    share_paths(request, workspace, Request(RunId(nil), actor, allowed))
+  let assert Ok(Nil) = stop_session(workspace)
+  result
 }
