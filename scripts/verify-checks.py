@@ -124,6 +124,14 @@ def main():
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.start_run(execution.create_request(agent: helper), commands, by: Principal("lee", "lab", [])) }',
                           ["Type mismatch", "RunRequest", "RequestDraft"], command_imports)
+        expect_type_error(copy, "a model name substituted for a judge model",
+                          'judge(name: "clarity", model: "model", rubric: "Explain why")',
+                          ["Type mismatch", "Model", "String"],
+                          "import dream_agent/evaluation.{judge}")
+        expect_type_error(copy, "a judge score without a reason",
+                          'Scored(False)',
+                          ["Type mismatch", "Score", "Bool"],
+                          "import dream_agent/evaluation.{Scored}")
         expect_type_error(copy, "recipient names substituted for principals",
                           'execution.create_request(agent: helper) |> execution.set_input("hello") '
                           '|> execution.set_readers(["lee"])',
