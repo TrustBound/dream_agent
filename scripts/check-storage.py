@@ -766,6 +766,7 @@ def check_schema(psql, env):
     check_timer_races(psql, env, support)
     check_lease_renewal(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_assignment.sql").read_text())
+    execute(support + (ROOT / "test/sql/decision_audit.sql").read_text())
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
     check_protected_outputs(psql, env, support)
     check_model_step(psql, env, support)

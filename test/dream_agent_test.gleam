@@ -7,6 +7,7 @@ import dream_agent/agent_test
 import dream_agent/anthropic_schema_test
 import dream_agent/anthropic_stream_test
 import dream_agent/anthropic_test
+import dream_agent/audit_test
 import dream_agent/authorization_test
 import dream_agent/batch_test
 import dream_agent/bedrock_claude_test
@@ -84,6 +85,7 @@ pub fn main() {
     exposure_test.tests(),
     decision_test.tests(),
     driver_test.tests(),
+    audit_test.tests(),
     authorization_test.tests(),
     batch_test.tests(),
     event_test.tests(),

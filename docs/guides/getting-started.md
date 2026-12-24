@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit)
 
 <a id="usage"></a>
 
@@ -3741,3 +3741,33 @@ Apply migration 24. The trusted driver calls `agent_renew_tree` with the organiz
 Bind the duration as an exact PostgreSQL `numeric` count of elapsed microseconds. The count must be positive and whole, and the expiry must fit a finite PostgreSQL timestamp. Preserve the exact value through the driver. A floating-point conversion can lose microseconds before PostgreSQL sees the request. An invalid duration raises SQLSTATE `22023`.
 
 PostgreSQL locks the tree and then reads its clock. The new expiry is that observation plus the requested duration, even across daylight-saving changes. A missing tree, wrong owner, stale generation or expired lease raises SQLSTATE `55000`. Stop driving the tree if renewal fails. Use the returned expiry only after commit. A renewal cannot revive expired ownership. The driver schedules renewal separately.
+
+<a id="decision-audit"></a>
+
+## Decision audit
+
+Use `load_audit_records` with the decision identity, a trusted `AuditStore` and the authenticated reader. The result is private. Permission to submit or approve a proposal does not by itself authorize a read of the audit history.
+
+### Inspect a decision history <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/decision_history.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/audit.{type AuditRecord, type AuditStore, load_audit_records}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type DecisionId}
+import dream_errors.{type Error}
+
+pub fn inspect_decision(
+  id: DecisionId,
+  store: AuditStore(connection, detail),
+  reader: Principal,
+) -> Result(List(AuditRecord(detail)), Error(AgentError)) {
+  load_audit_records(id, store, by: reader)
+}
+```
+
+In the store, check the reader's current grants, organization and visibility for each source in the read query. Deny unauthorized reads before returning facts or content. An allowed empty history is a successful empty list. Retain the original positions in decision order. The library checks returned decision, run and organization identities, including the scope of each authorization record. A mismatched result fails as a whole.
+
+For PostgreSQL, use the organization and decision ID to locate `agent_decision_records` and join `agent_audit` by organization, run and event identity. Load historical checks from the trusted source using the recorded authority reference and event identity. Each `RuleCheck` carries the saved snapshot identity and the Dream Access evaluation that includes the actor, path, operation, verdict and decisive basis. An original rule position belongs to that snapshot. Never evaluate the current rule list to infer a historical verdict. Keep the effective action on the event. For a refused submission, carry its separate requested action in `Refused` and match approval evidence to that submission. This preserves both revisions if they differ.
+
+Keep any removable detail in separately authorized storage. Use `None` for an event with no detail, `Some(Available(value))` for available content and `Some(Removed)` when the associated body was deleted. An absent body must not erase the event or disclose protected source data. See the [scoped read fixture](https://github.com/TrustBound/dream_agent/blob/1.0.0/test/sql/decision_audit.sql) for a transaction with application-owned reader grants and rule evidence.
