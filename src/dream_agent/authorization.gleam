@@ -3,10 +3,12 @@
 
 import dream_access.{
   type Actor, type Approval, type AuditRecord, type Rules, type Verdict, Action,
-  Allow, Ask, AuditRecord, Deny, InvalidScope, Outstanding, authorize_with_audit,
+  Actor, Allow, Ask, AuditRecord, Deny, ForPerson, InvalidScope, Outstanding,
+  Unmatched, authorize_with_audit,
 }
 import dream_agent/access.{
-  type Operation, type ToolBinding, CallTool, get_tool, get_tool_ref,
+  type Operation, type ToolBinding, CallTool, ReadConversation, get_tool,
+  get_tool_ref,
 }
 import dream_agent/action.{type ActionRevision}
 import dream_agent/error.{type AgentError}
@@ -239,6 +241,11 @@ pub fn apply_mode(proposal: ToolDecision, mode mode: Mode) -> ModeResult {
 /// save evidence stops the operation. Commit a refusal as an audited outcome.
 /// Do not perform external effects from the transaction callback.
 ///
+/// A direct owner may reopen a conversation without a matching rule. Audit
+/// this as Allow with Unmatched and the resolved owner. An applicable denial
+/// or review still applies. Return only items this person sent or was shown,
+/// subject to current source access. Check ReadRuns separately for journals.
+///
 /// ### Check access at dispatch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
 /// ```gleam
@@ -319,9 +326,30 @@ fn authorize_operation(
 ) -> AuditRecord(Operation) {
   let action = Action(operation, authority.organization, authority.owner)
   case authority {
-    Current(actor, _, _, rules) -> authorize_with_audit(rules, actor, action)
+    Current(actor, _, _, rules) ->
+      authorize_with_audit(rules, actor, action) |> apply_ownership
     Inactive(actor, _, _, reason) ->
       AuditRecord(actor, action, Deny(reason), InvalidScope)
+  }
+}
+
+// The only implicit read is the signed-in person's own conversation.
+// Unmatched preserves the absence of a rule in the recorded snapshot.
+// Invalid scope, delegated actors and explicit refusals cannot qualify.
+fn apply_ownership(record: AuditRecord(Operation)) -> AuditRecord(Operation) {
+  case
+    record.action.operation,
+    record.actor,
+    record.basis,
+    record.action.owner
+  {
+    ReadConversation(_),
+      Actor(ForPerson(person), []),
+      Unmatched([]),
+      Some(owner)
+      if person.id == owner && person.organization == record.action.organization
+    -> AuditRecord(..record, verdict: Allow)
+    _, _, _, _ -> record
   }
 }
 

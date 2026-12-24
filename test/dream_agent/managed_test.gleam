@@ -3,10 +3,11 @@
 import dream_access.{
   type Actor, type AuditRecord, type Principal, type Rules, Action, Actor, Allow,
   Ask, AuditRecord, Deny, ForPerson, GrantId, InvalidScope, MatchedRule,
-  Principal, StandingInFor, add_approval, allow, anyone, ask, authorize_action,
-  create_agent_ref, permission, role, rules, through,
+  Principal, StandingInFor, Unmatched, add_approval, allow, anyone, ask,
+  authorize_action, create_agent_ref, deny, owner, permission, role, rules,
+  through,
 }
-import dream_agent/access.{type Operation, Dispatch}
+import dream_agent/access.{type Operation, Dispatch, ReadConversation, ReadRuns}
 import dream_agent/access_test.{operations}
 import dream_agent/action.{ActionRef, ActionRevision}
 import dream_agent/authorization.{
@@ -14,6 +15,7 @@ import dream_agent/authorization.{
   Applied, Current, Inactive, ManagedStore, ReviewRequired, run_authorized,
 }
 import dream_agent/error.{type AgentError, AgentError}
+import dream_agent/identity.{SessionId}
 import dream_agent/outcome.{OwnershipLost}
 import dream_errors.{type Error, Conflict}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -61,6 +63,199 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "Expected the exact operation as the protected callback result",
       )
+    }),
+    it("record that the direct conversation owner needed no rule", fn() {
+      // Arrange
+      let store = personal(rules())
+      let operation = conversation()
+      let expected = [
+        Loaded(operation, "signed"),
+        Recorded(AuditRecord(
+          person(),
+          Action(operation, "red", Some("lee")),
+          Allow,
+          Unmatched([]),
+        )),
+        Changed(operation),
+      ]
+
+      // Act
+      let actual = observe_operation(store, operation)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(Applied(operation)), expected))
+      |> or_fail_with(
+        "Keep the resolved owner and the absence of a matching rule",
+      )
+    }),
+    it("keep the journal closed to the session owner without a rule", fn() {
+      // Arrange
+      let store = personal(rules())
+
+      // Act
+      let actual = execute(journal(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(AccessDenied("Add an allow rule for this authority and operation.")),
+      )
+      |> or_fail_with("Opening the conversation grants no journal rights")
+    }),
+    it("allow an owner to read a journal with a matching rule", fn() {
+      // Arrange
+      let store = personal(rules() |> allow(owner(), to: permission(journal())))
+
+      // Act
+      let actual = execute(journal(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Applied(journal())))
+      |> or_fail_with("The journal must apply its own rule")
+    }),
+    it(
+      "preserve a conversation denial even for an authorized journal reader",
+      fn() {
+        // Arrange
+        let policy =
+          rules()
+          |> allow(role("staff"), to: permission(journal()))
+          |> deny(owner(), to: permission(conversation()))
+        let store = personal(policy)
+        let assert Ok(Applied(_)) = execute(journal(), store)
+
+        // Act
+        let actual = execute(conversation(), store)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(AccessDenied("An explicit deny rule applies.")))
+        |> or_fail_with("A journal rule cannot bypass a conversation denial")
+      },
+    ),
+    it("retain a conversation owner's explicit review requirement", fn() {
+      // Arrange
+      let review = ask(answered_by: role("reviewer"))
+      let entry = permission(conversation()) |> add_approval(review)
+      let store = personal(rules() |> allow(owner(), to: entry))
+
+      // Act
+      let actual = execute(conversation(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ReviewRequired(review)))
+      |> or_fail_with("Ownership cannot skip an explicit review")
+    }),
+    it(
+      "keep another person's conversation closed even to a journal reader",
+      fn() {
+        // Arrange
+        let policy = rules() |> allow(role("staff"), to: permission(journal()))
+        let store = create_store(Current(person(), "red", Some("sam"), policy))
+
+        // Act
+        let actual = execute(conversation(), store)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(AccessDenied("Add an allow rule for this authority and operation.")),
+        )
+        |> or_fail_with("A journal rule cannot provide missing ownership")
+      },
+    ),
+    it("keep an owner-only journal rule out of another person's run", fn() {
+      // Arrange
+      let policy = rules() |> allow(owner(), to: permission(journal()))
+      let store = create_store(Current(person(), "red", Some("sam"), policy))
+
+      // Act
+      let actual = execute(journal(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(AccessDenied("Add an allow rule for this authority and operation.")),
+      )
+      |> or_fail_with("Resolve each resource owner before applying a rule")
+    }),
+    it("reject the same owner identifier in another organization", fn() {
+      // Arrange
+      let store = create_store(Current(person(), "blue", Some("lee"), rules()))
+
+      // Act
+      let actual = execute(conversation(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(AccessDenied("Supply current authority for this organization.")),
+      )
+      |> or_fail_with("An invalid scope never invokes owner access")
+    }),
+    it("reject an inactive conversation owner", fn() {
+      // Arrange
+      let store =
+        create_store(Inactive(
+          person(),
+          "red",
+          Some("lee"),
+          "Membership removed",
+        ))
+
+      // Act
+      let actual = execute(conversation(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AccessDenied("Membership removed")))
+      |> or_fail_with("Revocation must survive a matching identity")
+    }),
+    it("require delegated permission to reopen a person's conversation", fn() {
+      // Arrange
+      let actor = Actor(ForPerson(member()), [create_agent_ref(nil)])
+      let store = create_store(Current(actor, "red", Some("lee"), rules()))
+
+      // Act
+      let actual = execute(conversation(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(AccessDenied("Add an allow rule for this authority and operation.")),
+      )
+      |> or_fail_with("The agent cannot borrow a direct personal exception")
+    }),
+    it("apply a conversation grant without expanding journal access", fn() {
+      // Arrange
+      let policy =
+        rules() |> allow(role("staff"), to: permission(conversation()))
+      let store = create_store(Current(person(), "red", Some("sam"), policy))
+      let assert Ok(Applied(_)) = execute(conversation(), store)
+
+      // Act
+      let actual = execute(journal(), store)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(AccessDenied("Add an allow rule for this authority and operation.")),
+      )
+      |> or_fail_with("The conversation grant must not apply to the journal")
     }),
     it("record the exact caller path, target and rule before dispatch", fn() {
       // Arrange
@@ -248,6 +443,18 @@ fn person() -> Actor {
   Actor(ForPerson(member()), [])
 }
 
+fn conversation() -> Operation {
+  ReadConversation(SessionId(nil))
+}
+
+fn journal() -> Operation {
+  ReadRuns(create_agent_ref(nil))
+}
+
+fn personal(policy: Rules(Operation)) -> Store {
+  create_store(Current(person(), "red", Some("lee"), policy))
+}
+
 fn dispatch() -> Operation {
   Dispatch(ActionRef(nil), ActionRevision(max))
 }
@@ -294,6 +501,17 @@ fn observe(store: Store) -> #(Response, List(Trace)) {
       revision: ActionRevision(max),
       by: "signed",
     )
+  collect_result(result, store)
+}
+
+fn observe_operation(
+  store: Store,
+  operation: Operation,
+) -> #(Response, List(Trace)) {
+  collect_result(execute(operation, store), store)
+}
+
+fn collect_result(result: Response, store: Store) -> #(Response, List(Trace)) {
   let events = store.transaction.events
   send(events, Finished)
   #(result, collect(events, []))
