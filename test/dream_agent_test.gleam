@@ -51,6 +51,7 @@ import dream_agent/rate_test
 import dream_agent/recorder_test
 import dream_agent/recovery_test
 import dream_agent/replay_test
+import dream_agent/rule_test
 import dream_agent/runtime_test
 import dream_agent/schema_test.{reading}
 import dream_agent/scripted_loop_test
@@ -124,6 +125,7 @@ pub fn main() {
     recorder_test.tests(),
     recovery_test.tests(),
     replay_test.tests(),
+    rule_test.tests(),
     runtime_test.tests(),
     schema_test.tests(),
     reading(),

@@ -1,12 +1,12 @@
 //// Shared execution and decision values. Finishing execution says nothing
 //// about whether an evaluator has checked the goal or judged it achieved.
 
-import dream_access.{type AgentRef}
+import dream_access.{type AgentRef, type RuleFault}
 import dream_agent/failure.{
   type ConfigFault, type IsolationFault, type MigrationFault,
   type ProviderFailure, type SchemaFault,
 }
-import dream_agent/identity.{type DecisionId, type RunId}
+import dream_agent/identity.{type DecisionId, type RuleId, type RunId}
 import dream_agent/limit.{type BudgetScope, type Limit}
 import gleam/dynamic.{type Dynamic}
 import gleam/json.{type DecodeError, type Json}
@@ -191,6 +191,14 @@ pub type Reason {
   StoredOutputInvalid(DecodeError)
   /// Invalid journal message.
   MessageInvalid(DecodeError)
+  /// A rule could not be encoded or restored with the trusted names.
+  InvalidRule(RuleId, RuleFault)
+  /// An existing name resolved to a different typed operation or matcher.
+  RuleBindingChanged(RuleId)
+  /// A loaded editor or rule came from a different scope.
+  RuleScopeMismatch
+  /// A requested edit requires an existing scoped entry.
+  RuleNotFound(RuleId)
   /// Run not found.
   RunNotFound
   /// Decision not found.

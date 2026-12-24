@@ -124,6 +124,17 @@ def main():
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.start_run(execution.create_request(agent: helper), commands, by: Principal("lee", "lab", [])) }',
                           ["Type mismatch", "RunRequest", "RequestDraft"], command_imports)
+        expect_type_error(copy, "a run identifier used to delete a saved rule",
+                          'fn(source: OrganizationRules(Nil)) { '
+                          'delete_rule(RunId(nil), source, by: Principal("lee", "lab", [])) }',
+                          ["Type mismatch", "RuleId", "RunId"],
+                          "import dream_agent/rule.{type OrganizationRules, delete_rule}\n"
+                          "import dream_agent/identity.{RunId}")
+        expect_type_error(copy, "an organization string used as a rule editor",
+                          'fn(rule: Rule, source: OrganizationRules(Nil)) { '
+                          'save_rule(rule, source, by: "lab") }',
+                          ["Type mismatch", "Principal", "String"],
+                          "import dream_agent/rule.{type OrganizationRules, type Rule, save_rule}")
         expect_type_error(copy, "a raw draft substituted for worker activity",
                           'fn(run: execution.Run, runtime: Runtime(Nil)) { '
                           'run_with_activity(run, runtime, path: "lead", doing: "draft", during: fn() { Nil }) }',

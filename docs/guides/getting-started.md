@@ -4165,6 +4165,82 @@ For PostgreSQL, apply migration 25. Bind the complete set as an array of `agent_
 
 Apply this condition before ranking results, aggregating, paging or changing rows. Each reader must qualify for that row. Ownership restrictions still require a matching audience. A missing reader or an empty array cannot admit a row. Never combine roles across readers or load separate result sets to compare in memory. The [PostgreSQL fixture](https://github.com/TrustBound/dream_agent/blob/1.0.0/test/sql/25_store_predicates.sql) exercises a ranked read and a bulk change.
 
+<a id="organization-rules"></a>
+
+## Organization rules
+
+Use this optional store to combine a policy in code with named entries saved by the organization. Register each matcher and operation in Dream Access. Give each immutable set of registrations a catalog UUID and retain the original bindings while any entry uses them. A changed registration under an old name must never reassign an existing grant or denial. Keep callbacks in the code policy.
+
+Create a fresh `RuleStore` for the authenticated transaction. Resolve current membership and base rules in `load_editor`. In the `load` callback of a managed operation, supply its current authority to `load_rule_authority`. In `read`, load every scoped row in rule ID order, resolving the original catalog of each from trusted storage. A missing catalog must fail the operation. Never pass a partial result. Bind the catalog and current membership to the same transaction as the protected action.
+
+### Rebuild a current organization policy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/current_rules.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/authorization.{type ManagedAuthority}
+import dream_agent/error.{type AgentError}
+import dream_agent/rule.{
+  type RuleCatalog, type RuleStore, load_rule_authority, organization_rules,
+}
+import dream_errors.{type Error}
+
+pub fn current_rules(
+  authority: ManagedAuthority,
+  store: RuleStore(transaction),
+  using catalog: RuleCatalog,
+) -> Result(ManagedAuthority, Error(AgentError)) {
+  let source = organization_rules(catalog, stored_in: store)
+  load_rule_authority(authority, source)
+}
+```
+
+The library verifies the scoped rows against both their original and current registrations. It rejects unknown names, changed agent bindings and retargeted operations. Entries append in declaration order within each row. The base policy retains its delegation mode. A stored mode is validated as part of the source and has no authority to configure the base. Matching denials win and required reviews remain outstanding. Save the snapshot identity with the audit basis so later edits cannot change its meaning.
+
+### Save a scoped denial <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/save_denial.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal, deny, permission, role, rules}
+import dream_agent/access.{Operate}
+import dream_agent/authorization.{type ManagedResult}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type RuleId}
+import dream_agent/rule.{type OrganizationRules, Rule, save_rule}
+import dream_errors.{type Error}
+
+pub fn save_denial(
+  id: RuleId,
+  source: OrganizationRules(transaction),
+  by person: Principal,
+) -> Result(ManagedResult(Nil), Error(AgentError)) {
+  let entries = rules() |> deny(role("editor"), to: permission(Operate))
+  save_rule(Rule(id, entries), source, by: person)
+}
+```
+
+Use a stable `RuleId` to replace a group of entries. Supply the authenticated editor in `by:`. Dream Agent checks `ChangeRules` against the existing policy, including any entry being removed. Save the attempted target and verdict through `record`. A refusal or pending review cannot invoke `apply`. For an allowed change, bind the exact edit to the authority record. Roll back on any error. Commit the audit and change together before exposing the result.
+
+### Remove an organization entry <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/delete_denial.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/authorization.{type ManagedResult}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type RuleId}
+import dream_agent/rule.{type OrganizationRules, delete_rule}
+import dream_errors.{type Error}
+
+pub fn delete_denial(
+  id: RuleId,
+  source: OrganizationRules(transaction),
+  by person: Principal,
+) -> Result(ManagedResult(Nil), Error(AgentError)) {
+  delete_rule(id, source, by: person)
+}
+```
+
+Install migration 29 for managed storage. Call `agent_use_organization` with the authenticated tenant, then `agent_lock_rules(true)` for edits or `agent_lock_rules(false)` for other protected actions. Keep that transaction open. Pass the returned snapshot to `agent_load_rules`. Read body and catalog ID from the same row. Preserve an empty set's guard so a first save also participates in locking.
+
+In the trusted writer only, map `SaveRule` to a save with the exact catalog and body, or `DeleteRule` to a delete with both fields null. Use `agent_apply_rule` with the same snapshot, authenticated actor and path, checked proposal, verdict, authority reference and a fresh event UUID. It writes the change event to `agent_audit` and advances the snapshot together. Map a missing deletion target to `RuleNotFound`. A stale snapshot invalidates the transaction. Protect the database credentials and direct table writes. Row security isolates organizations and the trusted adapter verifies current permission.
+
 <a id="managed-authority"></a>
 
 ## Managed authority
