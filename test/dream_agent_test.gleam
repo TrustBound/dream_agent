@@ -11,6 +11,7 @@ import dream_agent/bedrock_claude_test
 import dream_agent/bedrock_provider_test
 import dream_agent/bedrock_stream_test
 import dream_agent/bedrock_test
+import dream_agent/command_test
 import dream_agent/compaction_test
 import dream_agent/config_test
 import dream_agent/driver_test
@@ -60,6 +61,7 @@ pub fn main() {
     config_test.tests(),
     error_test.tests(),
     execution_test.tests(),
+    command_test.tests(),
     outcome_test.tests(),
     openai_test.tests(),
     openai_stream_test.tests(),

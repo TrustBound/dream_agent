@@ -8,6 +8,7 @@
 
 ### Added
 
+- Build typed run requests, start automatic or manual work and check committed snapshots before advancing.
 - Track run-tree and inherited budgets, count committed dispatches, and reconcile usage with explicit token and cost modes.
 - Validate tool arguments before admission and run protected batches with explicit read capacity, ordered writes and correlated dispositions.
 - Route typed run updates and developer diagnostics to separate subjects with current access checks and a single event origin.
