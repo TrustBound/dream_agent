@@ -2,14 +2,15 @@
 
 import dream_access.{type Principal, Principal}
 import dream_agent/action.{ActionRef, AttemptId}
+import dream_agent/agent.{agent}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/event.{
-  type AccessCheck, type Entry, type Update, AgentReported, AgentSpawned,
-  CheckedText, Cursor, DecisionClosed, DeliverEntry, DraftDelta, Entry, EventId,
-  EvidenceRecorded, FeedId, GoalAssessed, OpenFeed, RunFinished, RunStarted,
-  RunWaiting, StepFinished, ToolInputDelta, ToolReport,
+  type AccessCheck, type Entry, type Update, AgentReported, AgentSpawned, Cursor,
+  DecisionClosed, DeliverEntry, DraftDelta, Entry, EventId, EvidenceRecorded,
+  FeedId, GoalAssessed, OpenFeed, RunFinished, RunStarted, RunWaiting,
+  StepFinished, ToolInputDelta, ToolReport, create_checked_text,
 }
 import dream_agent/goal.{GoalRef}
 import dream_agent/identity.{DecisionId, RunId}
@@ -34,6 +35,7 @@ import gleam/erlang/process.{
 import gleam/option.{None, Some}
 import snippets/developer_diagnostics.{developer_diagnostics}
 import snippets/public_updates.{public_updates}
+import snippets/read_display.{read_display}
 import snippets/route_event.{route_event}
 
 pub fn tests() -> TestSuite {
@@ -134,7 +136,7 @@ pub fn tests() -> TestSuite {
     }),
     it("carry a reviewed text update", fn() {
       // Arrange
-      let payload = CheckedText("approved")
+      let payload = create_release("approved")
 
       // Act
       let actual = send_update(payload)
@@ -144,6 +146,46 @@ pub fn tests() -> TestSuite {
       |> should
       |> be_equal(entry(payload))
       |> or_fail_with("Expected the operation to carry a reviewed text update")
+    }),
+    it("recover the exact checked display value after delivery", fn() {
+      // Arrange
+      let delivered = send_update(create_release("Hello 👋\nReady"))
+
+      // Act
+      let actual = read_display(delivered.payload)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Some("Hello 👋\nReady"))
+      |> or_fail_with("The checked text must survive delivery intact")
+    }),
+    it("expose no display value from a progress label", fn() {
+      // Arrange
+      let delivered = send_update(RunStarted("assistant"))
+
+      // Act
+      let actual = read_display(delivered.payload)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(None)
+      |> or_fail_with("Progress metadata is separate from checked output")
+    }),
+    it("keep completed output out of the public disposition", fn() {
+      // Arrange
+      let status = outcome_to_summary(Completed(TextOutput("private")))
+      let delivered = send_update(RunFinished(status))
+
+      // Act
+      let actual = read_display(delivered.payload)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(None)
+      |> or_fail_with("Completion never authorizes the raw response")
     }),
     it("retain an authorized display label", fn() {
       // Arrange
@@ -485,7 +527,7 @@ fn refuse_update() {
   let inbox = new_subject()
   let assert Ok(subscription) =
     public_updates(feed(), revoked, by: reader(), to: inbox)
-  let result = route_event(subscription, entry(CheckedText("withdrawn")))
+  let result = route_event(subscription, entry(create_release("withdrawn")))
   send(inbox, entry(RunWaiting))
   #(result, receive_forever(inbox))
 }
@@ -508,7 +550,7 @@ fn foreign_feed() {
       Cursor(FeedId(max), 7),
       EventId(namespace_oid),
       RunId(nil),
-      CheckedText("other"),
+      create_release("other"),
     )
   let result = route_event(subscription, foreign)
   send(inbox, entry(RunWaiting))
@@ -540,9 +582,14 @@ fn replace_owner(name: Name(Entry(Update))) {
   let old = receive_forever(ready)
   let assert Ok(Nil) = register(self(), name)
   let inbox = named_subject(name)
-  let result = route_event(old, entry(CheckedText("private")))
+  let result = route_event(old, entry(create_release("private")))
   send(inbox, entry(RunWaiting))
   let message = receive_forever(inbox)
   let assert Ok(Nil) = unregister(name)
   #(result, message)
+}
+
+fn create_release(text: String) -> Update {
+  let assert Ok(update) = create_checked_text(agent(name: "display"), text)
+  update
 }

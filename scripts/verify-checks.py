@@ -361,6 +361,19 @@ def main():
             "type Update, type FeedId, type Cursor, type EventId, route_entry, start_updates}\n"
             "import gleam/erlang/process.{type Subject}"
         )
+        expect_type_error(copy, "unchecked text wrapped as a public update",
+                          'event.CheckedText("draft")',
+                          ["Type mismatch", "ReleasedText", "String"], event_imports)
+        expect_type_error(copy, "a forged checked display value",
+                          'event.ReleasedText("draft")',
+                          ["ReleasedText", "Use of private value"], event_imports)
+        expect_type_error(copy, "raw tool arguments used as a checked reply",
+                          'event.CheckedText(event.ToolInputDelta("call", "{}"))',
+                          ["Type mismatch", "ReleasedText", "Diagnostic"], event_imports)
+        expect_type_error(copy, "a terminal result used as a public disposition",
+                          'event.RunFinished(Completed(TextOutput("raw")))',
+                          ["Type mismatch", "ExecutionSummary", "Outcome"],
+                          event_imports + "\nimport dream_agent/outcome.{Completed, TextOutput}")
         expect_type_error(copy, "a diagnostic sent through a public subscription",
                           'fn(public: Subscription(Update), draft: Entry(Diagnostic)) { '
                           'route_entry(public, draft) }',

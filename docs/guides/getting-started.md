@@ -2811,9 +2811,25 @@ pub fn display_reply(
 
 Give each reader a subject for public updates and a separately authorized subject if they also need developer diagnostics. Keep raw drafts, arguments and tool reports on the diagnostic channel. Map an execution outcome with `outcome_to_summary` before creating `RunFinished`. A goal assessment is its own event.
 
-The harness chooses who receives the events. Supply trusted checks for `OpenFeed` and `DeliverEntry`. Resolve current access within the reader's organization at each check, including diagnostic permission on the private channel. Verify the originating run, every source and any display labels before sending. Use `create_checked_text` on the final authorized display value. Direct construction of `CheckedText` relies on the harness to have performed all checks. Use separate subjects for separate audiences. A named subject stays bound to the process that opened the subscription. Open a new subscription after a change of owner. A send cannot prove that a process received the entry.
+The harness chooses who receives the events. Supply trusted checks for `OpenFeed` and `DeliverEntry`. Resolve current access within the reader's organization at each check, including diagnostic permission on the private channel. Verify the originating run, every source and any display labels before sending. Use `create_checked_text` on the final authorized display value. The `CheckedText` payload is an opaque `ReleasedText`. It records that the selected checks passed. It does not authorize a reader or prove the sources are still available. Use separate subjects for separate audiences. A named subject stays bound to the process that opened the subscription. Open a new subscription after a change of owner. A send cannot prove that a process received the entry.
 
 Pass entries in committed order. For example, a parent and a child can each finish step 4. The envelope names the producing run once and retains the event ID and cursor assigned by the journal. A child ID in `AgentSpawned` names the newly created run. This local delivery helper sends the supplied entry. The store owns position allocation, durable replay and recovery.
+
+A consumer can read a checked display value with `get_text`. Use the summary for execution status. No public disposition contains raw output. Keep the original content references in the store and repeat the current release checks on replay. Never reuse a prior release as proof of present authority.
+
+### Read checked text from a public update <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/read_display.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/event.{type Update, CheckedText, get_text}
+import gleam/option.{type Option, None, Some}
+
+pub fn read_display(update: Update) -> Option(String) {
+  case update {
+    CheckedText(value) -> Some(get_text(value))
+    _ -> None
+  }
+}
+```
 
 ### Open a public update channel <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/public_updates.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 

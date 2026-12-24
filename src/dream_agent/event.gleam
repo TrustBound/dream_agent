@@ -49,13 +49,20 @@ pub type Entry(payload) {
   Entry(cursor: Cursor, id: EventId, run_id: RunId, payload: payload)
 }
 
+/// Text that passed the selected agent's output checks.
+/// Reader and source authorization remain separate at delivery time.
+pub opaque type ReleasedText {
+  /// Only the checked release path can wrap the original display value.
+  ReleasedText(value: String)
+}
+
 /// Public lifecycle facts. Check every field for this audience before
 /// delivery. Use only released text and approved display labels here.
 pub type Update {
   /// The authorized display name of the agent.
   RunStarted(agent: String)
   /// Text released by the harness after content and source checks.
-  CheckedText(text: String)
+  CheckedText(text: ReleasedText)
   /// A local step number is meaningful within its producing run.
   StepFinished(sequence: Int, kind: StepKind)
   /// Work has started. No proposed arguments are included.
@@ -151,7 +158,26 @@ pub fn create_checked_text(
   text: String,
 ) -> Result(Update, Error(AgentError)) {
   use Nil <- try(validate_content(agent, OutputText(text)))
-  Ok(CheckedText(text))
+  Ok(CheckedText(ReleasedText(text)))
+}
+
+/// Read the checked display value. Keep it within its authorized audience.
+///
+/// ### Read checked text from a public update <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/read_display.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/event.{type Update, CheckedText, get_text}
+/// import gleam/option.{type Option, None, Some}
+///
+/// pub fn read_display(update: Update) -> Option(String) {
+///   case update {
+///     CheckedText(value) -> Some(get_text(value))
+///     _ -> None
+///   }
+/// }
+/// ```
+pub fn get_text(text: ReleasedText) -> String {
+  text.value
 }
 
 /// Open a public channel for one authenticated reader. The trusted check
