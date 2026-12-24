@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Journal named and parallel children with `run_agent_step` and `run_parallel_steps`. Migration 30 preserves their identities across takeover. Handle `WorkflowFailed` in exhaustive matches and keep child failures intact.
 - Add scoped organization rules and audited changes with migration 29. Use `organization_rules`, `load_rule_authority`, `save_rule` and `delete_rule`. Exhaustive failure handlers need `InvalidRule`, `RuleBindingChanged`, `RuleScopeMismatch` and `RuleNotFound`.
 - Report worker activity with `run_with_activity`. Read local `LiveRun` snapshots through `get_live_runs` with current operator authority, audit and organization isolation.
 - Require opaque `ReleasedText` in `CheckedText`. Produce updates through `create_checked_text` and read the reviewed value with `get_text`.

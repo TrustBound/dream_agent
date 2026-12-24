@@ -1,9 +1,22 @@
 //// Machine-readable causes of definition, input and provider errors.
 
 import dream_access.{type ReviewPolicyRef}
+import dream_agent/replay.{type Access}
 import gleam/dynamic/decode.{type DecodeError as TypeError}
 import gleam/json.{type DecodeError}
 import gleam/option.{type Option}
+
+/// Workflow journal faults. A child's own error remains separate.
+pub type WorkflowFailure {
+  /// The recorded request, child or result no longer fits the invocation.
+  WorkflowChanged(key: String)
+  /// The scheduler returned before all admitted results were available.
+  WorkflowIncomplete(key: String)
+  /// A required stored result was removed.
+  WorkflowResultMissing(key: String)
+  /// The current access or version check refused the historical step.
+  WorkflowUnavailable(key: String, access: Access)
+}
 
 /// A problem in a definition supplied by the caller.
 pub type ConfigFault {

@@ -66,6 +66,7 @@ import dream_agent/trace_test
 import dream_agent/turn_test
 import dream_agent/usage_test
 import dream_agent/wakeup_test
+import dream_agent/workflow_test
 import dream_test/coverage.{json_path, minimum_percent, show_missing}
 import dream_test/reporters/bdd
 import dream_test/runner.{exit_on_failure, results_reporters, run}
@@ -139,6 +140,7 @@ pub fn main() {
     turn_test.tests(),
     usage_test.tests(),
     wakeup_test.tests(),
+    workflow_test.tests(),
   ])
   |> results_reporters([bdd.new()])
   |> runner.coverage(

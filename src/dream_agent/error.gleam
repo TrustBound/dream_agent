@@ -9,7 +9,8 @@ import dream_agent/failure.{
   InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
   InvalidTokenThreshold, MissingExecution, Overloaded, PackageNotFound,
   ProviderMismatch, ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch,
-  TimestampInUse, UnexpectedRequest,
+  TimestampInUse, UnexpectedRequest, WorkflowChanged, WorkflowIncomplete,
+  WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -29,6 +30,7 @@ import dream_agent/outcome.{
   RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid,
   StoredOutputInvalid, SubscriberUnavailable, ToolBindingMismatch,
   ToolRunnerFailed, TrippedGuardrail, UnknownAgent, UnknownProvider,
+  WorkflowFailed,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_cause,
@@ -73,6 +75,14 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     ProviderGateStopped -> Unavailable("Provider gate stopped", error)
     ProviderTurnClosed -> Conflict("Provider turn closed", error)
     ProviderFailed(_, failure) -> provider_failure_to_error(error, failure)
+    WorkflowFailed(WorkflowChanged(_)) ->
+      Conflict("Workflow step changed", error)
+    WorkflowFailed(WorkflowIncomplete(_)) ->
+      Failed("Workflow step incomplete", error)
+    WorkflowFailed(WorkflowResultMissing(_)) ->
+      Failed("Workflow result removed", error)
+    WorkflowFailed(WorkflowUnavailable(_, _)) ->
+      Failed("Workflow step unavailable", error)
     ConfigInvalid(InvalidRestartCount(_)) ->
       Invalid("Invalid runtime restart count", error)
     ConfigInvalid(InvalidRestartPeriod(_)) ->
