@@ -8,6 +8,7 @@
 
 ### Added
 
+- Offer a fork tool that runs a task on a separately admitted branch of permitted history.
 - Read signed Anthropic summary receipts and context edit observations with history provenance.
 - Check tool input and observations, model input and responses, and compaction with typed callbacks.
 - Trace nested operations through a supplied adapter with checked content capture and redaction on both paths.

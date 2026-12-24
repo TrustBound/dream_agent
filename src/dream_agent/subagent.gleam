@@ -1,6 +1,7 @@
 //// Optional helper invocation. The harness owns execution and authorization.
 //// Store operations must lock the tree and commit before returning success.
 
+import dream_access.{type Principal}
 import dream_agent/action.{type ActionRef, type ActionRevision}
 import dream_agent/agent.{type AgentBinding, get_agent_ref}
 import dream_agent/config.{
@@ -10,7 +11,10 @@ import dream_agent/config.{
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/execution.{type Run, Run, create_run_error, get_output}
+import dream_agent/execution.{
+  type ForkStore, type Run, Run, create_fork, create_run_error, fork_request,
+  get_output,
+}
 import dream_agent/identity.{type RunId, type RunVersion, type SessionId, RunId}
 import dream_agent/internal/agent/authority.{get_organization}
 import dream_agent/limit.{type ResolvedControls}
@@ -169,6 +173,33 @@ pub type MessageStore(transaction) {
   )
 }
 
+/// A trusted, authorized cut. Resolve the editor from the effective actor.
+/// Bind the journal to the action, its revision and the parent's tree claim.
+pub type ForkSource(journal) {
+  /// Recheck current access to the entire prefix and the pinned definition
+  /// when saving. Atomically return the same branch for a replayed action.
+  ForkSource(editor: Principal, sequence: Int, journal: ForkStore(journal))
+}
+
+/// The harness decides whether to offer forking for the current run.
+/// Authorize the actor and context before selecting a cut. Admit a distinct
+/// child for the resulting session. Recheck tools, instructions, budget,
+/// ownership and audience on admission and release only checked final text.
+pub type ForkAdapter(transaction, journal) {
+  /// Resolve the source from trusted state. Never accept it from model input.
+  ForkAdapter(
+    transaction: transaction,
+    parent: Parent,
+    authorize: fn(transaction, Parent, ToolCall) ->
+      Result(ForkSource(journal), Error(AgentError)),
+    admit: fn(transaction, Parent, ToolCall, SessionId) ->
+      Result(Child, Error(AgentError)),
+    run: fn(transaction, Parent, Child, ToolCall, String) ->
+      Result(String, Error(AgentError)),
+    report: fn(Error(AgentError)) -> ToolFailure,
+  )
+}
+
 type AddressKind {
   Name
   Identifier
@@ -206,6 +237,31 @@ pub fn create_agent_message_tool(
     },
   )
   |> set_idempotency(IdempotentByKey)
+}
+
+/// Offer the model a request on a permitted branch of its own session.
+///
+/// ### Run a task on a fork <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/branch_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/subagent.{type ForkAdapter, create_fork_tool}
+/// import dream_agent/tool.{type Tool}
+/// import gleam/function.{identity}
+///
+/// pub fn branch_tool() -> Tool(ForkAdapter(transaction, journal)) {
+///   create_fork_tool(identity)
+/// }
+/// ```
+pub fn create_fork_tool(
+  adapter: fn(services) -> ForkAdapter(transaction, journal),
+) -> Tool(services) {
+  // This stored handler receives only the task from the model.
+  tool(
+    name: "fork",
+    description: "Work on a separate branch of the current conversation and return its final answer.",
+    input: build_fork_schema(),
+    run: fn(task, call, services) { run_fork(adapter, services, call, task) },
+  )
 }
 
 /// Start a registered text-input agent with a separate journal. The
@@ -863,5 +919,73 @@ fn is_receiver(original: Child, receiver: Child) -> Bool {
   case original.run.status {
     Finished(_) -> receiver.run.id != original.run.id
     _ -> receiver.run.id == original.run.id
+  }
+}
+
+fn build_fork_schema() -> Schema(String) {
+  use task <- field("task", string_schema(), "Work for the separate branch")
+  build_schema(task)
+}
+
+fn run_fork(
+  load: fn(s) -> ForkAdapter(t, j),
+  services: s,
+  call: ToolCall,
+  task: String,
+) -> Result(ToolOutput, ToolFailure) {
+  let adapter = load(services)
+  use text <- try(start_fork(adapter, call, task) |> map_error(adapter.report))
+  Ok(text_output(text))
+}
+
+fn start_fork(
+  adapter: ForkAdapter(t, j),
+  call: ToolCall,
+  task: String,
+) -> Result(String, Error(AgentError)) {
+  let parent = adapter.parent
+  use Nil <- try(validate_sender(parent, call))
+  use source <- try(adapter.authorize(adapter.transaction, parent, call))
+  use session <- try(save_branch(parent, source))
+  use child <- try(adapter.admit(adapter.transaction, parent, call, session))
+  use Nil <- try(validate_child(child, parent, parent.run.pin))
+  use Nil <- try(validate_branch(child, parent, session))
+  adapter.run(adapter.transaction, parent, child, call, task)
+}
+
+fn validate_branch(
+  child: Child,
+  parent: Parent,
+  session: SessionId,
+) -> Result(Nil, Error(AgentError)) {
+  case
+    #(child.run.session_id, child.run.order) == #(session, parent.run.order)
+  {
+    False -> Error(create_mismatch(parent.run.id))
+    True -> Ok(Nil)
+  }
+}
+
+fn save_branch(
+  parent: Parent,
+  source: ForkSource(j),
+) -> Result(SessionId, Error(AgentError)) {
+  use Nil <- try(validate_editor(parent, source.editor))
+  let request =
+    fork_request(session: parent.run.session_id, at: source.sequence)
+  use session <- try(create_fork(request, source.journal, by: source.editor))
+  case session == parent.run.session_id {
+    True -> Error(create_mismatch(parent.run.id))
+    False -> Ok(session)
+  }
+}
+
+fn validate_editor(
+  parent: Parent,
+  editor: Principal,
+) -> Result(Nil, Error(AgentError)) {
+  case parent.run.organization == editor.organization {
+    True -> Ok(Nil)
+    False -> Error(create_mismatch(parent.run.id))
   }
 }

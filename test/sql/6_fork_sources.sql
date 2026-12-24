@@ -51,6 +51,12 @@ SELECT pg_temp.verify((SELECT state = 'started' AND result_ref IS NULL AND finis
   FROM agent_load_history('red',pg_temp.id(600),ARRAY[pg_temp.id(10)]) WHERE history_position = 1),
   'no post-fork result in an inherited start');
 
+-- Compare all source fields across the new branch commit.
+SELECT jsonb_agg(to_jsonb(original) ORDER BY original.sequence) AS source_before_branch
+FROM agent_steps AS original
+WHERE original.organization = 'red' AND original.session_id = pg_temp.id(1)
+\gset
+
 -- Use a fresh run for new branch work. Its local sequence is independent
 -- of the original session and the cut, and cannot shadow inherited items.
 INSERT INTO agent_run_trees (organization, root_run_id, generation, owner, lease_until)
@@ -75,6 +81,11 @@ SELECT pg_temp.verify((SELECT array_agg(source_run_id)
 SELECT pg_temp.verify((SELECT array_agg(source_run_id)
   FROM agent_load_history('red',pg_temp.id(1),ARRAY[pg_temp.id(10),pg_temp.id(11),pg_temp.id(602)]))
   = ARRAY[pg_temp.id(10),pg_temp.id(11),pg_temp.id(11),pg_temp.id(10)], 'source untouched');
+SELECT pg_temp.verify((
+  SELECT jsonb_agg(to_jsonb(original) ORDER BY original.sequence)
+  FROM agent_steps AS original
+  WHERE original.organization = 'red' AND original.session_id = pg_temp.id(1)
+) = :'source_before_branch'::jsonb, 'branch commit leaves every original step unchanged');
 SELECT pg_temp.verify(agent_fork_session('red',pg_temp.id(600),3,pg_temp.id(605),'lee',
   ARRAY[pg_temp.id(10),pg_temp.id(11),pg_temp.id(602)]) = pg_temp.id(605), 'fork of a branch');
 SELECT pg_temp.verify((SELECT source_session_id = pg_temp.id(600) AND source_sequence = 1
