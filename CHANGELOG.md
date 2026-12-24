@@ -8,6 +8,7 @@
 
 ### Added
 
+- **Breaking**. Run stores now supply an `assessment` field after `goal` in `Run`. Return overall and per-requirement results with independent evidence. Use `Assessment(NotAssessed, [], [])` before review.
 - Explain how to distinguish missing budgets at acceptance from missing prices at model admission.
 - Build typed run requests, start automatic or manual work and check committed snapshots before advancing.
 - Track run-tree and inherited budgets, count committed dispatches, and reconcile usage with explicit token and cost modes.

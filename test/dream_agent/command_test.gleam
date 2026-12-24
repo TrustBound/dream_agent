@@ -19,7 +19,10 @@ import dream_agent/execution.{
   Submission, add_action, add_parts, create_request, create_run, run_next_step,
   set_goal, set_input, set_session, set_session_order,
 }
-import dream_agent/goal.{GoalRef}
+import dream_agent/goal.{
+  Achieved, Assessment, EvidenceRef, GoalRef, NotAssessed, PartiallyAchieved,
+  RequirementRef, RequirementResult, Unknown, Unmet,
+}
 import dream_agent/identity.{
   type RunId, DefinitionVersion, RunId, RunVersion, SessionId,
 }
@@ -30,9 +33,9 @@ import dream_agent/limit.{
 import dream_agent/message.{UserText}
 import dream_agent/outcome.{
   type Driver, type Reason, type RunStatus, Automatic, BudgetNotSet, Cancelled,
-  Completed, Finished, HistoryDenied, Manual, OwnershipLost, ProviderTurn, Ready,
-  RunChanged, RunFinished, RunNotFound, Running, TextOutput, ToolBindingMismatch,
-  UnknownAgent, Waiting,
+  Completed, Failed, Finished, HistoryDenied, Manual, OwnershipLost,
+  ProviderTurn, Ready, RunChanged, RunFinished, RunNotFound, Running, TextOutput,
+  ToolBindingMismatch, UnknownAgent, Waiting,
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/tool.{get_definition, set_strict_input}
@@ -41,6 +44,7 @@ import dream_uuid.{max, namespace_dns, namespace_oid, namespace_url, nil}
 import gleam/dynamic/decode
 import gleam/json.{string}
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import snippets/adapter.{adapter}
 import snippets/automatic_run.{automatic_run}
 import snippets/bound_request.{bound_request}
@@ -49,6 +53,7 @@ import snippets/echo_tool.{echo_tool}
 import snippets/manual_run.{manual_run}
 import snippets/observe_run.{observe_run}
 import snippets/pause_run.{pause_run}
+import snippets/read_assessment.{read_assessment}
 import snippets/read_run.{read_run}
 import snippets/ready_request.{ready_request}
 import snippets/registered.{text_definition}
@@ -59,6 +64,276 @@ import dream_test/unit.{describe, it}
 
 pub fn tests() -> TestSuite {
   describe("Managed run commands", [
+    it("return a completed run with no goal and no assessment", fn() {
+      // Arrange
+      let store = commands(automatic())
+
+      // Act
+      let actual =
+        observe_run(request(), store, by: caller(), return_when: OnFinish)
+        |> result.map(read_assessment)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(#(finished(), None, Assessment(NotAssessed, [], []))))
+      |> or_fail_with("Finishing a run cannot supply a goal or a judgment")
+    }),
+    it("return a paused run with no goal and no assessment", fn() {
+      // Arrange
+      let store = commands(automatic())
+
+      // Act
+      let actual =
+        pause_run(request(), store, by: caller()) |> result.map(read_assessment)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(#(Waiting([ProviderTurn]), None, Assessment(NotAssessed, [], []))),
+      )
+      |> or_fail_with("Pausing a run cannot supply a goal or a judgment")
+    }),
+    it("distinguish a bound goal awaiting review from an absent goal", fn() {
+      // Arrange
+      let stored = Run(..manual(), goal: Some(GoalRef(max)))
+
+      // Act
+      let actual =
+        read_run(RunId(nil), commands(stored), by: caller())
+        |> result.map(option.map(_, read_assessment))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(Some(#(Ready, Some(GoalRef(max)), Assessment(NotAssessed, [], [])))),
+      )
+      |> or_fail_with(
+        "Expected the goal reference to survive before evaluation",
+      )
+    }),
+    it("preserve an unmet goal after normal completion", fn() {
+      // Arrange
+      let finding =
+        RequirementResult(RequirementRef(nil), Unmet, [
+          EvidenceRef(namespace_dns),
+        ])
+      let stored =
+        Run(
+          ..initial(Automatic, finished()),
+          goal: Some(GoalRef(max)),
+          assessment: Assessment(Unmet, [finding], []),
+        )
+
+      // Act
+      let actual =
+        read_run(RunId(nil), commands(stored), by: caller())
+        |> result.map(option.map(_, read_assessment))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(
+          Some(#(
+            finished(),
+            Some(GoalRef(max)),
+            Assessment(Unmet, [finding], []),
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "A completed response cannot establish that the intended effect happened",
+      )
+    }),
+    it("preserve an achieved goal after execution fails", fn() {
+      // Arrange
+      let receipt = EvidenceRef(namespace_url)
+      let stored =
+        Run(
+          ..initial(Automatic, Finished(Failed(OwnershipLost))),
+          goal: Some(GoalRef(max)),
+          assessment: Assessment(Achieved, [], [receipt]),
+        )
+
+      // Act
+      let actual =
+        read_run(RunId(nil), commands(stored), by: caller())
+        |> result.map(option.map(_, read_assessment))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(
+          Some(#(
+            Finished(Failed(OwnershipLost)),
+            Some(GoalRef(max)),
+            Assessment(Achieved, [], [receipt]),
+          )),
+        ),
+      )
+      |> or_fail_with("Execution failure cannot erase confirmed success")
+    }),
+    it(
+      "keep an inconclusive check distinct from an unchecked requirement",
+      fn() {
+        // Arrange
+        let checked = RequirementResult(RequirementRef(nil), Unknown, [])
+        let pending = RequirementResult(RequirementRef(max), NotAssessed, [])
+        let stored =
+          Run(
+            ..initial(Automatic, finished()),
+            goal: Some(GoalRef(max)),
+            assessment: Assessment(Unknown, [checked, pending], []),
+          )
+
+        // Act
+        let actual =
+          read_run(RunId(nil), commands(stored), by: caller())
+          |> result.map(option.map(_, read_assessment))
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(
+            Some(#(
+              finished(),
+              Some(GoalRef(max)),
+              Assessment(Unknown, [checked, pending], []),
+            )),
+          ),
+        )
+        |> or_fail_with(
+          "Missing evidence alone cannot distinguish an unchecked goal from an inconclusive check",
+        )
+      },
+    ),
+    it(
+      "return the refund and email findings separately from the overall judgment",
+      fn() {
+        // Arrange
+        let refund =
+          RequirementResult(RequirementRef(nil), Achieved, [
+            EvidenceRef(namespace_dns),
+          ])
+        let email =
+          RequirementResult(RequirementRef(max), Unmet, [
+            EvidenceRef(namespace_oid),
+          ])
+        let finding =
+          Assessment(PartiallyAchieved, [refund, email], [
+            EvidenceRef(namespace_url),
+          ])
+        let start = Run(..automatic(), goal: Some(GoalRef(max)))
+        let store =
+          RunStore(..preset(start), await: fn(current, _, _, _) {
+            Ok(Run(..changed(current, finished()), assessment: finding))
+          })
+        let ready = set_goal(request(), GoalRef(max))
+
+        // Act
+        let actual =
+          observe_run(ready, store, by: caller(), return_when: OnFinish)
+          |> result.map(read_assessment)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(#(finished(), Some(GoalRef(max)), finding)))
+        |> or_fail_with(
+          "Expected separate evidence for the refund, failed email and overall partial result",
+        )
+      },
+    ),
+    it(
+      "keep a pending overall judgment even after a requirement is assessed",
+      fn() {
+        // Arrange
+        let checked =
+          RequirementResult(RequirementRef(max), Achieved, [
+            EvidenceRef(namespace_oid),
+          ])
+        let stored =
+          Run(
+            ..initial(Automatic, Waiting([ProviderTurn])),
+            goal: Some(GoalRef(max)),
+            assessment: Assessment(NotAssessed, [checked], []),
+          )
+
+        // Act
+        let actual =
+          read_run(RunId(nil), commands(stored), by: caller())
+          |> result.map(option.map(_, read_assessment))
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(
+            Some(#(
+              Waiting([ProviderTurn]),
+              Some(GoalRef(max)),
+              Assessment(NotAssessed, [checked], []),
+            )),
+          ),
+        )
+        |> or_fail_with(
+          "Checking one requirement must not assess the entire goal",
+        )
+      },
+    ),
+    it("refuse to advance a manual snapshot whose assessment has changed", fn() {
+      // Arrange
+      let earlier = Run(..manual(), goal: Some(GoalRef(max)))
+      let latest = Run(..earlier, assessment: Assessment(Unknown, [], []))
+
+      // Act
+      let actual = run_next_step(earlier, commands(latest), by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with(
+        "Expected stale assessment data to fail the versioned snapshot check",
+      )
+    }),
+    it("preserve separate findings on runs sharing the same goal", fn() {
+      // Arrange
+      let first =
+        Run(
+          ..initial(Automatic, finished()),
+          goal: Some(GoalRef(max)),
+          assessment: Assessment(Achieved, [], [EvidenceRef(nil)]),
+        )
+      let second =
+        Run(
+          ..first,
+          id: RunId(max),
+          session_id: SessionId(nil),
+          status: Running,
+          assessment: Assessment(NotAssessed, [], []),
+        )
+
+      // Act
+      let actual =
+        read_run(RunId(max), commands(second), by: caller())
+        |> result.map(option.map(_, read_assessment))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(
+          Some(#(Running, Some(GoalRef(max)), Assessment(NotAssessed, [], []))),
+        ),
+      )
+      |> or_fail_with("A shared goal cannot imply a shared assessment")
+    }),
     it(
       "create a manual run with the resolved settings and a shared session",
       fn() {
@@ -948,6 +1223,7 @@ fn initial(driver: Driver, status: RunStatus) -> Run {
     "studio",
     status,
     None,
+    Assessment(NotAssessed, [], []),
     [],
   )
 }

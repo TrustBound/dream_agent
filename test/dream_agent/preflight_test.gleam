@@ -20,6 +20,7 @@ import dream_agent/execution.{
   type Run, type RunStore, type Submission, Run, RunStore, SharedOrder,
   create_request, set_input, start_run,
 }
+import dream_agent/goal.{Assessment, NotAssessed}
 import dream_agent/identity.{
   type RunId, DefinitionVersion, RunId, RunVersion, SessionId,
 }
@@ -427,6 +428,7 @@ fn store_start(
       submission.command.by.organization,
       Running,
       None,
+      Assessment(NotAssessed, [], []),
       [],
     ),
   )

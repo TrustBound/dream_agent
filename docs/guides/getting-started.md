@@ -3051,6 +3051,23 @@ pub fn read_run(
 }
 ```
 
+The store supplies the assessment for that run version. Use `Assessment(NotAssessed, [], [])` before any findings are available. A missing goal has `None` in the goal field. A supplied goal can also be unchecked. Use `Unknown` when an evaluator actually checked and the evidence was inconclusive.
+
+Keep each requirement's finding and evidence separate. For example, a confirmed refund and a failed confirmation email can yield `PartiallyAchieved` even when execution completed. A run can also fail after an effect achieved the entire goal. The evaluator decides what the evidence means. Never compute the result from the terminal status or copy it from another run sharing the goal.
+
+### Read an execution and its goal assessment <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/read_assessment.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/execution.{type Run}
+import dream_agent/goal.{type Assessment, type GoalRef}
+import dream_agent/outcome.{type RunStatus}
+import gleam/option.{type Option}
+
+pub fn read_assessment(run: Run) -> #(RunStatus, Option(GoalRef), Assessment) {
+  #(run.status, run.goal, run.assessment)
+}
+```
+
 ### Create and advance one manual unit <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/manual_run.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
