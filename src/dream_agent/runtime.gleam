@@ -25,11 +25,13 @@ import dream_agent/outcome.{
 }
 import dream_agent/protection.{type Secrets, remove_secrets}
 import dream_errors.{type Error, get_cause}
+import dream_uuid.{type Uuid}
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{
   type Down, type Monitor, type Name, type Pid, type Subject, Abnormal,
-  demonitor_process, monitor, new_name, new_selector, new_subject, select,
-  select_specific_monitor, selector_receive_forever, self, send, trap_exits,
+  demonitor_process, is_alive, monitor, new_name, new_selector, new_subject,
+  select, select_specific_monitor, selector_receive_forever, self, send,
+  trap_exits,
 }
 import gleam/erlang/reference.{type Reference}
 import gleam/list.{map}
@@ -140,6 +142,30 @@ pub type LiveAccess(transaction) {
       Result(ManagedAuthority, Error(AgentError)),
     record: fn(transaction, AuditRecord(Operation)) ->
       Result(Nil, Error(AgentError)),
+  )
+}
+
+/// Durable evidence that this server instance stopped admitting work.
+pub type DrainReceipt {
+  /// A replacement runtime always has its own owner ID.
+  DrainReceipt(owner: Uuid, authority: DrainAuthority)
+}
+
+/// A reference to the recorded decision for this runtime instance.
+pub type DrainAuthority {
+  /// A reference alone never authorizes the operation.
+  DrainAuthority(Uuid)
+}
+
+/// The host validates authority over the entire selected runtime.
+/// An organization-scoped permission alone cannot drain a shared node.
+pub type DrainStore(services, transaction) {
+  /// In the same transaction as the audit, check the exact runtime
+  /// mapping, gate new admissions and return the original receipt.
+  DrainStore(
+    access: LiveAccess(transaction),
+    close_intake: fn(transaction, Runtime(services), AuditRecord(Operation)) ->
+      Result(DrainReceipt, Error(AgentError)),
   )
 }
 
@@ -407,6 +433,43 @@ pub fn run_with_activity(
   |> map_error(handle_missing_runtime)
 }
 
+/// Start an authorized drain of the exact runtime instance. The receipt
+/// confirms closure of intake after commit. Keep driving admitted work
+/// and renewing its lease until the tree can be released.
+///
+/// ### Close runtime intake <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/close_intake.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/authorization.{type ManagedResult}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/runtime.{
+///   type DrainReceipt, type DrainStore, type Runtime, start_drain,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn close_intake(
+///   runtime: Runtime(services),
+///   store: DrainStore(services, transaction),
+///   operator: Principal,
+/// ) -> Result(ManagedResult(DrainReceipt), Error(AgentError)) {
+///   start_drain(runtime, store, by: operator)
+/// }
+/// ```
+pub fn start_drain(
+  runtime: Runtime(services),
+  store: DrainStore(services, transaction),
+  by operator: Principal,
+) -> Result(ManagedResult(DrainReceipt), Error(AgentError)) {
+  let view = View(runtime, store.access)
+  // The authorization store keeps this callback with its transaction.
+  let command =
+    ManagedStore(view, load_operator, save_operate_record, fn(selected, record) {
+      apply_drain(selected, record, store)
+    })
+  run_authorized(Operate, command, by: operator)
+}
+
 /// Audit Operate against the current organization and read only local workers.
 /// Publish the result after committing the authorization record. A denied
 /// or outstanding review returns its own result without inspecting workers.
@@ -473,6 +536,17 @@ fn save_operate_record(
 ) -> Result(Nil, Error(AgentError)) {
   let access = view.access
   access.record(access.transaction, record)
+}
+
+fn apply_drain(
+  view: View(services, transaction),
+  record: AuditRecord(Operation),
+  store: DrainStore(services, transaction),
+) -> Result(DrainReceipt, Error(AgentError)) {
+  case is_alive(view.runtime.root) {
+    False -> Error(create_error(RuntimeNotFound))
+    True -> store.close_intake(view.access.transaction, view.runtime, record)
+  }
 }
 
 fn get_workers(

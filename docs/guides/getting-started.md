@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Compose a team](#typed-teams) · [Share team tasks](#team-tasks) · [Team mailbox](#team-mail) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Recover workflow observations](#workflow-observations) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Call a remote agent](#remote-agent) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Drain a runtime](#drain-a-runtime) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Recover a fork](#recover-a-fork) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Message a helper](#message-a-helper) · [Compose a team](#typed-teams) · [Share team tasks](#team-tasks) · [Team mailbox](#team-mail) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment) · [Renew a tree lease](#renew-a-tree-lease) · [Decision audit](#decision-audit) · [Store predicates](#store-predicates) · [Managed authority](#managed-authority) · [Helper questions](#helper-questions) · [Transaction scope](#transaction-scope) · [Permission modes](#permission-modes) · [Journal workflow steps](#workflow-steps) · [Recover workflow observations](#workflow-observations) · [Compose stages](#typed-stages) · [Route a request](#route-a-request) · [Draw an agent](#draw-an-agent) · [Preserve workflow versions](#definition-history) · [Call a remote agent](#remote-agent) · [Correlate MCP messages](#mcp-messages) · [Receive MCP HTTP replies](#mcp-http) · [Connect sandboxed MCP stdio](#mcp-stdio) · [Own a sandbox session](#sandbox-session) · [Use a remote sandbox](#remote-sandbox)
 
 <a id="usage"></a>
 
@@ -1080,6 +1080,40 @@ pub fn stop_selected(
   stop_runtime(runtime)
 }
 ```
+
+<a id="drain-a-runtime"></a>
+
+## Drain a runtime
+
+Install migration 37. Give each live runtime instance a unique owner ID. In the trusted driver, take the shared admission lock with `agent_require_admission` before accepting a run, a new message or a claim. Keep that transaction open through acceptance. Only the runtime role in runtime scope can change the server record. Keep this role and direct writes to the coordination tables out of application users, models and tools.
+
+### Close runtime intake <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/close_intake.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/authorization.{type ManagedResult}
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{
+  type DrainReceipt, type DrainStore, type Runtime, start_drain,
+}
+import dream_errors.{type Error}
+
+pub fn close_intake(
+  runtime: Runtime(services),
+  store: DrainStore(services, transaction),
+  operator: Principal,
+) -> Result(ManagedResult(DrainReceipt), Error(AgentError)) {
+  start_drain(runtime, store, by: operator)
+}
+```
+
+Use `DrainStore` with the live authority store. In its transaction bind the exact runtime handle to the owner ID, verify current authority over the **whole server** and persist the audit reference with `agent_begin_drain`. Organization access alone is insufficient on a shared server. Reject a stale binding. Roll back on error. A repeated authorized request returns the original receipt. A replacement instance gets a new ID.
+
+After commit, `start_drain` confirms closed intake. It does not wait for processes to stop. Keep renewing the tree while a child finishes, even with its lead parked. Finish admitted work, persist completed steps, costs and any remaining triggers, and record each process ending under the current generation. Use `drained` only for a clean exit. A process death without release requires crash accounting.
+
+Call `agent_release_tree` with the remaining automatic work. The transaction checks all members for live processes, returns claimed wake-ups to the queue, requires ready work for each runnable automatic member, records the release and clears the lease. Keep manual runs under caller control. Preserve existing waits. If the transaction fails, the ownership and queue changes roll back together.
+
+A successor needs its own valid tree claim. Under the new generation, verify capacity, permissions and session eligibility before `agent_claim_wakeup`. An empty result means no ready work was taken. Reuse the committed journal, including a completed model result. Reconcile any outstanding effect before dispatch. The driver controls shutdown and scheduling separately.
 
 <a id="plan-recovery-without-dispatch"></a>
 
