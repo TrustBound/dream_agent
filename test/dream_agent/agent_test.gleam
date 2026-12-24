@@ -5,9 +5,9 @@ import dream_access.{
   authorize_action, create_agent_ref, permission, rules, through,
 }
 import dream_agent/agent.{
-  type Agent, type ModelDefinition, ModelDefinition, add_tool, agent,
-  create_binding, find_binding, format_input, get_agent, get_agent_ref, get_name,
-  input, instructions, model, output, parse_output, validate_agent,
+  type Agent, type ModelDefinition, ModelDefinition, add_handoff, add_tool,
+  agent, create_binding, find_binding, format_input, get_agent, get_agent_ref,
+  get_name, input, instructions, model, output, parse_output, validate_agent,
 }
 import dream_agent/error.{AgentError}
 import dream_agent/execution.{StartCommand}
@@ -38,6 +38,7 @@ import snippets/answer.{answer}
 import snippets/assistant.{assistant}
 import snippets/calculator.{calculator}
 import snippets/completion_channel.{completion_channel}
+import snippets/draw_agent.{draw_agent}
 import snippets/equipped.{equipped}
 import snippets/inspect_definition.{inspect_definition}
 import snippets/question.{question}
@@ -51,6 +52,79 @@ type Operation {
 
 pub fn tests() -> TestSuite {
   describe("Pure agent definitions and managed inputs", [
+    it("draw a model without evaluating its prompt or tool handler", fn() {
+      // Arrange
+      let check =
+        tool(
+          name: "check",
+          description: "private tool",
+          input: string_schema(),
+          run: unexpected_handler,
+        )
+      let subject: Agent(Nil, String, String) =
+        agent(name: "desk-1.0_A")
+        |> model(example_model())
+        |> instructions("private text")
+        |> input(unexpected_input)
+        |> add_tool(check)
+      // Act
+      let actual = draw_agent(subject)
+      // Assert
+      actual
+      |> should
+      |> be_equal("flowchart TD\n  n0[\"desk-1.0_A\"]")
+      |> or_fail_with(
+        "Expected the diagram to draw a model without evaluating its prompt or tool handler",
+      )
+    }),
+    it("preserve the identity of two handoffs with the same name", fn() {
+      // Arrange
+      let desk = agent(name: "same")
+      let subject =
+        desk
+        |> add_handoff(to: desk, description: "private")
+        |> add_handoff(to: desk, description: "also private")
+      // Act
+      let actual = draw_agent(subject)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        "flowchart TD\n  n0[\"same\"]\n  n1[\"same\"]\n  n0 -.->|handoff| n1\n  n2[\"same\"]\n  n0 -.->|handoff| n2",
+      )
+      |> or_fail_with(
+        "Expected the diagram to preserve the identity of two handoffs with the same name",
+      )
+    }),
+    it("keep an empty display name visually blank", fn() {
+      // Arrange
+      let subject = agent(name: "")
+      // Act
+      let actual = draw_agent(subject)
+      // Assert
+      actual
+      |> should
+      |> be_equal("flowchart TD\n  n0[\"#8203;\"]")
+      |> or_fail_with(
+        "Expected the diagram to keep an empty display name visually blank",
+      )
+    }),
+    it("escape control syntax and Unicode without exposing a directive", fn() {
+      // Arrange
+      let subject = agent(name: "\"]\n%%{init}%% <tag>& #34; ☀😀")
+      // Act
+      let actual = draw_agent(subject)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        "flowchart TD\n  n0[\"#34;#93;#10;#37;#37;#123;init#125;#37;#37; #60;tag#62;#38; #35;34#59; #9728;#128512;\"]",
+      )
+      |> or_fail_with(
+        "Expected the diagram to escape control syntax and Unicode without exposing a directive",
+      )
+    }),
+
     it("follow the original reference after an agent rename", fn() {
       // Arrange
       let subject: Agent(Nil, String, String) = agent(name: "incidents")

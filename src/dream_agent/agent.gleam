@@ -11,9 +11,10 @@ import dream_agent/guardrail.{
   OutputGuardrail, OutputText, Pass, Trip,
 }
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
+import dream_agent/internal/agent/diagram.{structure_to_mermaid}
 import dream_agent/internal/agent/stages.{
-  type Child, type Path, FromModel, Initial, Invalid, Linked, ModelOnly,
-  Sequence, add_child, apply_codec,
+  type Child, type Path, type Structure, FromModel, Initial, Invalid, Linked,
+  ModelOnly, Sequence, Structure, add_child, apply_codec, get_targets,
 }
 import dream_agent/outcome.{
   type Reason, AmbiguousAgent, ConfigInvalid, GuardrailCrashed,
@@ -56,7 +57,7 @@ pub type Destination {
 }
 
 type Route {
-  Route(destination: Destination, target: LocalContract)
+  Route(description: String, target: LocalContract, structure: Structure)
 }
 
 /// Inspect the model-facing data without exposing executable callbacks.
@@ -507,7 +508,7 @@ pub fn add_handoff(
   description description: String,
 ) -> Agent(services, input, output) {
   let route =
-    Route(Destination(target.name, description), create_contract(target, Nil))
+    Route(description, create_contract(target, Nil), get_structure(target))
   Agent(..agent, handoffs: [route, ..agent.handoffs])
 }
 
@@ -755,6 +756,37 @@ pub fn add_link(
   Agent(..agent, reader: None, path:)
 }
 
+/// Return a Mermaid flowchart of the declared stages, choices and handoffs.
+/// Rendering only reads the definition. It never runs tools or selectors.
+/// Names and choice labels are visible to anyone who sees the diagram.
+///
+/// ### Draw an agent definition <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/draw_agent.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, agent_to_mermaid}
+///
+/// pub fn draw_agent(definition: Agent(services, input, output)) -> String {
+///   agent_to_mermaid(definition)
+/// }
+/// ```
+pub fn agent_to_mermaid(agent: Agent(services, input, output)) -> String {
+  structure_to_mermaid(get_structure(agent))
+}
+
+/// Keep the nested structure available without inspecting a local contract.
+@internal
+pub fn get_structure(agent: Agent(services, input, output)) -> Structure {
+  Structure(
+    agent.name,
+    get_targets(agent.path),
+    list.map(reverse(agent.handoffs), get_destination_structure),
+  )
+}
+
+fn get_destination_structure(route: Route) -> Structure {
+  route.structure
+}
+
 /// Share the local plan with the registry and pure transition driver.
 @internal
 pub fn get_path(agent: Agent(services, input, output)) -> Path(input, output) {
@@ -875,7 +907,7 @@ fn run_check(
 ) -> Result(Verdict, Dynamic)
 
 fn get_destination(route: Route) -> Destination {
-  route.destination
+  Destination(route.structure.name, route.description)
 }
 
 fn is_target(route: Route, contract: LocalContract) -> Bool {

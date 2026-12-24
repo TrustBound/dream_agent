@@ -2,8 +2,8 @@
 
 import dream_access.{create_agent_ref}
 import dream_agent/agent.{
-  type Agent, type AgentBinding, add_guardrail, agent, create_binding, input,
-  model, output,
+  type Agent, type AgentBinding, add_guardrail, add_handoff, agent,
+  create_binding, input, model, output,
 }
 import dream_agent/config.{
   type Branch, type Config, type Definition, type Pin, type Registry,
@@ -73,6 +73,7 @@ import gleam/option.{None, Some}
 import gleam/result.{try}
 import snippets/adapter.{adapter}
 import snippets/advance_stage.{advance_stage}
+import snippets/draw_agent.{draw_agent}
 import snippets/registered.{text_definition}
 import snippets/routed_stage.{routed_stage}
 import snippets/run_research.{run_research}
@@ -102,6 +103,94 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it("link every nested route exit to the next stage in order", fn() {
+      // Arrange
+      let nested =
+        route() |> create_binding(reference: create_agent_ref(namespace_dns))
+      let subject =
+        agent(name: "service")
+        |> add_stage(nested, definition: definition())
+        |> add_stage(count_agent(), definition: measure())
+        |> add_stage(report_agent(), definition: describe_count())
+      // Act
+      let actual = draw_agent(subject)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        "flowchart TD\n  n0[\"service\"]\n  n1[\"front_desk\"]\n  n0 --> n1\n  n2[\"classifier\"]\n  n1 --> n2\n  n3[\"billing\"]\n  n2 -->|\"billing\"| n3\n  n4[\"researcher\"]\n  n2 -->|\"returns\"| n4\n  n5[\"count\"]\n  n3 --> n5\n  n4 --> n5\n  n6[\"describe\"]\n  n5 --> n6",
+      )
+      |> or_fail_with(
+        "Expected the diagram to link every nested route exit to the next stage in order",
+      )
+    }),
+    it("use the bound choice table without invoking a selector again", fn() {
+      // Arrange
+      let events = new_subject()
+      let router =
+        agent(name: "classify")
+        |> model(Model("example", "local", ModelOptions([])))
+        |> output(
+          enum_schema(#("check | amount", Billing), [#("other", Returns)]),
+        )
+        |> create_binding(reference: create_agent_ref(namespace_oid))
+      let assert Ok(path) =
+        routed_stage(router, desk_codec(), fn(choice) {
+          send(events, Loaded(classification()))
+          select(choice)
+        })
+      let subject = path |> add_stage(binding(), definition: definition())
+      // Act
+      let actual = observe(draw_agent(subject), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          "flowchart TD\n  n0[\"front_desk\"]\n  n1[\"classify\"]\n  n0 --> n1\n  n2[\"billing\"]\n  n1 -->|\"check #124; amount\"| n2\n  n3[\"researcher\"]\n  n1 -->|\"other\"| n3\n  n4[\"researcher\"]\n  n2 --> n4\n  n3 --> n4",
+          [Loaded(classification()), Loaded(classification())],
+        ),
+      )
+      |> or_fail_with(
+        "Expected the diagram to use the bound choice table without invoking a selector again",
+      )
+    }),
+    it(
+      "join the tail of a routed destination and leave handoffs separate",
+      fn() {
+        // Arrange
+        let nested =
+          agent(name: "research")
+          |> add_stage(binding(), definition: definition())
+          |> create_binding(reference: create_agent_ref(namespace_dns))
+        let assert Ok(path) =
+          routed_stage(classifier(), desk_codec(), fn(desk) {
+            case desk {
+              Returns -> Branch(nested, definition())
+              _ -> select(desk)
+            }
+          })
+        let alternate =
+          agent(name: "alternate")
+          |> add_stage(billing(), definition: desk_definition())
+        let subject =
+          path
+          |> add_handoff(to: alternate, description: "private")
+          |> add_stage(count_agent(), definition: measure())
+        // Act
+        let actual = draw_agent(subject)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          "flowchart TD\n  n0[\"front_desk\"]\n  n1[\"alternate\"]\n  n0 -.->|handoff| n1\n  n2[\"billing\"]\n  n1 --> n2\n  n3[\"classifier\"]\n  n0 --> n3\n  n4[\"billing\"]\n  n3 -->|\"billing\"| n4\n  n5[\"research\"]\n  n3 -->|\"returns\"| n5\n  n6[\"researcher\"]\n  n5 --> n6\n  n7[\"count\"]\n  n4 --> n7\n  n6 --> n7",
+        )
+        |> or_fail_with(
+          "Expected the diagram to join the tail of a routed destination and leave handoffs separate",
+        )
+      },
+    ),
+
     it("resolve declared choices through a stage and a nested route", fn() {
       // Arrange
       let assert Ok(child) =

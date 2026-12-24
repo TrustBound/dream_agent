@@ -184,6 +184,9 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a binding substituted for an agent diagram definition",
+                          'agent.agent_to_mermaid(helper)',
+                          ["Type mismatch", "AgentBinding", "Agent"])
         expect_type_error(copy, "an action reference substituted for a fork input source",
                           'fn(stored: StoredInput) { ForkInput(ActionRef(nil), stored) }',
                           ["Type mismatch", "InputSource", "ActionRef"],
