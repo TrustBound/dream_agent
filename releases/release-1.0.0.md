@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Load a typed decision snapshot for a reviewer. Migration 23 records authorized transfers, the previous assignment, the new version and the explicit replacement schedule.
 - Restore decision timers with a supplied clock and scheduler. Migration 22 checks the current version before reminders, escalation, denial or a configured question answer.
 - Recover a committed decision answer once after takeover with migration 21. Keep manual runs under caller control and check tree capacity before resuming automatic work.
 - Save a decision answer with its current authority check in migration 20. Preserve refusals and record the winning closure, audit, public event and wake-up together.

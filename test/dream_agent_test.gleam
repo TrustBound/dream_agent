@@ -16,6 +16,7 @@ import dream_agent/bedrock_test
 import dream_agent/command_test
 import dream_agent/compaction_test
 import dream_agent/config_test
+import dream_agent/decision_test
 import dream_agent/driver_test
 import dream_agent/error_test
 import dream_agent/evaluation_test
@@ -81,6 +82,7 @@ pub fn main() {
     access_test.tests(),
     accounting_test.tests(),
     exposure_test.tests(),
+    decision_test.tests(),
     driver_test.tests(),
     authorization_test.tests(),
     batch_test.tests(),

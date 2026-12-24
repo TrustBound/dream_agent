@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals) · [Background reports](#background-reports) · [Recover a run](#recover-a-run) · [Prove reservation coverage](#prove-reservation-coverage) · [Open a decision](#open-a-decision) · [Save an answer](#save-an-answer) · [Consume an answer](#consume-an-answer) · [Decision timers](#decision-timers) · [Decision assignment](#decision-assignment)
 
 <a id="usage"></a>
 
@@ -3691,3 +3691,43 @@ pub fn wake(
 For a role escalation the trusted adapter resolves the scheduled `detail_ref` into an `agent_timer_escalation` with the current policy's intended role, assignment, fresh decision version and explicit schedule. Use new timer IDs for deadlines applicable to that version. An empty array schedules none. The previous version's timers cannot act on the new version. Pass SQL null for other actions. A reminder leaves the decision open. A denial closes with `timed_out`. Only a question may use `answer_default` with an explicit answer reference.
 
 The transaction records the fired timer, scoped history, audit and a public event without the private detail. A closure also schedules [answer consumption](#consume-an-answer). Timers compete under the same run and decision locks as saved responses. A cancellation writer must acquire these locks before closing pending decisions. A pre-upgrade decision without an opening position needs explicit reconciliation.
+
+<a id="decision-assignment"></a>
+
+## Decision assignment
+
+Use `load_decision` with a trusted `DecisionStore`. In the reader query check the authenticated principal, current permission and source visibility before selecting any private content. Return only the allowed details for this audience. A miss is `Ok(None)`. A mismatched decision ID or organization produces `DecisionChanged`. Keep the exact decision version and any reviewed action and revision with the view shown to the person.
+
+### Keep a reviewed decision <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/reviewed_decision.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/decision.{
+  type Decision, type DecisionStore, type Person, load_decision, to_person,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type DecisionId}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn review(
+  id: DecisionId,
+  store: DecisionStore(connection, details),
+  reviewer: Principal,
+) -> Result(Option(Decision(details)), Error(AgentError)) {
+  load_decision(id, store, by: reviewer)
+}
+
+pub fn recipient(id: String) -> Person {
+  to_person(id)
+}
+```
+
+Migration 23 supplies a PostgreSQL transaction for changing an assignment. The harness owns the policy for who can transfer a pending decision and which destinations qualify. A person identifier alone gives no authority.
+
+1. Call `agent_lock_decision` in the authenticated organization. Resolve the current actor, delegation, recipient, role or policy and authority in that transaction. Protect the authority source through commit.
+2. Supply `agent_reassignment` with the reviewed decision ID and version, exact action and revision where present, intended person and a reference to the private reason. The trusted adapter binds that request to the transaction, actor, current assignment, version, role or policy, verdict and proof in `agent_reassignment_authority`. Never accept this structure from the submitter.
+3. Call `agent_reassign_decision` with the authenticated caller, request, authority result, fresh version, explicit replacement schedule and fresh event ID. Use new timer identities for applicable deadlines, or an empty schedule when none apply. Inspect the private record before returning a response. Commit refusals to retain the audit.
+4. After commit register any new timers. Publish only the safe event to authorized subscribers. Load the updated assignment under current permissions. A reassignment keeps the decision open and gives the assignee no additional role or authority.
+
+The transaction preserves both sides of the transfer, the original reason reference, the reviewed version and the current decision version. A later submission still needs a live authority check. Even when the application allows an earlier screen, the former assignee cannot use that screen to bypass the new assignment.
