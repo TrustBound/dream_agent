@@ -1,0 +1,839 @@
+//// Pure transitions for one run tree. The host serializes each transition
+//// against the latest committed state. Commit it with the matching journal
+//// operation before dispatch. Shared budgets also need a shared transaction.
+
+import dream_agent/action.{type AttemptId}
+import dream_agent/error.{
+  type AgentError, AgentError, agent_error_to_dream_error,
+}
+import dream_agent/identity.{type RunId}
+import dream_agent/limit.{
+  type Budget, type BudgetScope, type Cap, type InheritedBudget, type Limit,
+  type ResolvedControls, type SpendMode, type TokenKind, CacheReadTokens,
+  CacheWriteTokens, ConvertedCostCap, ConvertedCostLimit, CostCap, CostLimit,
+  HelperBudget, HelperScope, InputTokens, OrganizationBudget, OrganizationScope,
+  OutputTokens, ReportedSpend, RequestCap, RequestLimit, Reservation, TokenCap,
+  TokenLimit, ToolUseCap, ToolUseLimit, TotalTokens, TreeScope, get_caps,
+}
+import dream_agent/money.{
+  type Conversion, type Microdollars, apply_conversion, microdollars_to_int,
+}
+import dream_agent/outcome.{
+  type Reason, AttemptConflict, AttemptNotFound, BudgetChanged, BudgetReached,
+  ExposureUnbounded, InvalidUsage, ModelStepMismatch, PriceNotSet as NoPrice,
+  ReceiptConflict,
+}
+import dream_agent/provider.{
+  type BudgetEntry, type ModelAttempt, type ModelReceipt, BudgetEntry,
+}
+import dream_agent/usage.{
+  type Cost, type Prices, type Usage, PriceNotSet, Priced, Usage, usage_to_cost,
+}
+import dream_errors.{type Error}
+import dream_uuid.{type Uuid}
+import gleam/dict.{type Dict, get, has_key, insert, new}
+import gleam/list.{all, contains, index_map, map, reverse, try_fold, unique}
+import gleam/option.{type Option, None, Some, map as map_option}
+import gleam/result.{try, unwrap}
+
+/// Supply trustworthy upper bounds in each covered unit for this exact
+/// model request. Unknown coverage is explicit. No estimate is a fallback.
+pub type Bounds {
+  /// Include provider charges, conversion and rounding as applicable.
+  Bounds(
+    cost: fn(ModelAttempt, Prices) -> Option(Microdollars),
+    converted: fn(ModelAttempt, Prices, Conversion) -> Option(Int),
+    tokens: fn(ModelAttempt, TokenKind) -> Option(Int),
+  )
+}
+
+/// The slot identifies a declaration even when two caps look alike.
+pub type Meter {
+  /// The declared position belongs to the pinned budget.
+  Meter(scope: BudgetScope, position: Int, limit: Limit)
+}
+
+/// Totals in the units of one constraint.
+pub type Balance {
+  /// Unknown counts outstanding reports with no reservation.
+  Balance(meter: Meter, charged: Int, reserved: Int, unknown: Int)
+}
+
+/// One covered or unresolved quantity at a particular start.
+pub type Exposure {
+  /// Record the original amount held for this meter.
+  Covered(meter: Meter, amount: Int)
+  /// Reported accounting waits for the observed quantity.
+  Unreported(meter: Meter)
+}
+
+/// Reconcile the actual charge even when a trusted bound failed.
+pub type Breach {
+  /// Both amounts are expressed in the meter's unit.
+  Breach(meter: Meter, bound: Int, actual: Int)
+}
+
+/// Choose how an invalid usage report reaches the harness.
+pub type Correction {
+  /// Return a typed error. The original admission stays outstanding.
+  ReturnInvalid
+  /// Ask the trusted integration for verified counts for this exact report.
+  /// Never send the model request again from this callback.
+  VerifyUsage(
+    check: fn(AttemptId, ModelReceipt) -> Result(Usage, Error(AgentError)),
+  )
+}
+
+/// Usage facts retained independently from removable text.
+pub type Record {
+  /// An authorized tool dispatch consumed its slot at commit.
+  ToolStarted
+  /// The provider may have received the call. Keep every open exposure.
+  AwaitingReceipt(exposures: List(Exposure))
+  /// Keep the reported usage, priced evidence, initial exposure and faults.
+  Reconciled(
+    message_id: String,
+    reported: Usage,
+    cost: Cost,
+    exposures: List(Exposure),
+    breaches: List(Breach),
+  )
+}
+
+/// Keep the original budget terms and provider identity inside the tree.
+pub opaque type Ledger {
+  /// The ledger is immutable. Concurrent writers need an atomic store.
+  Ledger(
+    root: RunId,
+    terms: Dict(BudgetScope, Budget),
+    balances: Dict(Meter, Balance),
+    attempts: Dict(AttemptId, Entry),
+    receipts: Dict(#(String, String), AttemptId),
+  )
+}
+
+type Entry {
+  ToolEntry
+  ModelEntry(key: Key, status: Status)
+}
+
+type Key {
+  Key(reference: String, provider: String, model: String)
+}
+
+type Status {
+  Pending(prices: Prices, charges: List(Charge))
+  Paid(
+    message_id: String,
+    usage: Usage,
+    cost: Cost,
+    exposures: List(Exposure),
+    breaches: List(Breach),
+  )
+}
+
+type Charge {
+  Charge(measure: Measure, exposure: Exposure)
+}
+
+type Measure {
+  Dollars
+  Converted(rate: Conversion)
+  Tokens(kind: TokenKind)
+}
+
+type Pricing {
+  Pricing(attempt: ModelAttempt, prices: Prices, bounds: Bounds)
+}
+
+type Work {
+  ToolWork
+  ModelWork(Pricing)
+}
+
+type Plan {
+  Plan(ledger: Ledger, charges: List(Charge))
+}
+
+type Bill {
+  Bill(usage: Usage, cost: Cost)
+}
+
+type Settlement {
+  Settlement(ledger: Ledger, breaches: List(Breach))
+}
+
+type ResultFor(value) =
+  Result(value, Error(AgentError))
+
+/// Create an empty ledger for a new tree. Resume with the existing state.
+///
+/// ### Prepare the first model dispatch in a new tree <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tree_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/accounting.{
+///   type Bounds, type Ledger, type Meter, create_ledger, start_model,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RunId}
+/// import dream_agent/limit.{type ResolvedControls}
+/// import dream_agent/provider.{type BudgetEntry, type ModelAttempt}
+/// import dream_agent/usage.{type Prices}
+/// import dream_errors.{type Error}
+/// import dream_uuid.{type Uuid}
+///
+/// pub fn tree_budget(
+///   root: RunId,
+///   attempt: ModelAttempt,
+///   controls: ResolvedControls(Uuid),
+///   prices: Prices,
+///   bounds: Bounds,
+/// ) -> Result(#(Ledger, List(BudgetEntry(Meter))), Error(AgentError)) {
+///   create_ledger(root)
+///   |> start_model(attempt, controls, prices, bounds)
+/// }
+/// ```
+pub fn create_ledger(root: RunId) -> Ledger {
+  Ledger(root, new(), new(), new(), new())
+}
+
+/// Prepare one model start, with the budget entries for provider admission.
+/// Return the entries only after committing the updated ledger and start
+/// together. A refused admission changes no counter in any scope.
+///
+/// ### Prepare the first model dispatch in a new tree <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tree_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/accounting.{
+///   type Bounds, type Ledger, type Meter, create_ledger, start_model,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RunId}
+/// import dream_agent/limit.{type ResolvedControls}
+/// import dream_agent/provider.{type BudgetEntry, type ModelAttempt}
+/// import dream_agent/usage.{type Prices}
+/// import dream_errors.{type Error}
+/// import dream_uuid.{type Uuid}
+///
+/// pub fn tree_budget(
+///   root: RunId,
+///   attempt: ModelAttempt,
+///   controls: ResolvedControls(Uuid),
+///   prices: Prices,
+///   bounds: Bounds,
+/// ) -> Result(#(Ledger, List(BudgetEntry(Meter))), Error(AgentError)) {
+///   create_ledger(root)
+///   |> start_model(attempt, controls, prices, bounds)
+/// }
+/// ```
+pub fn start_model(
+  ledger: Ledger,
+  attempt: ModelAttempt,
+  controls: ResolvedControls(Uuid),
+  prices: Prices,
+  bounds: Bounds,
+) -> Result(#(Ledger, List(BudgetEntry(Meter))), Error(AgentError)) {
+  let work = ModelWork(Pricing(attempt, prices, bounds))
+  use plan <- try(build_plan(ledger, attempt.id, controls, work))
+  let request = attempt.request
+  let key = Key(request.reference, request.model.provider, request.model.id)
+  let charges = reverse(plan.charges)
+  let entry = ModelEntry(key, Pending(prices, charges))
+  Ok(#(add_entry(plan.ledger, attempt.id, entry), map(charges, create_entry)))
+}
+
+/// Apply only to an authorized tool start. A denied proposal never enters
+/// this transition. Commit once per attempt even if the reply is lost.
+///
+/// ### Count a committed tool start <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tool_dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/accounting.{type Ledger, start_tool}
+/// import dream_agent/action.{type AttemptId}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/limit.{type ResolvedControls}
+/// import dream_errors.{type Error}
+/// import dream_uuid.{type Uuid}
+///
+/// pub fn tool_dispatch(
+///   ledger: Ledger,
+///   attempt: AttemptId,
+///   controls: ResolvedControls(Uuid),
+/// ) -> Result(Ledger, Error(AgentError)) {
+///   start_tool(ledger, attempt, controls)
+/// }
+/// ```
+pub fn start_tool(
+  ledger: Ledger,
+  attempt: AttemptId,
+  controls: ResolvedControls(Uuid),
+) -> Result(Ledger, Error(AgentError)) {
+  use plan <- try(build_plan(ledger, attempt, controls, ToolWork))
+  Ok(add_entry(plan.ledger, attempt, ToolEntry))
+}
+
+/// Apply confirmed evidence to the original start even after interruption.
+/// A duplicate report is harmless. Never free exposure on a missing receipt.
+///
+/// ### Reconcile the original attempt <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/reconcile_usage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/accounting.{
+///   type Correction, type Ledger, type Record, apply_receipt, get_record,
+/// }
+/// import dream_agent/action.{type AttemptId}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/provider.{type ModelReceipt}
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+/// import gleam/result.{try}
+///
+/// pub fn reconcile_usage(
+///   ledger: Ledger,
+///   receipt: ModelReceipt,
+///   attempt id: AttemptId,
+///   on_invalid policy: Correction,
+/// ) -> Result(#(Ledger, Option(Record)), Error(AgentError)) {
+///   use updated <- try(apply_receipt(
+///     ledger,
+///     receipt,
+///     attempt: id,
+///     on_invalid: policy,
+///   ))
+///   Ok(#(updated, get_record(updated, id)))
+/// }
+/// ```
+pub fn apply_receipt(
+  ledger: Ledger,
+  receipt: ModelReceipt,
+  attempt id: AttemptId,
+  on_invalid policy: Correction,
+) -> Result(Ledger, Error(AgentError)) {
+  case get(ledger.attempts, id) {
+    Ok(ModelEntry(key, status)) ->
+      apply_report(ledger, id, key, status, receipt, policy)
+    Ok(ToolEntry) | Error(Nil) -> Error(create_problem(ledger, AttemptNotFound))
+  }
+}
+
+/// Read the declaration order for a scope. An unseen scope has no balances.
+///
+/// ### Read the balance of every cap in one scope <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_usage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/accounting.{type Balance, type Ledger, get_balances}
+/// import dream_agent/limit.{type BudgetScope}
+///
+/// pub fn check_usage(ledger: Ledger, scope: BudgetScope) -> List(Balance) {
+///   get_balances(ledger, scope)
+/// }
+/// ```
+pub fn get_balances(ledger: Ledger, scope: BudgetScope) -> List(Balance) {
+  case get(ledger.terms, scope) {
+    Error(Nil) -> []
+    // index_map supplies only a cap and its position.
+    Ok(terms) ->
+      index_map(get_caps(terms), fn(cap, position) {
+        get_position(ledger, scope, cap, position)
+      })
+  }
+}
+
+/// Look up evidence by billable attempt, independently of action identity.
+///
+/// ### Reconcile the original attempt <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/reconcile_usage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/accounting.{
+///   type Correction, type Ledger, type Record, apply_receipt, get_record,
+/// }
+/// import dream_agent/action.{type AttemptId}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/provider.{type ModelReceipt}
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+/// import gleam/result.{try}
+///
+/// pub fn reconcile_usage(
+///   ledger: Ledger,
+///   receipt: ModelReceipt,
+///   attempt id: AttemptId,
+///   on_invalid policy: Correction,
+/// ) -> Result(#(Ledger, Option(Record)), Error(AgentError)) {
+///   use updated <- try(apply_receipt(
+///     ledger,
+///     receipt,
+///     attempt: id,
+///     on_invalid: policy,
+///   ))
+///   Ok(#(updated, get_record(updated, id)))
+/// }
+/// ```
+pub fn get_record(ledger: Ledger, attempt: AttemptId) -> Option(Record) {
+  case get(ledger.attempts, attempt) {
+    Error(Nil) -> None
+    Ok(ToolEntry) -> Some(ToolStarted)
+    Ok(ModelEntry(_, Pending(_, charges))) ->
+      Some(AwaitingReceipt(map(charges, get_exposure)))
+    Ok(ModelEntry(_, Paid(message, raw, cost, exposures, faults))) ->
+      Some(Reconciled(message, raw, cost, exposures, faults))
+  }
+}
+
+fn create_entry(charge: Charge) -> BudgetEntry(Meter) {
+  case charge.exposure {
+    Covered(meter, _) -> BudgetEntry(meter, Reservation)
+    Unreported(meter) -> BudgetEntry(meter, ReportedSpend)
+  }
+}
+
+fn add_entry(ledger: Ledger, id: AttemptId, entry: Entry) -> Ledger {
+  Ledger(..ledger, attempts: insert(ledger.attempts, id, entry))
+}
+
+fn build_plan(
+  ledger: Ledger,
+  id: AttemptId,
+  controls: ResolvedControls(Uuid),
+  work: Work,
+) -> ResultFor(Plan) {
+  use Nil <- try(validate_attempt(ledger, id))
+  let tree = #(TreeScope(ledger.root), controls.tree)
+  let scopes = unique(map(controls.inherited, create_scope))
+  // try_fold supplies only the accumulated plan and the next scope.
+  try_fold([tree, ..scopes], Plan(ledger, []), fn(plan, scope) {
+    apply_scope(plan, scope, work)
+  })
+}
+
+fn validate_attempt(ledger: Ledger, id: AttemptId) -> ResultFor(Nil) {
+  case has_key(ledger.attempts, id) {
+    True -> Error(create_problem(ledger, AttemptConflict))
+    False -> Ok(Nil)
+  }
+}
+
+fn create_scope(inherited: InheritedBudget(Uuid)) -> #(BudgetScope, Budget) {
+  case inherited {
+    HelperBudget(id, terms) -> #(HelperScope(id), terms)
+    OrganizationBudget(id, terms) -> #(OrganizationScope(id), terms)
+  }
+}
+
+fn apply_scope(
+  plan: Plan,
+  pair: #(BudgetScope, Budget),
+  work: Work,
+) -> ResultFor(Plan) {
+  let #(scope, terms) = pair
+  use ledger <- try(require_terms(plan.ledger, scope, terms))
+  // index_map supplies only the cap and its position.
+  let caps =
+    index_map(get_caps(terms), fn(cap, position) {
+      create_line(scope, cap, position)
+    })
+  // try_fold supplies only the plan and the current cap.
+  try_fold(caps, Plan(..plan, ledger:), fn(current, line) {
+    apply_cap(current, line, work)
+  })
+}
+
+fn require_terms(
+  ledger: Ledger,
+  scope: BudgetScope,
+  budget: Budget,
+) -> ResultFor(Ledger) {
+  case get(ledger.terms, scope) {
+    Error(Nil) ->
+      Ok(Ledger(..ledger, terms: insert(ledger.terms, scope, budget)))
+    Ok(previous) if previous == budget -> Ok(ledger)
+    Ok(_) -> Error(create_problem(ledger, BudgetChanged(scope)))
+  }
+}
+
+fn create_line(scope: BudgetScope, cap: Cap, position: Int) -> #(Meter, Cap) {
+  #(Meter(scope, position, cap_to_limit(cap)), cap)
+}
+
+fn cap_to_limit(cap: Cap) -> Limit {
+  case cap {
+    CostCap(mode, amount) -> CostLimit(amount, mode)
+    ConvertedCostCap(mode, amount, rate) ->
+      ConvertedCostLimit(amount, rate.unit, mode)
+    TokenCap(mode, kind, count) -> TokenLimit(kind, count, mode)
+    RequestCap(count) -> RequestLimit(count)
+    ToolUseCap(count) -> ToolUseLimit(count)
+  }
+}
+
+fn get_position(
+  ledger: Ledger,
+  scope: BudgetScope,
+  cap: Cap,
+  position: Int,
+) -> Balance {
+  get_balance(ledger, Meter(scope, position, cap_to_limit(cap)))
+}
+
+fn get_balance(ledger: Ledger, meter: Meter) -> Balance {
+  unwrap(get(ledger.balances, meter), Balance(meter, 0, 0, 0))
+}
+
+fn set_balance(ledger: Ledger, balance: Balance) -> Ledger {
+  Ledger(..ledger, balances: insert(ledger.balances, balance.meter, balance))
+}
+
+fn apply_cap(plan: Plan, line: #(Meter, Cap), work: Work) -> ResultFor(Plan) {
+  case work, line.1 {
+    ToolWork, ToolUseCap(count) -> apply_dispatch(plan, line.0, count)
+    ToolWork, _ -> Ok(plan)
+    ModelWork(..), ToolUseCap(_) -> Ok(plan)
+    ModelWork(..), RequestCap(count) -> apply_dispatch(plan, line.0, count)
+    ModelWork(basis), CostCap(mode, amount) ->
+      apply_cost(
+        plan,
+        line.0,
+        Dollars,
+        basis,
+        mode,
+        microdollars_to_int(amount),
+      )
+    ModelWork(basis), ConvertedCostCap(mode, amount, rate) ->
+      apply_cost(plan, line.0, Converted(rate), basis, mode, amount)
+    ModelWork(basis), TokenCap(mode, kind, count) ->
+      apply_mode(plan, line.0, Tokens(kind), basis, mode, count)
+  }
+}
+
+fn apply_dispatch(plan: Plan, meter: Meter, count: Int) -> ResultFor(Plan) {
+  let balance = get_balance(plan.ledger, meter)
+  use Nil <- try(require_room(plan.ledger, meter, balance.charged < count))
+  let next = Balance(..balance, charged: balance.charged + 1)
+  Ok(Plan(..plan, ledger: set_balance(plan.ledger, next)))
+}
+
+fn apply_cost(
+  plan: Plan,
+  meter: Meter,
+  measure: Measure,
+  basis: Pricing,
+  mode: SpendMode,
+  amount: Int,
+) -> ResultFor(Plan) {
+  let model = basis.attempt.request.model
+  let cost =
+    usage_to_cost(
+      Usage(0, 0, 0, 0, 0, 0),
+      basis.prices,
+      provider: model.provider,
+      model: model.id,
+    )
+  use _ <- try(require_amount(plan.ledger, cost))
+  apply_mode(plan, meter, measure, basis, mode, amount)
+}
+
+fn require_amount(ledger: Ledger, cost: Cost) -> ResultFor(Microdollars) {
+  case cost {
+    PriceNotSet(provider, model, _, _) ->
+      Error(create_problem(ledger, NoPrice(provider, model)))
+    Priced(amount: value, ..) -> Ok(value)
+  }
+}
+
+fn apply_mode(
+  plan: Plan,
+  meter: Meter,
+  measure: Measure,
+  basis: Pricing,
+  mode: SpendMode,
+  amount: Int,
+) -> ResultFor(Plan) {
+  let balance = get_balance(plan.ledger, meter)
+  case mode {
+    ReportedSpend -> apply_reported(plan, balance, measure, amount)
+    Reservation ->
+      apply_bound(plan, balance, measure, amount, build_bound(basis, measure))
+  }
+}
+
+fn apply_reported(
+  plan: Plan,
+  balance: Balance,
+  measure: Measure,
+  amount: Int,
+) -> ResultFor(Plan) {
+  use Nil <- try(require_room(
+    plan.ledger,
+    balance.meter,
+    balance.charged < amount,
+  ))
+  let next = Balance(..balance, unknown: balance.unknown + 1)
+  Ok(add_charge(plan, next, Charge(measure, Unreported(balance.meter))))
+}
+
+fn apply_bound(
+  plan: Plan,
+  balance: Balance,
+  measure: Measure,
+  amount: Int,
+  bound: Option(Int),
+) -> ResultFor(Plan) {
+  use held <- try(require_bound(plan.ledger, bound))
+  let total = balance.charged + balance.reserved + held
+  use Nil <- try(require_room(plan.ledger, balance.meter, total <= amount))
+  let next = Balance(..balance, reserved: balance.reserved + held)
+  Ok(add_charge(plan, next, Charge(measure, Covered(balance.meter, held))))
+}
+
+fn add_charge(plan: Plan, balance: Balance, charge: Charge) -> Plan {
+  Plan(set_balance(plan.ledger, balance), [charge, ..plan.charges])
+}
+
+fn require_bound(ledger: Ledger, bound: Option(Int)) -> ResultFor(Int) {
+  case bound {
+    Some(value) if value >= 0 -> Ok(value)
+    _ -> Error(create_problem(ledger, ExposureUnbounded))
+  }
+}
+
+fn require_room(ledger: Ledger, meter: Meter, fits: Bool) -> ResultFor(Nil) {
+  case fits {
+    True -> Ok(Nil)
+    False ->
+      Error(create_problem(ledger, BudgetReached(meter.scope, meter.limit)))
+  }
+}
+
+fn build_bound(basis: Pricing, measure: Measure) -> Option(Int) {
+  case measure {
+    Dollars ->
+      map_option(
+        basis.bounds.cost(basis.attempt, basis.prices),
+        microdollars_to_int,
+      )
+    Converted(rate) -> basis.bounds.converted(basis.attempt, basis.prices, rate)
+    Tokens(kind) -> basis.bounds.tokens(basis.attempt, kind)
+  }
+}
+
+fn get_exposure(charge: Charge) -> Exposure {
+  charge.exposure
+}
+
+fn apply_report(
+  ledger: Ledger,
+  id: AttemptId,
+  key: Key,
+  status: Status,
+  receipt: ModelReceipt,
+  policy: Correction,
+) -> ResultFor(Ledger) {
+  let reported = Key(receipt.reference, receipt.provider, receipt.model_id)
+  case reported == key {
+    False -> Error(create_problem(ledger, ModelStepMismatch))
+    True -> apply_status(ledger, id, key, status, receipt, policy)
+  }
+}
+
+fn apply_status(
+  ledger: Ledger,
+  id: AttemptId,
+  key: Key,
+  status: Status,
+  receipt: ModelReceipt,
+  policy: Correction,
+) -> ResultFor(Ledger) {
+  case status {
+    Paid(message, raw, cost, _, _) ->
+      match_report(ledger, message, raw, cost, receipt)
+    Pending(prices, charges) ->
+      apply_pending(ledger, id, key, receipt, prices, charges, policy)
+  }
+}
+
+fn match_report(
+  ledger: Ledger,
+  message: String,
+  raw: Usage,
+  cost: Cost,
+  receipt: ModelReceipt,
+) -> ResultFor(Ledger) {
+  let reported = receipt.response.usage
+  case
+    message == receipt.response.message_id,
+    contains([raw, cost.usage], reported)
+  {
+    True, True -> Ok(ledger)
+    _, _ -> Error(create_problem(ledger, ReceiptConflict))
+  }
+}
+
+fn apply_pending(
+  ledger: Ledger,
+  id: AttemptId,
+  key: Key,
+  receipt: ModelReceipt,
+  prices: Prices,
+  charges: List(Charge),
+  policy: Correction,
+) -> ResultFor(Ledger) {
+  let message = receipt.response.message_id
+  use claimed <- try(add_receipt(ledger, id, key.provider, message))
+  use usage <- try(require_usage(ledger, id, receipt, policy))
+  let cost =
+    usage_to_cost(usage, prices, provider: key.provider, model: key.model)
+  let bill = Bill(usage, cost)
+  // try_fold supplies only the accumulated settlement and its next charge.
+  use result <- try(
+    try_fold(charges, Settlement(claimed, []), fn(current, charge) {
+      apply_charge(current, charge, bill)
+    }),
+  )
+  let status =
+    Paid(
+      message,
+      receipt.response.usage,
+      cost,
+      map(charges, get_exposure),
+      reverse(result.breaches),
+    )
+  Ok(add_entry(result.ledger, id, ModelEntry(key, status)))
+}
+
+fn require_usage(
+  ledger: Ledger,
+  id: AttemptId,
+  receipt: ModelReceipt,
+  policy: Correction,
+) -> ResultFor(Usage) {
+  case is_valid(receipt.response.usage), policy {
+    True, _ -> Ok(receipt.response.usage)
+    False, ReturnInvalid -> Error(create_problem(ledger, InvalidUsage))
+    False, VerifyUsage(check) -> validate_correction(ledger, check(id, receipt))
+  }
+}
+
+fn validate_correction(
+  ledger: Ledger,
+  correction: ResultFor(Usage),
+) -> ResultFor(Usage) {
+  use usage <- try(correction)
+  case is_valid(usage) {
+    True -> Ok(usage)
+    False -> Error(create_problem(ledger, InvalidUsage))
+  }
+}
+
+fn is_valid(usage: Usage) -> Bool {
+  all(
+    [
+      usage.input_tokens,
+      usage.output_tokens,
+      usage.cache_read_tokens,
+      usage.cache_write_tokens,
+      usage.requests,
+      usage.tool_uses,
+    ],
+    is_count,
+  )
+}
+
+fn is_count(value: Int) -> Bool {
+  value >= 0
+}
+
+fn add_receipt(
+  ledger: Ledger,
+  id: AttemptId,
+  provider: String,
+  message: String,
+) -> ResultFor(Ledger) {
+  case message {
+    "" -> Ok(ledger)
+    _ -> add_identity(ledger, id, #(provider, message))
+  }
+}
+
+fn add_identity(
+  ledger: Ledger,
+  id: AttemptId,
+  key: #(String, String),
+) -> ResultFor(Ledger) {
+  case has_key(ledger.receipts, key) {
+    True -> Error(create_problem(ledger, ReceiptConflict))
+    False -> Ok(Ledger(..ledger, receipts: insert(ledger.receipts, key, id)))
+  }
+}
+
+fn apply_charge(
+  result: Settlement,
+  charge: Charge,
+  bill: Bill,
+) -> ResultFor(Settlement) {
+  use amount <- try(get_amount(result.ledger, charge.measure, bill))
+  let balance = get_balance(result.ledger, charge.exposure.meter)
+  let posted = Balance(..balance, charged: balance.charged + amount)
+  case charge.exposure {
+    Covered(_, bound) -> Ok(apply_covered(result, posted, amount, bound))
+    Unreported(_) ->
+      Ok(
+        Settlement(
+          ..result,
+          ledger: set_balance(
+            result.ledger,
+            Balance(..posted, unknown: posted.unknown - 1),
+          ),
+        ),
+      )
+  }
+}
+
+fn get_amount(ledger: Ledger, measure: Measure, bill: Bill) -> ResultFor(Int) {
+  case measure {
+    Tokens(kind) -> Ok(count_tokens(bill.usage, kind))
+    Dollars ->
+      result.map(require_amount(ledger, bill.cost), microdollars_to_int)
+    Converted(rate) ->
+      result.map(require_amount(ledger, bill.cost), count_units(_, rate))
+  }
+}
+
+fn count_units(amount: Microdollars, rate: Conversion) -> Int {
+  apply_conversion(amount, rate).amount
+}
+
+fn count_tokens(usage: Usage, kind: TokenKind) -> Int {
+  case kind {
+    InputTokens -> usage.input_tokens
+    OutputTokens -> usage.output_tokens
+    CacheReadTokens -> usage.cache_read_tokens
+    CacheWriteTokens -> usage.cache_write_tokens
+    TotalTokens ->
+      usage.input_tokens
+      + usage.output_tokens
+      + usage.cache_write_tokens
+      + usage.cache_read_tokens
+  }
+}
+
+fn apply_covered(
+  result: Settlement,
+  posted: Balance,
+  amount: Int,
+  bound: Int,
+) -> Settlement {
+  let balance = Balance(..posted, reserved: posted.reserved - bound)
+  let ledger = set_balance(result.ledger, balance)
+  case amount > bound {
+    True ->
+      Settlement(ledger, [
+        Breach(posted.meter, bound, amount),
+        ..result.breaches
+      ])
+    False -> Settlement(ledger, result.breaches)
+  }
+}
+
+fn create_problem(ledger: Ledger, reason: Reason) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(Some(ledger.root), None, reason))
+}

@@ -115,11 +115,11 @@ pub fn tests() -> TestSuite {
       fn() {
         // Arrange
         let budget =
-          create_budget(TokenCap(InputTokens, 200_000))
-          |> add_cap(TokenCap(OutputTokens, 200_000))
-          |> add_cap(TokenCap(TotalTokens, 2_000_000))
-          |> add_cap(TokenCap(CacheReadTokens, 200_000))
-          |> add_cap(TokenCap(CacheWriteTokens, 200_000))
+          create_budget(TokenCap(ReportedSpend, InputTokens, 200_000))
+          |> add_cap(TokenCap(Reservation, OutputTokens, 200_000))
+          |> add_cap(TokenCap(Reservation, TotalTokens, 2_000_000))
+          |> add_cap(TokenCap(Reservation, CacheReadTokens, 200_000))
+          |> add_cap(TokenCap(ReportedSpend, CacheWriteTokens, 200_000))
           |> add_cap(RequestCap(200))
           |> add_cap(ToolUseCap(500))
 
@@ -130,11 +130,11 @@ pub fn tests() -> TestSuite {
         actual
         |> should
         |> be_equal([
-          TokenCap(InputTokens, 200_000),
-          TokenCap(OutputTokens, 200_000),
-          TokenCap(TotalTokens, 2_000_000),
-          TokenCap(CacheReadTokens, 200_000),
-          TokenCap(CacheWriteTokens, 200_000),
+          TokenCap(ReportedSpend, InputTokens, 200_000),
+          TokenCap(Reservation, OutputTokens, 200_000),
+          TokenCap(Reservation, TotalTokens, 2_000_000),
+          TokenCap(Reservation, CacheReadTokens, 200_000),
+          TokenCap(ReportedSpend, CacheWriteTokens, 200_000),
           RequestCap(200),
           ToolUseCap(500),
         ])
@@ -336,7 +336,8 @@ pub fn tests() -> TestSuite {
         |> set_budget(tree)
       let assert Ok(registry) =
         create_config() |> set_defaults(defaults) |> validate_config
-      let replacement = create_budget(TokenCap(TotalTokens, 2_000_000))
+      let replacement =
+        create_budget(TokenCap(Reservation, TotalTokens, 2_000_000))
       let run = create_controls() |> set_budget(replacement)
 
       // Act

@@ -12,16 +12,17 @@ import dream_agent/failure.{
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
-  AmbiguousAgent, AmbiguousToolCalls, AnswerInvalid, AnswerRefused, BudgetNotSet,
+  AmbiguousAgent, AmbiguousToolCalls, AnswerInvalid, AnswerRefused,
+  AttemptConflict, AttemptNotFound, BudgetChanged, BudgetNotSet, BudgetReached,
   ConfigInvalid, ContentRemoved, CopyFailed, DecisionChanged, DecisionClosed,
   DecisionNotFound, DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded,
   FeedMismatch, HistoryDenied, InvalidAllowance, InvalidRateHeader,
-  InvalidStepReply, LimitReached, MessageInvalid, MigrationConflict,
-  ModelStepMismatch, ModelStepUnavailable, OwnershipLost, PlaybackExhausted,
-  PlaybackKeyConflict, PlaybackStopped, PriceNotSet, ProviderFailed,
-  ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
-  RealModelCallRefused, RecordingMismatch, RepeatedRateHeader, RunChanged,
-  RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
+  InvalidStepReply, InvalidUsage, LimitReached, MessageInvalid,
+  MigrationConflict, ModelStepMismatch, ModelStepUnavailable, OwnershipLost,
+  PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped, PriceNotSet,
+  ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
+  RealModelCallRefused, ReceiptConflict, RecordingMismatch, RepeatedRateHeader,
+  RunChanged, RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
   RuntimeStopFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
   SubscriberUnavailable, ToolBindingMismatch, ToolRunnerFailed, UnknownAgent,
   UnknownProvider,
@@ -141,7 +142,13 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     ContentRemoved -> Failed("Content removed", error)
     ModelStepMismatch -> Conflict("Model step does not match its record", error)
     ModelStepUnavailable -> Invalid("No model request is pending", error)
-    ExposureUnbounded -> Failed("Cost exposure has no trustworthy bound", error)
+    BudgetReached(_, _) -> Failed("Budget reached", error)
+    BudgetChanged(_) -> Conflict("Budget changed", error)
+    AttemptConflict -> Conflict("Attempt already committed", error)
+    AttemptNotFound -> NotFound("No matching model attempt", error)
+    ReceiptConflict -> Conflict("Receipt conflicts with dispatch", error)
+    InvalidUsage -> Invalid("Invalid usage counts", error)
+    ExposureUnbounded -> Failed("Exposure has no trustworthy bound", error)
     LimitReached(_) -> Failed("Execution reached a limit", error)
     RealModelCallRefused -> Failed("Real model call refused", error)
     PlaybackExhausted -> Failed("Recording exhausted", error)

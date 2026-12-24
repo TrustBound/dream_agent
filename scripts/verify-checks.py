@@ -72,6 +72,24 @@ def main():
         expect_failure(copy, "a stale example", "README.md:")
         readme.write_text(original)
 
+        expect_type_error(copy, "a token cap without its own accounting mode",
+                          'TokenCap(kind: TotalTokens, tokens: 200_000)',
+                          ["Incorrect arity", " - mode"],
+                          "import dream_agent/limit.{TokenCap, TotalTokens}")
+        expect_type_error(copy, "a settlement without an invalid usage policy",
+                          'fn(book: Ledger, report: ModelReceipt, id: AttemptId) { '
+                          'apply_receipt(book, report, attempt: id) }',
+                          ["Incorrect arity", " - on_invalid"],
+                          "import dream_agent/accounting.{type Ledger, apply_receipt}\n"
+                          "import dream_agent/action.{type AttemptId}\n"
+                          "import dream_agent/provider.{type ModelReceipt}")
+        expect_type_error(copy, "a business action used as a dispatch",
+                          'fn(book: Ledger, controls: ResolvedControls(dream_uuid.Uuid)) { '
+                          'start_tool(book, ActionRef(nil), controls) }',
+                          ["Type mismatch", "ActionRef", "AttemptId"],
+                          "import dream_agent/accounting.{type Ledger, start_tool}\n"
+                          "import dream_agent/action.{ActionRef}\n"
+                          "import dream_agent/limit.{type ResolvedControls}")
         expect_type_error(copy, "an amount-only cost cap",
                           'CostCap(amount: dollars(5))',
                           ["Incorrect arity", " - mode"],
