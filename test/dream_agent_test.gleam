@@ -63,6 +63,7 @@ import dream_agent/stdio_test
 import dream_agent/subagent_test
 import dream_agent/summary_test
 import dream_agent/suspension_test
+import dream_agent/team_test
 import dream_agent/timer_test
 import dream_agent/tool_test
 import dream_agent/topic_test
@@ -111,6 +112,7 @@ pub fn main() {
     handoff_test.tests(),
     history_test.tests(),
     subagent_test.tests(),
+    team_test.tests(),
     summary_test.tests(),
     bedrock_test.tests(),
     bedrock_stream_test.tests(),

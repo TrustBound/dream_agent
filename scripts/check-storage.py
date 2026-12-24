@@ -789,6 +789,60 @@ def wait_for_blocked_session(holder, waiting, pid):
             raise SystemExit("The competing operation bypassed the first transaction")
 
 
+def check_competing_team_claims(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        CREATE FUNCTION pg_temp.team_actor(n integer) RETURNS agent_team_actor LANGUAGE sql AS $$
+          SELECT ROW('red',pg_temp.id(25100),pg_temp.id(n),pg_temp.id(401),2,pg_temp.id(n+2))::agent_team_actor
+        $$;
+    """
+    first = """
+        BEGIN;
+        SELECT (agent_claim_team_task(pg_temp.team_actor(25010),pg_temp.id(25110))).claimed_by=pg_temp.id(25010);
+    """
+    second = """
+        SELECT pg_temp.verify(agent_claim_team_task(pg_temp.team_actor(25020),pg_temp.id(25110)) IS NULL,
+          'the waiting member cannot claim the same task');
+    """
+    options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with subprocess.Popen(psql, **options) as waiting, subprocess.Popen(psql, **options) as holder:
+        try:
+            if read_session(holder, connection + first) != "t":
+                raise SystemExit("The first member was unable to claim the pending task")
+            pid = int(read_session(waiting, connection + "SELECT pg_backend_pid();"))
+            waiting.stdin.write(second)
+            waiting.stdin.close()
+            wait_for_blocked_session(holder, waiting, pid)
+            holder.stdin.write("COMMIT;\n")
+        finally:
+            holder.stdin.close()
+        if holder.wait() or waiting.wait():
+            raise SystemExit("Team task contention failed")
+
+    inspect = connection + """
+        SELECT pg_temp.verify((SELECT claimed_by=pg_temp.id(25010) AND status='in_progress' FROM agent_team_tasks
+          WHERE id=pg_temp.id(25110)), 'only the committed winner owns the task');
+        SELECT pg_temp.verify(agent_complete_team_task(pg_temp.team_actor(25020),pg_temp.id(25110)) IS NULL,
+          'the losing member cannot complete the task');
+        SELECT pg_temp.verify(agent_claim_team_task(pg_temp.team_actor(25020),pg_temp.id(25120)) IS NULL,
+          'the claim alone cannot unblock the dependent task');
+        SELECT pg_temp.verify((agent_complete_team_task(pg_temp.team_actor(25010),pg_temp.id(25110))).status='completed',
+          'the original claimant can finish its work');
+        SELECT pg_temp.verify((SELECT blocked_by='{}' FROM agent_load_team_tasks('red',pg_temp.id(25100),pg_temp.id(25020))
+          WHERE (task).id=pg_temp.id(25120)), 'completion resolves the blocker');
+        SELECT pg_temp.verify((agent_claim_team_task(pg_temp.team_actor(25020),pg_temp.id(25120))).claimed_by=pg_temp.id(25020),
+          'a member can claim the unblocked dependent task');
+        SELECT pg_temp.verify(agent_claim_team_task(pg_temp.team_actor(25010),pg_temp.id(25110)) IS NULL,
+          'a finished task stays finished');
+        UPDATE agent_run_trees SET owner=pg_temp.id(403),generation=3 WHERE root_run_id=pg_temp.id(25000);
+        SELECT pg_temp.reject($q$SELECT FROM agent_complete_team_task(pg_temp.team_actor(25020),pg_temp.id(25120))$q$,'55000');
+    """
+    subprocess.run(psql, input=inspect, text=True, env=env, check=True)
+    print("Verified unique team claim under real contention, rollback, dependencies and stale owner rejection")
+
+
+
 def check_lease_renewal(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -880,6 +934,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_helper_messages.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_workflow_routes.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_workflow_observations.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_team_tasks.sql").read_text())
+    check_competing_team_claims(psql, env, support)
     check_competing_helper_message(psql, env, support)
     execute(support + (ROOT / "test/sql/helper_questions.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_helper_questions.sql").read_text())

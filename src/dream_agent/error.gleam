@@ -35,8 +35,8 @@ import dream_agent/outcome.{
   RuleBindingChanged, RuleNotFound, RuleScopeMismatch, RunChanged, RunFinished,
   RunNotFound, RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed,
   SandboxFailed, SchemaOutOfDate, StoredInputInvalid, StoredOutputInvalid,
-  SubscriberUnavailable, ToolBindingMismatch, ToolRunnerFailed, TrippedGuardrail,
-  UnknownAgent, UnknownProvider, WorkflowFailed,
+  SubscriberUnavailable, TeamChanged, ToolBindingMismatch, ToolRunnerFailed,
+  TrippedGuardrail, UnknownAgent, UnknownProvider, WorkflowFailed,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_cause,
@@ -170,6 +170,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     OutputPending -> Conflict("Run output pending", error)
     RunFinished(_) -> Conflict("Run already finished", error)
     RunChanged -> Conflict("Run state changed", error)
+    TeamChanged -> Conflict("Team state changed", error)
     DecisionClosed(_) -> Conflict("Decision already closed", error)
     DecisionChanged -> Conflict("Decision changed", error)
     MigrationConflict ->
