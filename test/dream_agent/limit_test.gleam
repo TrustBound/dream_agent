@@ -7,11 +7,12 @@ import dream_agent/config.{
 }
 import dream_agent/error.{AgentError}
 import dream_agent/limit.{
-  CacheReadTokens, CacheWriteTokens, ConvertedCostCap, CostCap, HelperBudget,
-  InputTokens, OrganizationBudget, OutputTokens, ReportedSpend, RequestCap,
-  Reservation, ResolvedControls, Shape, TokenCap, ToolUseCap, TotalTokens,
-  add_cap, apply_limits, create_budget, create_limits, get_caps,
-  set_max_concurrent_agents, set_max_depth, set_max_turns,
+  CacheReadTokens, CacheWriteTokens, ConvertedCostCap, CostCap, CountExecuting,
+  CountUnfinished, HelperBudget, InputTokens, OrganizationBudget, OutputTokens,
+  ReportedSpend, RequestCap, Reservation, ResolvedControls, Shape, TokenCap,
+  ToolUseCap, TotalTokens, add_cap, apply_limits, create_budget, create_limits,
+  get_caps, set_agent_counting, set_max_concurrent_agents, set_max_depth,
+  set_max_turns,
 }
 import dream_agent/money.{conversion, dollars, microdollars_to_int}
 import dream_agent/outcome.{BudgetNotSet}
@@ -21,12 +22,63 @@ import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, nil}
 import gleam/option.{None}
+import snippets/agent_counting.{agent_counting}
 import snippets/managed_controls.{managed_controls}
 import snippets/run_budget.{run_budget}
 import snippets/run_shape.{run_shape}
 
 pub fn tests() -> TestSuite {
   describe("Run controls", [
+    it("inherit execution counting independently of the run capacity", fn() {
+      // Arrange
+      let defaults = create_limits() |> set_agent_counting(CountExecuting)
+      let run = create_limits() |> set_max_concurrent_agents(10)
+
+      // Act
+      let actual = apply_limits(run, defaults)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Shape(3, 10, 50, CountExecuting))
+      |> or_fail_with(
+        "A capacity change must preserve the application counting policy",
+      )
+    }),
+    it(
+      "restore unfinished counting without changing the inherited capacity",
+      fn() {
+        // Arrange
+        let defaults =
+          create_limits()
+          |> set_agent_counting(CountExecuting)
+          |> set_max_concurrent_agents(10)
+
+        // Act
+        let actual = agent_counting(create_limits(), defaults, CountUnfinished)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Shape(3, 10, 50, CountUnfinished))
+        |> or_fail_with(
+          "A run can override only how the tree counts its members",
+        )
+      },
+    ),
+    it("select executing agents for a tree with ordinary shape defaults", fn() {
+      // Act
+      let actual =
+        agent_counting(create_limits(), create_limits(), CountExecuting)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Shape(3, 20, 50, CountExecuting))
+      |> or_fail_with(
+        "Changing membership does not change the numeric defaults",
+      )
+    }),
     it("use the shipped shape only where both selections omit a value", fn() {
       // Act
       let actual = apply_limits(create_limits(), create_limits())
@@ -34,7 +86,7 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Shape(3, 20, 50))
+      |> be_equal(Shape(3, 20, 50, CountUnfinished))
       |> or_fail_with(
         "Expected the operation to use the shipped shape only where both selections omit a value",
       )
@@ -46,7 +98,7 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Shape(2, 10, 20))
+      |> be_equal(Shape(2, 10, 20, CountUnfinished))
       |> or_fail_with(
         "Expected the operation to combine per-run turns with application depth and concurrency",
       )
@@ -63,7 +115,7 @@ pub fn tests() -> TestSuite {
         // Assert
         actual
         |> should
-        |> be_equal(Shape(3, 20, 20))
+        |> be_equal(Shape(3, 20, 20, CountUnfinished))
         |> or_fail_with(
           "Expected the operation to resolve depth at the run while keeping application turns and shipped concurrency",
         )
@@ -81,7 +133,7 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Shape(2, 20, 50))
+      |> be_equal(Shape(2, 20, 50, CountUnfinished))
       |> or_fail_with(
         "Expected the operation to keep application depth while changing only concurrency",
       )
@@ -105,7 +157,7 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Shape(3, 20, 50))
+      |> be_equal(Shape(3, 20, 50, CountUnfinished))
       |> or_fail_with(
         "Expected the operation to override all application fields independently",
       )
@@ -258,7 +310,9 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Ok(ResolvedControls(Shape(3, 20, 50), tree, [])))
+      |> be_equal(
+        Ok(ResolvedControls(Shape(3, 20, 50, CountUnfinished), tree, [])),
+      )
       |> or_fail_with(
         "Expected the operation to accept an explicit tree budget without application settings",
       )
@@ -279,7 +333,9 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Ok(ResolvedControls(Shape(2, 20, 20), tree, [])))
+      |> be_equal(
+        Ok(ResolvedControls(Shape(2, 20, 20, CountUnfinished), tree, [])),
+      )
       |> or_fail_with(
         "Expected the operation to inherit the application budget when overriding only the shape",
       )
@@ -310,7 +366,7 @@ pub fn tests() -> TestSuite {
         |> should
         |> be_equal(
           Ok(
-            ResolvedControls(Shape(3, 20, 50), tree, [
+            ResolvedControls(Shape(3, 20, 50, CountUnfinished), tree, [
               OrganizationBudget(nil, organization),
               HelperBudget(max, child),
             ]),
@@ -347,7 +403,11 @@ pub fn tests() -> TestSuite {
       actual
       |> should
       |> be_equal(
-        Ok(ResolvedControls(Shape(3, 10, 50), replacement, inherited)),
+        Ok(ResolvedControls(
+          Shape(3, 10, 50, CountUnfinished),
+          replacement,
+          inherited,
+        )),
       )
       |> or_fail_with(
         "Expected the operation to replace only the tree budget and preserve every inherited scope",
@@ -371,7 +431,7 @@ pub fn tests() -> TestSuite {
       |> should
       |> be_equal(
         Ok(
-          ResolvedControls(Shape(3, 20, 50), tree, [
+          ResolvedControls(Shape(3, 20, 50, CountUnfinished), tree, [
             HelperBudget(nil, tree),
             HelperBudget(max, tree),
           ]),

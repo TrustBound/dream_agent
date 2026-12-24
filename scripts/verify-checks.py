@@ -213,6 +213,21 @@ def main():
                           'RewriteCall(create_tool_ref(nil))',
                           ["Type mismatch", "ToolRef", "Json"],
                           hook_imports + "\nimport dream_agent/access.{create_tool_ref}")
+        helper_imports = "import dream_agent/subagent\nimport dream_agent/identity.{RunId}"
+        expect_type_error(copy, "an unaccepted run ID used as a helper",
+                          'subagent.get_child(RunId(nil))',
+                          ["Type mismatch", "RunId", "Helper"], helper_imports)
+        expect_type_error(copy, "an ownership claim substituted for a typed helper",
+                          'subagent.get_child(subagent.TreeClaim(RunId(nil), nil, 1))',
+                          ["Type mismatch", "TreeClaim", "Helper"], helper_imports)
+        expect_type_error(copy, "a number substituted for a tree counting policy",
+                          'limit.set_agent_counting(limit.create_limits(), 1)',
+                          ["Type mismatch", "AgentCounting", "Int"], "import dream_agent/limit")
+        expect_type_error(copy, "a number supplied as a model-authored helper request",
+                          'fn(parent, commands, registration) { '
+                          'subagent.start_helper(parent, commands, agent: helper, '
+                          'definition: registration, input: 2) }',
+                          ["Type mismatch", "String", "Int"], helper_imports)
         expect_type_error(copy, "a wait without the requested return behavior",
                           'fn(commands: execution.RunStore(Nil, Nil, String, String)) { '
                           'execution.run_agent_until(execution.create_request(agent: helper) |> execution.set_input("hello"), '

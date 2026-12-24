@@ -429,6 +429,45 @@ def check_model_step(psql, env, support):
     print("Verified committed admission at dispatch, typed replay in a new VM, rollback, lost acknowledgement and removal")
 
 
+def check_helper_admission(psql, env, support):
+    # Establish the old snapshot first. Commit a competing helper in another
+    # connection. A stale count must not allow the parked child to re-enter.
+    setup = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        UPDATE agent_runs SET status='waiting',run_version=pg_temp.id(8216)
+          WHERE organization='red' AND id=pg_temp.id(8210);
+        BEGIN ISOLATION LEVEL REPEATABLE READ;
+        SELECT count(*) FROM agent_runs WHERE organization='red'
+          AND root_run_id=pg_temp.id(8200) AND status='running';
+    """
+    competing = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        SELECT FROM agent_start_helper('red',pg_temp.id(8200),pg_temp.id(401),2,
+          pg_temp.id(8202),ROW(pg_temp.id(8230),pg_temp.id(8231),pg_temp.id(8232),
+            pg_temp.id(72),'research','v2','shared',pg_temp.id(8233))::agent_helper_start);
+    """
+    with subprocess.Popen(psql, env=env, text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as stale:
+        try:
+            stale.stdin.write(setup)
+            stale.stdin.flush()
+            if stale.stdout.readline().strip() != "1":
+                raise SystemExit("Expected a parked child and one occupied slot")
+            subprocess.run(psql, input=competing, text=True, env=env, check=True)
+            stale.stdin.write("""
+                SELECT pg_temp.reject($q$SELECT agent_resume_member('red',pg_temp.id(8210),
+                   pg_temp.id(401),2,pg_temp.id(8216),pg_temp.id(8217))$q$,'40001');
+                ROLLBACK;
+            """)
+        finally:
+            stale.stdin.close()
+        if stale.wait():
+            raise SystemExit("A stale snapshot could admit a second helper to the last slot")
+    print("Verified helper admission against a competing resume on an older snapshot")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -462,6 +501,7 @@ def check_schema(psql, env):
         if file.name == "15_exposure_terms.sql":
             execute(support + (ROOT / "test/sql/child_budget.sql").read_text())
             execute(support + (ROOT / "test/sql/reload_budget.sql").read_text())
+    check_helper_admission(psql, env, support)
     check_wakeup_listener(psql, env, support)
     execute(support + (ROOT / "test/sql/journal_scope.sql").read_text())
     check_protected_outputs(psql, env, support)

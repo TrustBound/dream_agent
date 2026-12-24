@@ -1,6 +1,6 @@
 # Getting started with Dream Agent
 
-[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run)
+[Usage](#usage) · [Examples](#examples) · [Install the durable schema](#install-the-durable-schema) · [Configure managed startup](#configure-managed-startup) · [Plan recovery without dispatch](#plan-recovery-without-dispatch) · [Register versioned agents](#register-versioned-agents) · [Read a provider event stream](#read-a-provider-event-stream) · [Rebuild authorized history](#rebuild-authorized-history) · [Describe operations for tracing](#describe-operations-for-tracing) · [Prepare an Anthropic request](#prepare-an-anthropic-request) · [Read a streamed Anthropic response](#read-a-streamed-anthropic-response) · [Use structured replies and strict tools](#use-structured-replies-and-strict-tools) · [Plan a review](#plan-a-review) · [Ask for data](#ask-for-data) · [Admit a model attempt](#admit-a-model-attempt) · [Encode Responses input](#encode-responses-input) · [Read a Responses stream](#read-a-responses-stream) · [Resume a stored response](#resume-a-stored-response) · [Clear old tool output](#clear-old-tool-output) · [Fork a session with an edit](#fork-a-session-with-an-edit) · [Summarize authorized history](#summarize-authorized-history) · [Sign a Bedrock request](#sign-a-bedrock-request) · [Read a Bedrock event stream](#read-a-bedrock-event-stream) · [Use Claude on Bedrock](#use-claude-on-bedrock) · [Run a Bedrock provider](#run-a-bedrock-provider) · [Discover durable wake-ups](#discover-durable-wake-ups) · [Protect complete text fields](#protect-complete-text-fields) · [Resolve run controls](#resolve-run-controls) · [Record and play model calls](#record-and-play-model-calls) · [Recover a model step](#recover-a-model-step) · [Deliver run events](#deliver-run-events) · [Run protected tool batches](#run-protected-tool-batches) · [Account for a run tree](#account-for-a-run-tree) · [Drive a managed run](#drive-a-managed-run) · [Run a helper](#helper-journals)
 
 <a id="usage"></a>
 
@@ -2346,6 +2346,24 @@ pub fn run_shape(
 }
 ```
 
+### Select which agents occupy a slot <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/agent_counting.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/limit.{
+  type AgentCounting, type Limits, type Shape, apply_limits, set_agent_counting,
+}
+
+pub fn agent_counting(
+  run: Limits,
+  defaults: Limits,
+  counting: AgentCounting,
+) -> Shape {
+  run |> set_agent_counting(counting) |> apply_limits(defaults)
+}
+```
+
+The tree includes the lead. CountUnfinished holds a slot for each ready, running or waiting agent until it finishes. This is the default. CountExecuting includes only agents executing work. A waiting agent releases capacity and must acquire a slot before it resumes. The number of unfinished agents can then exceed the execution cap. The numeric cap and the counting mode inherit independently. Keep the resolved choice for all descendants and after takeover.
+
 ### Choose a mode for every cost cap <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
@@ -3391,3 +3409,72 @@ A new rule evaluation follows each continuing hook. A denial stops the sequence.
 This check never executes a tool. A managed driver applies the remaining mode and review checks to the returned request. For a rewrite, prepare the returned arguments with that binding. Passing an allow verdict back to a batch that has already prepared the previous input would send the wrong arguments. Before dispatch, atomically verify current ownership, authority and approval for the exact revision.
 
 Record the run, action reference and ordered checks together with the disposition in the same transaction. Each rule check carries its revision, actor, operation, verdict and basis. Keep raw arguments, failures and exception details in protected diagnostics, separate from durable audit facts. Never expose a tool decision as a public update.
+
+<a id="helper-journals"></a>
+
+## Run a helper
+
+A harness can start a registered text-input agent under the current run. The child has a separate run ID, session, definition and journal. Its parent and the rest of the tree share an ownership claim and a budget. The harness controls scheduling. Treat the report as untrusted tool data and check the current audience before sharing it.
+
+### Start a helper and recover its report <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/helper_journal.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type RunId}
+import dream_agent/subagent.{
+  type Helper, type HelperStore, type Parent, type TreeClaim, get_child,
+  load_helper, save_report, start_helper,
+}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn ask_helper(
+  parent: Parent,
+  commands: HelperStore(store, services),
+  agent: AgentBinding(services, String, output),
+  definition: Definition(String, output),
+  question: String,
+) -> Result(RunId, Error(AgentError)) {
+  use helper <- try(start_helper(
+    parent,
+    commands,
+    agent:,
+    definition:,
+    input: question,
+  ))
+  Ok(get_child(helper).run.id)
+}
+
+pub fn recover(
+  id: RunId,
+  commands: HelperStore(store, services),
+  parent: Parent,
+  agent: AgentBinding(services, String, output),
+  definition: Definition(String, output),
+) -> Result(Helper(services, output), Error(AgentError)) {
+  load_helper(id, commands, parent:, agent:, definition:)
+}
+
+pub fn deliver(
+  helper: Helper(services, output),
+  commands: HelperStore(store, services),
+  claim: TreeClaim,
+) -> Result(output, Error(AgentError)) {
+  save_report(helper, commands, claim:)
+}
+```
+
+### Connect the store
+
+1. Bind `HelperStore` to an authenticated store and registry. Use the parent snapshot, its resolved controls and its current tree claim. In the start transaction check caller authority, the registered definition and all inherited budgets against locked storage. Save the encoded input as removable content. Use migration 16 and `agent_start_helper` to start the parent and child steps together. Supply separate run and session identities and the resolved order of the new session. Return the accepted child only after commit.
+2. Finish the committed spawn and child input steps with `agent_finish_step` in a later transaction. The driver runs the child. Persist the child's final result reference with its finished step and run. Keep the source and authorization data with that result.
+3. Load the child by its ID after a restart. Resolve its original registration, including a historical version when necessary. The read callback must check current access. Supply the current owner's claim even if the same server reclaimed the tree.
+4. To deliver a report, Dream Agent reads the child again and checks the typed output. In the report callback recheck permission, the exact child version, result and ancestry under lock. Call `agent_start_helper_report` for the committed final sequence. It links the result to the immediate parent's journal once. Finish the report in a subsequent transaction before acknowledging success. On an uncertain commit, inspect the durable link and step state before taking any further action. A waiting parent still needs admission to run.
+
+### Apply the resolved tree settings
+
+Persist the resolved `depth`, `concurrent_agents` and `agent_counting` in the root's limits. Write `count_unfinished` or `count_executing` from the effective setting. A missing counting field on a previous tree means `count_unfinished`. Preserve the budget and inherited controls in the same tree. A new child inherits its parent’s controls.
+
+Use `agent_resume_member` to change a ready or waiting run to running. A wake-up alone cannot reserve capacity. Starting and resuming use the same tree row. They update that row without changing ownership so an older transaction cannot reuse a slot that a competitor just acquired. Propagate a database conflict to the harness. The framework does not select a retry policy.
