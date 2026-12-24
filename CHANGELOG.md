@@ -8,6 +8,7 @@
 
 ### Added
 
+- Compose heterogeneous agents with `team` and `add_member`. Register the composition with `add_team` and read its active lead and member versions through `get_teams`.
 - Share optional team tasks with atomic claims and dependency checks through `TaskStore`. Install migration 35 and handle `TeamChanged` in exhaustive error matches.
 - Recover workflow waits, answers, time, random bytes and tool evidence with `StepJournal`. Install migration 34. Workflow writers need read access to `agent_workflow_observations`, and observation writers need insert access.
 - Draw standalone and nested agents with `agent_to_mermaid`. Follow stage order, route choices, joins and distinct handoffs without running a handler.

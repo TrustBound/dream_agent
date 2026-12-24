@@ -184,6 +184,20 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a display name used as a team member",
+                          'team(name: "desk", lead: definition) |> add_member("worker")',
+                          ["Type mismatch", "Agent", "String"],
+                          "import dream_agent/team.{team, add_member}")
+        expect_type_error(copy, "a team member requiring incompatible services",
+                          'fn(other: Agent(Int, String, String)) { '
+                          'team(name: "desk", lead: definition) |> add_member(other) }',
+                          ["Type mismatch", "Int", "Nil"],
+                          "import dream_agent/team.{team, add_member}")
+        expect_type_error(copy, "a team registered under incompatible services",
+                          'fn(other: Config(Int)) { add_team(other, team(name: "desk", lead: definition)) }',
+                          ["Type mismatch", "Int", "Nil"],
+                          "import dream_agent/team.{team}\n"
+                          "import dream_agent/config.{type Config, add_team}")
         expect_type_error(copy, "a run substituted for the task being claimed",
                           'ClaimTask(RunId(nil))', ["Type mismatch", "RunId", "TaskId"],
                           "import dream_agent/team.{ClaimTask}\n"
