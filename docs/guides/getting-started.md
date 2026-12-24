@@ -3448,6 +3448,85 @@ Record the run, action reference and ordered checks together with the dispositio
 
 <a id="helper-journals"></a>
 
+## Share a run
+
+The harness identifies the people who will receive output. Call `set_readers` with those principals on a ready request. A recipient can read a receipt if authorized without being able to issue or approve the underlying action. A qualified reviewer may receive authorized decision details without becoming a recipient. Check acting, reviewing and reading independently.
+
+### Name the recipients of a shared run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/answer_in_channel.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{
+  type Run, type RunStore, create_request, run_agent, set_input, set_readers,
+}
+import dream_errors.{type Error}
+
+pub fn answer_in_channel(
+  agent: AgentBinding(services, String, output),
+  question: String,
+  channel_members: List(Principal),
+  commands: RunStore(store, services, String, output),
+  by member: Principal,
+) -> Result(Run, Error(AgentError)) {
+  create_request(agent:)
+  |> set_input(question)
+  |> set_readers(channel_members)
+  |> run_agent(commands, by: member)
+}
+```
+
+The command keeps only organization and person IDs from the list. Preserve `Submission.readers` in the supplied order. Record the authenticated starter separately in `Run.audience`. Keep the same identities on redelivery, helper starts, helper reports and handoffs. Reject a foreign organization. Reload current membership and restrictions at each use. Prior role lists are unsuitable for authorization.
+
+Install migration 28 for managed storage. Insert `agent_tree_audiences(organization, root_run_id, reader_ids)` in the acceptance transaction, including an explicit empty array when the starter is the only required person. The trusted writer verifies each identity and saves the person IDs in order. Resolve the starter and recipients for any member with `agent_load_run_audience(organization, run_id)`. A missing row gives no evidence about the audience. Recover the trusted recipient list before sharing an older run. Further restrictions imposed by the application still apply.
+
+For each shared operation resolve the starter and all required people using current grants. Pass the complete result of Dream Access authorization to the store. The starter must still be represented when an agent acts independently. The receiving agent may impose additional checks. Use a single store query to enforce every predicate against the same item before loading bodies or writing. A missing or revoked member cannot drop out of a join. See the [reconnect and revocation example](https://github.com/TrustBound/dream_agent/blob/1.0.0/test/sql/reload_audience.sql).
+
+### Read history for the full run audience <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/shared_history.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{type Run}
+import dream_agent/history.{type History, type Selection}
+import dream_agent/sharing.{load_shared_history}
+import dream_errors.{type Error}
+
+pub fn shared_history(
+  run: Run,
+  journal: journal,
+  read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+  audience: AudienceAccess,
+) -> Result(History, Error(AgentError)) {
+  load_shared_history(run, journal, read, for: audience)
+}
+```
+
+Keep journal queries bound to the selected session. Verify the current run, membership and source permissions in the read transaction. The shared audit adapter also verifies the caller's right to inspect this decision. Return only authorized details. An audit entry can remain visible after the detail was removed. Never reuse a returned view as proof of access.
+
+### Check audit access separately from receipt access <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/shared_audit.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess, type Principal}
+import dream_agent/audit.{type AuditRecord}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{type Run}
+import dream_agent/identity.{type DecisionId}
+import dream_agent/sharing.{type SharedAuditStore, load_shared_audit_records}
+import dream_errors.{type Error}
+
+pub fn shared_audit(
+  run: Run,
+  store: SharedAuditStore(connection, detail),
+  decision decision: DecisionId,
+  by person: Principal,
+  for audience: AudienceAccess,
+) -> Result(List(AuditRecord(detail)), Error(AgentError)) {
+  load_shared_audit_records(run, store, decision:, by: person, for: audience)
+}
+```
+
 ## Hand off an active session
 
 The harness chooses the next agent. It can offer a model a menu of destinations with `add_handoff`. Keep the typed target from the declaration and check a proposed choice with `has_handoff`. Two agents may share a display name. Match the actual local value before using its managed binding. The name and description convey no authority. A harness that selects a target in application code can use the managed transfer directly.

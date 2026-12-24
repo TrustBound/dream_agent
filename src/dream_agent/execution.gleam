@@ -22,17 +22,17 @@ import dream_agent/limit.{
 import dream_agent/message.{type ResultPart, type UserPart}
 import dream_agent/outcome.{
   type Driver, type Output, type Reason, type RunStatus, type StepKind,
-  Automatic, Completed, EditDoesNotFit, Finished, JsonOutput, Manual,
-  ModelCallStep, OutputPending, Ready, RunChanged, RunFinished, RunNotFound,
-  Running, TextOutput, ToolBindingMismatch, ToolCallStep, UserMessageStep,
-  Waiting, WorkflowStep,
+  Automatic, Completed, EditDoesNotFit, Finished, HistoryDenied, JsonOutput,
+  Manual, ModelCallStep, OutputPending, Ready, RunChanged, RunFinished,
+  RunNotFound, Running, TextOutput, ToolBindingMismatch, ToolCallStep,
+  UserMessageStep, Waiting, WorkflowStep,
 }
 import dream_agent/provider.{type ToolDefinition}
 import dream_agent/tool.{type Tool, get_definition}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
 import gleam/json.{type Json, string, to_string}
-import gleam/list.{append, contains, reverse, try_map}
+import gleam/list.{all, append, contains, map, reverse, try_map}
 import gleam/option.{type Option, None, Some, unwrap}
 import gleam/result.{try}
 
@@ -90,6 +90,7 @@ pub opaque type RunRequest(services, input, output) {
     actions: List(#(ActionRef, Tool(services))),
     parts: List(UserPart),
     metadata: Option(Json),
+    readers: List(ReaderId),
   )
 }
 
@@ -97,6 +98,19 @@ pub opaque type RunRequest(services, input, output) {
 pub type ActionBinding {
   /// The store verifies the registration under the pinned definition.
   ActionBinding(action: ActionRef, tool: ToolDefinition)
+}
+
+/// An identity without a role snapshot. Resolve current membership on use.
+pub type ReaderId {
+  /// Person identifiers are local to an organization.
+  ReaderId(organization: String, id: String)
+}
+
+/// The run's original accountable member and additional recipients.
+/// A reader has no inherent execution, review or journal rights.
+pub type RunAudience {
+  /// Keep additional readers distinct from the starter, even after a handoff.
+  RunAudience(starter: ReaderId, readers: List(ReaderId))
 }
 
 /// A committed snapshot for advancing or observing a run. Keep the
@@ -116,6 +130,7 @@ pub type Run {
     goal: Option(GoalRef),
     assessment: Assessment,
     actions: List(ActionBinding),
+    audience: RunAudience,
   )
 }
 
@@ -179,6 +194,7 @@ pub type Submission(services, input, output) {
     metadata: Option(Json),
     source: Option(InputSource),
     previous: Option(InputSource),
+    readers: List(ReaderId),
   )
 }
 
@@ -317,6 +333,41 @@ pub fn set_input(
   value: input,
 ) -> RunRequest(services, input, output) {
   build_request(draft.agent, Supplied(value, None))
+}
+
+/// Identify the people who will receive shared output. Keep the authenticated
+/// starter separately. The store must resolve current permissions for everyone.
+/// This setting conveys no permission to act or review.
+///
+/// ### Name the recipients of a shared run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/answer_in_channel.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{
+///   type Run, type RunStore, create_request, run_agent, set_input, set_readers,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn answer_in_channel(
+///   agent: AgentBinding(services, String, output),
+///   question: String,
+///   channel_members: List(Principal),
+///   commands: RunStore(store, services, String, output),
+///   by member: Principal,
+/// ) -> Result(Run, Error(AgentError)) {
+///   create_request(agent:)
+///   |> set_input(question)
+///   |> set_readers(channel_members)
+///   |> run_agent(commands, by: member)
+/// }
+/// ```
+pub fn set_readers(
+  request: RunRequest(services, input, output),
+  readers: List(Principal),
+) -> RunRequest(services, input, output) {
+  RunRequest(..request, readers: map(readers, get_identity))
 }
 
 /// Use the authorized stored input at the selected session or fork.
@@ -1035,6 +1086,31 @@ pub fn create_fork(
   )
 }
 
+fn get_identity(person: Principal) -> ReaderId {
+  ReaderId(person.organization, person.id)
+}
+
+fn validate_recipients(
+  readers: List(ReaderId),
+  person: Principal,
+) -> Result(Nil, Error(AgentError)) {
+  case all(readers, is_member(_, person.organization)) {
+    True -> Ok(Nil)
+    False ->
+      Error(
+        agent_error_to_dream_error(AgentError(
+          None,
+          None,
+          HistoryDenied("Readers belong to different organizations"),
+        )),
+      )
+  }
+}
+
+fn is_member(reader: ReaderId, organization: String) -> Bool {
+  reader.organization == organization
+}
+
 fn build_request(
   agent: AgentBinding(services, input, output),
   selection: InputSelection(input),
@@ -1049,6 +1125,7 @@ fn build_request(
     [],
     [],
     None,
+    [],
   )
 }
 
@@ -1164,6 +1241,7 @@ fn validate_delivery(
     run.pin.agent,
     run.goal,
     run.actions,
+    run.audience,
   )
   let expected = #(
     key,
@@ -1173,6 +1251,7 @@ fn validate_delivery(
     get_agent_ref(request.agent),
     request.goal,
     actions,
+    RunAudience(get_identity(person), request.readers),
   )
   case
     actual == expected,
@@ -1256,6 +1335,7 @@ fn start(
   person: Principal,
   driver: Driver,
 ) -> Result(Run, Error(AgentError)) {
+  use Nil <- try(validate_recipients(request.readers, person))
   use found <- try(load_acceptance(request, commands, person, driver))
   case found {
     Some(run) -> Ok(run)
@@ -1291,6 +1371,7 @@ fn submit(
       request.metadata,
       request.source,
       selection.previous,
+      request.readers,
     )
   use accepted <- try(commands.accept(commands.store, submission))
   validate_submission(accepted, submission, pin)
@@ -1337,8 +1418,16 @@ fn validate_submission(
     submission.driver,
     submission.goal,
     submission.actions,
+    RunAudience(get_identity(submission.command.by), submission.readers),
   )
-  let actual = #(run.organization, run.pin, run.driver, run.goal, run.actions)
+  let actual = #(
+    run.organization,
+    run.pin,
+    run.driver,
+    run.goal,
+    run.actions,
+    run.audience,
+  )
   case
     actual == expected,
     match_target(run, submission.target),
@@ -1433,6 +1522,7 @@ fn validate_transition(
     first.driver,
     first.goal,
     first.actions,
+    first.audience,
   )
   let updated = #(
     next.id,
@@ -1442,6 +1532,7 @@ fn validate_transition(
     next.driver,
     next.goal,
     next.actions,
+    next.audience,
   )
   case original == updated, first.version != next.version {
     True, True -> Ok(Nil)

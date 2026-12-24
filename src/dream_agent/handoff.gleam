@@ -19,6 +19,7 @@ import dream_agent/history.{
 }
 import dream_agent/identity.{type RunVersion}
 import dream_agent/outcome.{Finished, OwnershipLost, RunChanged, RunFinished}
+import dream_agent/sharing.{require_readers}
 import dream_agent/subagent.{type TreeClaim}
 import dream_errors.{type Error}
 import gleam/result.{try}
@@ -162,7 +163,7 @@ fn validate_audience(
 ) -> Result(Nil, Error(AgentError)) {
   use organization <- try(require_organization(audience))
   case organization == run.organization {
-    True -> Ok(Nil)
+    True -> require_readers(run, audience)
     False -> Error(create_run_error(run.id, RunChanged))
   }
 }

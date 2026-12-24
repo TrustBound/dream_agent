@@ -9,7 +9,9 @@ import dream_agent/config.{
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/execution.{PerSourceOrder, Run, SharedOrder}
+import dream_agent/execution.{
+  PerSourceOrder, ReaderId, Run, RunAudience, SharedOrder,
+}
 import dream_agent/goal.{Assessment, NotAssessed}
 import dream_agent/identity.{
   type RunId, DefinitionVersion, RunId, RunVersion, SessionId,
@@ -34,6 +36,7 @@ import dream_agent/subagent.{
 import dream_errors.{type Error}
 import dream_uuid.{max, namespace_dns, namespace_oid, namespace_url, nil}
 import gleam/option.{type Option, None, Some}
+import gleam/result.{map}
 import snippets/adapter.{adapter}
 import snippets/background_reports.{park_if_idle, take_report}
 import snippets/helper_journal.{ask_helper, deliver, recover}
@@ -45,6 +48,59 @@ import dream_test/unit.{describe, it}
 
 pub fn tests() -> TestSuite {
   describe("Helper journals", [
+    it("reject a child that drops an inherited reader", fn() {
+      // Arrange
+      let incomplete =
+        Run(..child().run, audience: RunAudience(ReaderId("studio", "lee"), []))
+      let store = commands(Child(..child(), run: incomplete))
+
+      // Act
+      let actual =
+        start_helper(
+          parent(),
+          store,
+          agent: binding(),
+          definition: definition(),
+          input: "question",
+        )
+        |> map(get_child)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(parent().run.id, RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to reject a child that drops an inherited reader",
+      )
+    }),
+    it("reject a report that loses a reader after delegation", fn() {
+      // Arrange
+      let assert Ok(helper) =
+        start_helper(
+          parent(),
+          commands(child()),
+          agent: binding(),
+          definition: definition(),
+          input: "question",
+        )
+      let incomplete =
+        Run(
+          ..finished().run,
+          audience: RunAudience(ReaderId("studio", "lee"), []),
+        )
+      let store = commands(Child(..finished(), run: incomplete))
+
+      // Act
+      let actual = deliver(helper, store, fresh())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(child().run.id, RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to reject a report that loses a reader after delegation",
+      )
+    }),
     it("leave a busy parent running if a report beat the wait", fn() {
       // Arrange
       let store = background(KeepRunning, None)
@@ -922,6 +978,7 @@ fn parent() -> Parent {
       None,
       Assessment(NotAssessed, [], []),
       [],
+      RunAudience(ReaderId("studio", "lee"), [ReaderId("studio", "sam")]),
     )
   let controls =
     ResolvedControls(

@@ -53,6 +53,7 @@ import dream_agent/replay_test
 import dream_agent/runtime_test
 import dream_agent/schema_test.{reading}
 import dream_agent/scripted_loop_test
+import dream_agent/sharing_test
 import dream_agent/subagent_test
 import dream_agent/summary_test
 import dream_agent/suspension_test
@@ -125,6 +126,7 @@ pub fn main() {
     schema_test.tests(),
     reading(),
     scripted_loop_test.tests(),
+    sharing_test.tests(),
     suspension_test.tests(),
     timer_test.tests(),
     tool_test.tests(),

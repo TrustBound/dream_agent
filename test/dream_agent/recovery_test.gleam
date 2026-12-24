@@ -6,7 +6,7 @@ import dream_agent/config.{Pin}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/execution.{type Run, Run, SharedOrder}
+import dream_agent/execution.{type Run, ReaderId, Run, RunAudience, SharedOrder}
 import dream_agent/failure.{InvalidCrashThreshold}
 import dream_agent/goal.{Assessment, EvidenceRef, NotAssessed}
 import dream_agent/identity.{
@@ -619,6 +619,7 @@ fn current() -> Run {
     None,
     Assessment(NotAssessed, [], []),
     [],
+    RunAudience(ReaderId("studio", "lee"), []),
   )
 }
 

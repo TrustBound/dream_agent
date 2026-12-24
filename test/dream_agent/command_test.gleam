@@ -7,20 +7,21 @@ import dream_agent/agent.{
 }
 import dream_agent/config.{
   type Pin, Codec, Definition, Pin, StoredInput, add_agent, add_provider,
-  create_config, validate_config,
+  create_config, create_controls, set_defaults, validate_config,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/execution.{
   type Acceptance, type ActionBinding, type InputKey, type InputSource,
-  type RecordedInput, type ReturnWhen, type Run, type RunRequest, type RunStore,
-  type Submission, Acceptance, ActionBinding, ExistingSession, InputKey,
-  InputSource, NewSession, OnFinish, OnPauseOrFinish, PerSourceOrder,
-  RecordedInput, Run, RunStore, SharedOrder, StartCommand, Submission,
-  add_action, add_parts, create_continuation, create_request, create_run,
-  run_next_step, set_budget, set_goal, set_input, set_limits, set_session,
-  set_session_order, set_source,
+  type RecordedInput, type ReturnWhen, type Run, type RunAudience,
+  type RunRequest, type RunStore, type Submission, Acceptance, ActionBinding,
+  ExistingSession, InputKey, InputSource, NewSession, OnFinish, OnPauseOrFinish,
+  PerSourceOrder, ReaderId, RecordedInput, Run, RunAudience, RunStore,
+  SharedOrder, StartCommand, Submission, add_action, add_parts,
+  create_continuation, create_request, create_run, run_next_step, set_budget,
+  set_goal, set_input, set_limits, set_readers, set_session, set_session_order,
+  set_source,
 }
 import dream_agent/goal.{
   Achieved, Assessment, EvidenceRef, GoalRef, NotAssessed, PartiallyAchieved,
@@ -51,6 +52,7 @@ import gleam/json.{UnexpectedEndOfInput, string}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 import snippets/adapter.{adapter}
+import snippets/answer_in_channel.{answer_in_channel}
 import snippets/automatic_run.{automatic_run}
 import snippets/bound_request.{bound_request}
 import snippets/calculator.{calculator}
@@ -77,6 +79,108 @@ type Transcript {
 
 pub fn tests() -> TestSuite {
   describe("Managed run commands", [
+    it(
+      "keep the starter separate from named recipients and discard stale role snapshots",
+      fn() {
+        // Arrange
+        let original = Run(..automatic(), audience: shared())
+        let store = channel_store(original)
+
+        // Act
+        let actual =
+          answer_in_channel(
+            binding(),
+            "hello",
+            [recipient()],
+            store,
+            by: caller(),
+          )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(changed(original, Waiting([ProviderTurn]))))
+        |> or_fail_with(
+          "Expected the operation to keep the starter separate from named recipients and discard stale role snapshots",
+        )
+      },
+    ),
+    it("reject a foreign reader before any delivery lookup", fn() {
+      // Arrange
+      let member = Principal("sam", "elsewhere", ["reader"])
+      let store =
+        RunStore(..commands(automatic()), receipt: fn(_, _, _) {
+          panic as "foreign receipt"
+        })
+
+      // Act
+      let actual =
+        automatic_run(set_readers(follow_up(), [member]), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          problem_without_run(HistoryDenied(
+            "Readers belong to different organizations",
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the operation to reject a foreign reader before any delivery lookup",
+      )
+    }),
+    it("reject an omitted reader in an acceptance", fn() {
+      // Arrange
+      let proposed = set_readers(request(), [recipient()])
+
+      // Act
+      let actual = create_run(proposed, preset(manual()), by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to reject an omitted reader in an acceptance",
+      )
+    }),
+    it("reject an old receipt for a different audience", fn() {
+      // Arrange
+      let proposed = set_readers(follow_up(), [recipient()])
+
+      // Act
+      let actual =
+        automatic_run(proposed, with_receipt(accepted()), by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to reject an old receipt for a different audience",
+      )
+    }),
+    it("preserve the audience through a manual transition", fn() {
+      // Arrange
+      let before = Run(..manual(), audience: shared())
+      let store =
+        RunStore(..commands(before), advance: fn(_, _, _) {
+          Ok(changed(manual(), Running))
+        })
+
+      // Act
+      let actual = run_next_step(before, store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with(
+        "Expected the operation to preserve the audience through a manual transition",
+      )
+    }),
     it("continue the authorized input without replacing its source", fn() {
       // Arrange
       let stored = Run(..manual(), order: PerSourceOrder)
@@ -2096,6 +2200,7 @@ fn initial(driver: Driver, status: RunStatus) -> Run {
     None,
     Assessment(NotAssessed, [], []),
     [],
+    RunAudience(ReaderId("studio", "lee"), []),
   )
 }
 
@@ -2170,6 +2275,7 @@ fn accept(
       None,
       None,
       None,
+      [],
     )
   case submission == expected {
     True -> Ok(snapshot)
@@ -2252,6 +2358,7 @@ fn accept_bound(
       Some(string("private")),
       None,
       None,
+      [],
     )
   case submission == expected {
     True -> Ok(snapshot)
@@ -2298,4 +2405,39 @@ fn number_commands() -> RunStore(Run, Nil, Int, Int) {
     advance: advance,
     await: observe,
   )
+}
+
+fn recipient() -> Principal {
+  Principal("sam", "studio", ["old role"])
+}
+
+fn shared() -> RunAudience {
+  RunAudience(ReaderId("studio", "lee"), [ReaderId("studio", "sam")])
+}
+
+fn channel_store(original: Run) -> RunStore(Run, String, String, String) {
+  let inherited =
+    create_controls()
+    |> config.set_limits(create_limits() |> set_max_turns(10))
+    |> config.set_budget(create_budget(RequestCap(4)))
+  let assert Ok(registry) =
+    create_config()
+    |> add_provider(adapter())
+    |> add_agent(binding(), definition: text_definition(pin().version))
+    |> set_defaults(inherited)
+    |> validate_config
+  RunStore(..commands(original), registry:, accept: accept_shared)
+}
+
+fn accept_shared(
+  snapshot: Run,
+  submission: Submission(String, String, String),
+) -> Result(Run, Error(AgentError)) {
+  case
+    #(submission.command.by, submission.readers)
+    == #(caller(), shared().readers)
+  {
+    True -> Ok(snapshot)
+    False -> Error(problem(OwnershipLost))
+  }
 }

@@ -123,7 +123,8 @@ fn has_matching_scope(
   }
 }
 
-fn is_matching(
+@internal
+pub fn is_matching(
   event: AuditRecord(detail),
   decision: DecisionId,
   organization: String,

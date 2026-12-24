@@ -13,8 +13,8 @@ import dream_agent/config.{
 }
 import dream_agent/error.{AgentError}
 import dream_agent/execution.{
-  type Run, FinishedStep, ForkStore, ForkWrite, Run, SharedOrder, create_fork,
-  fork_request,
+  type Run, FinishedStep, ForkStore, ForkWrite, ReaderId, Run, RunAudience,
+  SharedOrder, create_fork, fork_request,
 }
 import dream_agent/failure.{
   DuplicateAgentName, DuplicateProvider, MissingExecution,
@@ -1301,6 +1301,7 @@ fn snapshot(pin: Pin, status: RunStatus) -> Run {
     None,
     Assessment(NotAssessed, [], []),
     [],
+    RunAudience(ReaderId("studio", "lee"), []),
   )
 }
 
