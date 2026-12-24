@@ -4283,6 +4283,45 @@ On [stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transp
 
 An active or settled selection returns `DiscoveryConflict` on a competing probe. A new connection begins at `Undiscovered`. The caller owns waiting, connection replacement and any further dispatch.
 
+### Use the negotiated client for tool requests <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/modern_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type RpcId}
+import dream_agent/mcp.{
+  type Pending, type Session, type ToolCall, type ToolRevision,
+  load_tool_revision, start_tool_call, start_tool_list,
+}
+import dream_errors.{type Error}
+import gleam/dict.{type Dict}
+import gleam/json.{type Json}
+
+pub fn discover_tools(
+  revision: ToolRevision,
+  id: RpcId,
+  parameters: Dict(String, Json),
+) -> Pending {
+  start_tool_list(revision, id, parameters)
+}
+
+pub fn invoke_tool(
+  revision: ToolRevision,
+  tool: ToolCall(value),
+) -> Result(Pending, Error(AgentError)) {
+  start_tool_call(revision, tool)
+}
+
+pub fn read_revision(
+  session: Session,
+) -> Result(ToolRevision, Error(AgentError)) {
+  load_tool_revision(session)
+}
+```
+
+On a negotiated modern session, capture `load_tool_revision` before resolving the current authorized declarations. A `notifications/tools/list_changed` message invalidates earlier revisions. Discard any outstanding list response for the old revision. Use `start_tool_list` and `start_tool_call`. The router supplies discovery metadata for each request, replacing a supplied `_meta` on the list request. The HTTP adapter mirrors the negotiated version in its header.
+
+Obtain the effective schema for the selected server and current audience. Supply it in `ToolCall` together with an authorization function bound to that server, actor and tool definition. The client validates the exact arguments and checks the resulting typed value before queuing a call. Peer annotations are untrusted. Keep raw failures and tool output private until reviewed. This request layer does not cache lists.
+
 ### Initialize an older peer and return a reviewed answer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_legacy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
