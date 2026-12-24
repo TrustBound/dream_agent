@@ -1,0 +1,289 @@
+//// Advance a single model request through the same transition used by a
+//// standalone harness. The journal controls persistence, ownership and
+//// authorization. A saved observation never requires an adapter to replay.
+
+import dream_agent/action.{type AttemptId}
+import dream_agent/error.{
+  type AgentError, AgentError, agent_error_to_dream_error,
+}
+import dream_agent/identity.{type RunId}
+import dream_agent/outcome.{
+  type Reason, ContentRemoved, ModelStepMismatch, ModelStepUnavailable,
+}
+import dream_agent/provider.{
+  type Admission, type AttemptOutcome, type AttemptResult, type CachePolicy,
+  type Effort, type ModelAttempt, type ModelEvent, type ModelReceipt,
+  type ModelRequest, type ModelResponse, type Provider, type ProviderState,
+  type ServerContext, BudgetRefused, ModelAttempt, ModelFailed, ModelReceived,
+  ModelRequest, NotAdmitted, Recorded, Unreconciled, match_receipt, run_attempt,
+}
+import dream_agent/replay.{type Binding}
+import dream_agent/turn.{
+  type ModelWork, type State, type StepPosition, type StepRequest, NeedModel,
+  apply_reply, create_reply, get_plan, get_request_input, get_request_position,
+}
+import dream_errors.{type Error}
+import gleam/erlang/process.{type Subject}
+import gleam/option.{type Option, None, Some}
+import gleam/result.{try}
+
+/// Stable private address of one logical request within a pinned run.
+/// An attempt ID identifies a billable send, separately from this address.
+pub type ModelScope {
+  /// The caller restores the same reference when rebuilding the step.
+  ModelScope(
+    organization: String,
+    run: RunId,
+    definition: Binding,
+    reference: String,
+  )
+}
+
+/// The driver derives execution and position from the actual pending request.
+pub type ModelKey {
+  /// Persist the scope and coordinates with the dispatched attempt.
+  ModelKey(scope: ModelScope, position: StepPosition)
+}
+
+/// Inputs the framework cannot derive from the pending model work.
+/// Reauthorize the history and any server state for the current audience.
+pub type RequestSettings {
+  /// Use the same settings on recovery, including an explicit output limit.
+  RequestSettings(
+    effort: Effort,
+    max_output_tokens: Int,
+    cache: CachePolicy,
+    context: ServerContext,
+    state: Option(ProviderState),
+    cache_key: String,
+  )
+}
+
+/// A durable store returns the actual scope and original request it read.
+/// It must refuse unauthorized reads. Only a vacant step carries dispatch
+/// capabilities. Missing bodies are distinct from a step that never started.
+pub type ModelEntry(turn, budget) {
+  /// Supply an unused billable ID. The admission callback must claim the
+  /// vacant key and commit its request and budget facts before returning Ok.
+  /// The finish callback must commit the complete outcome before returning Ok.
+  Vacant(
+    attempt: AttemptId,
+    provider: Provider,
+    admission: Admission(turn, budget),
+    events: Subject(ModelEvent),
+  )
+  /// A start may already have reached the provider. Never resend it here.
+  Started(key: ModelKey, attempt: ModelAttempt)
+  /// Preserve the disposition, including provider failure or refusal.
+  Settled(key: ModelKey, attempt: ModelAttempt, outcome: AttemptOutcome(budget))
+  /// A retained record has lost its required payload.
+  MissingBody
+}
+
+/// Private progress of a single driver invocation. A durable commitment is
+/// distinct from the evaluator's goal assessment and from completion of a run.
+pub type ModelProgress(services, output, budget) {
+  /// Only a committed response can advance the original or rebuilt state.
+  Advanced(attempt: AttemptId, state: State(services, output))
+  /// Wait for evidence about the existing attempt. This schedules no retry.
+  Reconcile(attempt: AttemptId)
+  /// Preserve an unacknowledged result and its storage failure for recovery.
+  Unconfirmed(
+    attempt: AttemptId,
+    outcome: AttemptOutcome(budget),
+    error: Error(AgentError),
+  )
+  /// The recorded refusal or failure did not produce a model response.
+  Stopped(attempt: AttemptId, outcome: AttemptOutcome(budget))
+}
+
+type Pending(services, output) {
+  Pending(
+    state: State(services, output),
+    step: StepRequest(ModelWork, ModelResponse),
+    key: ModelKey,
+    request: ModelRequest,
+  )
+}
+
+type Progress(services, output, budget) =
+  Result(ModelProgress(services, output, budget), Error(AgentError))
+
+/// Inspect one pending model request and consult its authorized journal.
+/// Only an explicit vacancy can proceed to admission. The store must check
+/// the current owner, policy and unique step key inside its write transactions.
+/// Returning a failed finish never applies a provisional response.
+///
+/// ### Drive the current model request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/durable_model.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/driver.{
+///   type ModelEntry, type ModelKey, type ModelProgress, type ModelScope,
+///   type RequestSettings, run_model_step,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/turn.{type State}
+/// import dream_errors.{type Error}
+///
+/// pub fn durable_model(
+///   state: State(services, output),
+///   load: fn(ModelKey) -> Result(ModelEntry(turn, budget), Error(AgentError)),
+///   scope scope: ModelScope,
+///   settings settings: RequestSettings,
+/// ) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+///   run_model_step(state, load, scope:, settings:)
+/// }
+/// ```
+pub fn run_model_step(
+  state: State(services, output),
+  load: fn(ModelKey) -> Result(ModelEntry(turn, budget), Error(AgentError)),
+  scope scope: ModelScope,
+  settings settings: RequestSettings,
+) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+  use pending <- try(require_model(state, scope, settings))
+  use entry <- try(load(pending.key))
+  route_entry(pending, entry)
+}
+
+fn require_model(
+  state: State(services, output),
+  scope: ModelScope,
+  settings: RequestSettings,
+) -> Result(Pending(services, output), Error(AgentError)) {
+  use plan <- try(get_plan(state))
+  case plan {
+    NeedModel(step) -> {
+      let key = ModelKey(scope, get_request_position(step))
+      Ok(Pending(
+        state,
+        step,
+        key,
+        build_request(get_request_input(step), scope, settings),
+      ))
+    }
+    _ -> Error(create_problem(scope, ModelStepUnavailable))
+  }
+}
+
+fn build_request(
+  work: ModelWork,
+  scope: ModelScope,
+  settings: RequestSettings,
+) -> ModelRequest {
+  ModelRequest(
+    reference: scope.reference,
+    model: work.model,
+    instructions: work.instructions,
+    tools: work.tools,
+    messages: work.messages,
+    output: work.output,
+    effort: settings.effort,
+    max_output_tokens: settings.max_output_tokens,
+    cache: settings.cache,
+    context: settings.context,
+    state: settings.state,
+    cache_key: settings.cache_key,
+  )
+}
+
+fn route_entry(
+  pending: Pending(services, output),
+  entry: ModelEntry(turn, budget),
+) -> Progress(services, output, budget) {
+  case entry {
+    Vacant(id, provider, admission, events) ->
+      handle_attempt(
+        pending,
+        id,
+        run_attempt(
+          ModelAttempt(id, pending.request),
+          provider,
+          admission,
+          events:,
+        ),
+      )
+    Started(key, attempt) -> recover_from_start(pending, key, attempt)
+    Settled(key, attempt, outcome) ->
+      recover_from_finish(pending, key, attempt, outcome)
+    MissingBody -> Error(create_problem(pending.key.scope, ContentRemoved))
+  }
+}
+
+fn handle_attempt(
+  pending: Pending(services, output),
+  id: AttemptId,
+  result: AttemptResult(budget),
+) -> Progress(services, output, budget) {
+  case result {
+    NotAdmitted(reason) -> Error(reason)
+    Unreconciled(outcome, reason) -> Ok(Unconfirmed(id, outcome, reason))
+    Recorded(outcome) -> apply_outcome(pending, id, outcome)
+  }
+}
+
+fn recover_from_start(
+  pending: Pending(services, output),
+  key: ModelKey,
+  attempt: ModelAttempt,
+) -> Progress(services, output, budget) {
+  use _ <- try(validate_record(pending, key, attempt))
+  Ok(Reconcile(attempt.id))
+}
+
+fn recover_from_finish(
+  pending: Pending(services, output),
+  key: ModelKey,
+  attempt: ModelAttempt,
+  outcome: AttemptOutcome(budget),
+) -> Progress(services, output, budget) {
+  use _ <- try(validate_record(pending, key, attempt))
+  apply_outcome(pending, attempt.id, outcome)
+}
+
+fn validate_record(
+  pending: Pending(services, output),
+  key: ModelKey,
+  attempt: ModelAttempt,
+) -> Result(Nil, Error(AgentError)) {
+  case #(key, attempt.request) == #(pending.key, pending.request) {
+    True -> Ok(Nil)
+    False -> Error(create_problem(pending.key.scope, ModelStepMismatch))
+  }
+}
+
+fn apply_outcome(
+  pending: Pending(services, output),
+  id: AttemptId,
+  outcome: AttemptOutcome(budget),
+) -> Progress(services, output, budget) {
+  case outcome {
+    ModelReceived(_, receipt) -> apply_receipt(pending, id, receipt)
+    BudgetRefused(_) | ModelFailed(..) -> Ok(Stopped(id, outcome))
+  }
+}
+
+fn apply_receipt(
+  pending: Pending(services, output),
+  id: AttemptId,
+  receipt: ModelReceipt,
+) -> Progress(services, output, budget) {
+  use _ <- try(validate_receipt(pending.key, pending.request, receipt))
+  let reply = create_reply(pending.step, result: Ok(receipt.response))
+  use next <- try(apply_reply(pending.state, reply))
+  Ok(Advanced(id, next))
+}
+
+fn validate_receipt(
+  key: ModelKey,
+  request: ModelRequest,
+  receipt: ModelReceipt,
+) -> Result(Nil, Error(AgentError)) {
+  case match_receipt(request, receipt) {
+    True -> Ok(Nil)
+    False -> Error(create_problem(key.scope, ModelStepMismatch))
+  }
+}
+
+fn create_problem(scope: ModelScope, reason: Reason) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(Some(scope.run), None, reason))
+}

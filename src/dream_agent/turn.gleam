@@ -51,6 +51,12 @@ pub opaque type StepRequest(work, answer) {
   StepRequest(work: work, binding: Binding, encode: fn(answer) -> Observation)
 }
 
+/// Coordinates that survive reconstruction of a turn.
+pub type StepPosition {
+  /// Only a local request can bind a reply to the current branch.
+  StepPosition(execution: String, position: Int)
+}
+
 /// The next unit of work, or the typed final value.
 pub type Plan(output) {
   /// Request a model response. The harness selects the provider settings.
@@ -327,6 +333,25 @@ pub fn get_plan(
     CollectInput(request, _) -> Ok(NeedInput(request))
     Complete(value) -> Ok(Produced(value))
   }
+}
+
+/// Read stable execution coordinates without exposing the local branch.
+///
+/// ### Read a stable step position <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/step_position.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/turn.{
+///   type StepPosition, type StepRequest, get_request_position,
+/// }
+///
+/// pub fn step_position(request: StepRequest(work, answer)) -> StepPosition {
+///   get_request_position(request)
+/// }
+/// ```
+pub fn get_request_position(
+  request: StepRequest(work, answer),
+) -> StepPosition {
+  StepPosition(request.binding.execution, request.binding.position)
 }
 
 /// Inspect what the caller needs to resolve, without executing that work.
