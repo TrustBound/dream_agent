@@ -121,6 +121,9 @@ pub type ConfigFault {
   DuplicateField(name: String)
   /// Two choices have the same JSON string label.
   DuplicateChoice(label: String)
+  /// The route needs the classifier's declared choices to bind its targets.
+  ExpectedRouteChoices
+
   /// Forms describe objects with named fields.
   ExpectedFormObject
   /// A password must be exchanged outside the question channel.

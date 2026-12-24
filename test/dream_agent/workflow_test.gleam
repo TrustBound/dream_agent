@@ -6,17 +6,18 @@ import dream_agent/agent.{
   model, output,
 }
 import dream_agent/config.{
-  type Config, type Definition, type Pin, type Registry, type StoredOutput,
-  Codec, Definition, Pin, StoredInput, StoredOutput, add_agent, add_provider,
-  add_stage, create_config, restore_state, validate_config,
+  type Branch, type Config, type Definition, type Pin, type Registry,
+  type StoredOutput, Branch, Codec, Definition, Pin, StoredInput, StoredOutput,
+  add_agent, add_provider, add_stage, create_config, restore_state,
+  validate_config,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/execution.{ReaderId, Run, RunAudience, SharedOrder}
 import dream_agent/failure.{
-  type WorkflowFailure, MissingExecution, WorkflowChanged, WorkflowIncomplete,
-  WorkflowResultMissing, WorkflowUnavailable,
+  type WorkflowFailure, ExpectedRouteChoices, MissingExecution, WorkflowChanged,
+  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/goal.{Assessment, NotAssessed}
 import dream_agent/guardrail.{Trip, input_guardrail, output_guardrail}
@@ -37,7 +38,7 @@ import dream_agent/replay.{
   AccessDenied, Authorized, Available, MissingDefinition, Removed, RunClosed,
   StageInvocation, WorkflowInvocation,
 }
-import dream_agent/schema.{integer_schema}
+import dream_agent/schema.{enum_schema, integer_schema}
 import dream_agent/subagent.{type Parent, Parent, TreeClaim}
 import dream_agent/turn.{
   type Plan as PlanResult, type State, NeedModel, NeedStage, Produced,
@@ -48,8 +49,8 @@ import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
   type Invocation, type Plan, type Progress, type Report, type Snapshot,
   type StepKey, type Work, type Workflow, Begin, Continue, Parallel, Plan,
-  Recorded, Report, Runner, Single, Snapshot, Stage, Started, StepKey, Unstarted,
-  Workflow,
+  Recorded, Report, Routed, Runner, Single, Snapshot, Stage, Started, StepKey,
+  Unstarted, Workflow,
 }
 import dream_errors.{type Error}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -59,23 +60,33 @@ import dream_uuid.{
   max, namespace_dns, namespace_oid, namespace_url, nil,
   to_string as uuid_to_string,
 }
-import gleam/dynamic/decode
+import gleam/dynamic/decode.{field, map, success}
 import gleam/erlang/process.{
   type Subject, new_subject, receive_forever, send, spawn,
 }
 import gleam/int.{to_string as int_to_string}
-import gleam/json.{type Json, UnexpectedEndOfInput, int, string, to_string}
+import gleam/json.{
+  type Json, UnexpectedEndOfInput, int, object, string, to_string,
+}
 import gleam/list.{each, index_map, reverse, try_fold}
 import gleam/option.{None, Some}
 import gleam/result.{try}
 import snippets/adapter.{adapter}
 import snippets/advance_stage.{advance_stage}
 import snippets/registered.{text_definition}
+import snippets/routed_stage.{routed_stage}
 import snippets/run_research.{run_research}
 import snippets/run_review.{run_review}
 import snippets/stage_reference.{stage_reference}
+
 import snippets/typed_stages.{typed_stages}
 import snippets/workflow_keys.{journal_keys}
+
+type Desk {
+  Billing
+  Returns
+  Unknown
+}
 
 type Fact {
   Dispatched(Parent, Invocation)
@@ -91,6 +102,390 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it("resolve declared choices through a stage and a nested route", fn() {
+      // Arrange
+      let assert Ok(child) =
+        routed_stage(classifier(), desk_codec(), fn(_) {
+          Branch(classifier(), desk_codec())
+        })
+      let nested =
+        child |> create_binding(reference: create_agent_ref(namespace_dns))
+      let stage =
+        agent(name: "delegated")
+        |> add_stage(nested, definition: desk_codec())
+        |> create_binding(reference: create_agent_ref(nil))
+      // Act
+      let assert Ok(root) = routed_stage(stage, desk_codec(), select)
+      let state = create_state(root, input: "ticket", reference: "run")
+      let assert Ok(next) = stage_reply(state, encode_desk(Returns))
+      let actual = stage_reference(next)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Some(child_pin().agent))
+      |> or_fail_with(
+        "Expected the route to resolve declared choices through a stage and a nested route",
+      )
+    }),
+
+    it("pass the original request through the selected child codec", fn() {
+      // Arrange
+      let state = create_state(route(), input: "original", reference: "here")
+      // Act
+      let assert Ok(NeedStage(first)) = get_plan(state)
+      let assert Ok(next) = stage_reply(state, encode_desk(Billing))
+      let assert Ok(NeedStage(target)) = get_plan(next)
+      let assert Ok(final) = stage_reply(next, envelope("resolved"))
+      let actual = #(
+        get_request_input(first),
+        get_request_input(target),
+        stage_reference(next),
+        get_plan(final),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        StageWork(
+          desk_codec().version,
+          "1/choice",
+          "classifier",
+          string("original"),
+        ),
+        StageWork(
+          desk_definition().version,
+          "1",
+          "billing",
+          envelope("original"),
+        ),
+        Some(selected().agent.agent),
+        Ok(Produced("resolved")),
+      ))
+      |> or_fail_with(
+        "Expected the route to pass the original request through the selected child codec",
+      )
+    }),
+    it("continue the next stage after a different declared destination", fn() {
+      // Arrange
+      let root = route() |> add_stage(count_agent(), definition: measure())
+      let state = create_state(root, input: "original", reference: "here")
+      // Act
+      let assert Ok(target) = stage_reply(state, encode_desk(Returns))
+      let assert Ok(next) = stage_reply(target, string("report"))
+      let assert Ok(NeedStage(request)) = get_plan(next)
+      let assert Ok(final) = stage_reply(next, int(6))
+      let actual = #(
+        stage_reference(target),
+        get_request_input(request),
+        get_plan(final),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Some(child_pin().agent),
+        StageWork(measure().version, "2", "count", string("report")),
+        Ok(Produced(6)),
+      ))
+      |> or_fail_with(
+        "Expected the route to continue the next stage after a different declared destination",
+      )
+    }),
+    it("reject an undeclared typed value from the classifier codec", fn() {
+      // Arrange
+      let state = create_state(route(), input: "original", reference: "here")
+      // Act
+      let actual = stage_reply(state, encode_desk(Unknown))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(invalid_registration()))
+      |> or_fail_with(
+        "Expected the route to reject an undeclared typed value from the classifier codec",
+      )
+    }),
+    it("require a classifier with declared choices", fn() {
+      // Arrange
+      let pick = fn(_value: Int) { Branch(binding(), definition()) }
+      // Act
+      let actual = routed_stage(count_agent(), measure(), pick)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            Some("count"),
+            ConfigInvalid(ExpectedRouteChoices),
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected the route to require a classifier with declared choices",
+      )
+    }),
+    it(
+      "check every destination at registration including an unused choice",
+      fn() {
+        // Arrange
+        let config = front_desk()
+        // Act
+        let actual = validate_config(config)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(invalid_registration()))
+        |> or_fail_with(
+          "Expected the route to check every destination at registration including an unused choice",
+        )
+      },
+    ),
+    it(
+      "use stable group and slot keys even if the deployed destination changes",
+      fn() {
+        // Arrange
+        let plan = selected()
+        let call = routed_call()
+        // Act
+        let actual = journal_keys(plan, call)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#("[[\"1\"]]", "[[\"1\"],null]"))
+        |> or_fail_with(
+          "Expected the route to use stable group and slot keys even if the deployed destination changes",
+        )
+      },
+    ),
+    it(
+      "recover a committed selection after losing the owner before admission",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let initial =
+          route_flow(
+            [classified(), stage_snapshot(selected(), Unstarted)],
+            events,
+          )
+        let stopped =
+          Runner(..initial.runner, run: fn(_, _) { Error(failure()) })
+        let before = Workflow(..initial, runner: stopped)
+        let accepted =
+          Report(
+            RunId(max),
+            Ok(StoredOutput(selected().agent, to_string(envelope("resolved")))),
+          )
+        let saved =
+          completed_stage(
+            selected(),
+            RunId(max),
+            to_string(envelope("resolved")),
+          )
+        let restored =
+          route_flow(
+            [classified(), stage_snapshot(selected(), Unstarted), saved],
+            events,
+          )
+        let owner =
+          Parent(
+            ..restored.parent,
+            claim: TreeClaim(
+              ..restored.parent.claim,
+              generation: 2,
+              owner: namespace_url,
+            ),
+          )
+        let runner =
+          Runner(..restored.runner, run: fn(current, call) {
+            send(events, Dispatched(current, call))
+            Ok(accepted)
+          })
+        let after = Workflow(..restored, runner:, parent: owner)
+        // Act
+        let stopped_result = sequence(before)
+        let recovered = sequence(after)
+        let actual = observe(#(stopped_result, recovered), events)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(
+            #(
+              Error(failure()),
+              Ok(Produced(StoredOutput(parent().run.pin, encode("resolved")))),
+            ),
+            [
+              Loaded(classification()),
+              Loaded(selected()),
+              Loaded(classification()),
+              Loaded(selected()),
+              Dispatched(owner, routed_call()),
+              Committed(owner, routed_call(), accepted),
+              Loaded(selected()),
+            ],
+          ),
+        )
+        |> or_fail_with(
+          "Expected the route to recover a committed selection after losing the owner before admission",
+        )
+      },
+    ),
+    it("return the stored route result without issuing another child", fn() {
+      // Arrange
+      let events = new_subject()
+      let saved =
+        completed_stage(selected(), RunId(max), to_string(envelope("done")))
+      let flow = route_flow([classified(), saved], events)
+      // Act
+      let actual = observe(sequence(flow), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(Produced(StoredOutput(parent().run.pin, encode("done")))), [
+          Loaded(classification()),
+          Loaded(selected()),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected the route to return the stored route result without issuing another child",
+      )
+    }),
+    it(
+      "stop a deployment from silently switching the selected target version",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let plan = selected()
+        let stored =
+          Plan(
+            ..plan,
+            agent: Pin(..plan.agent, version: DefinitionVersion("historical")),
+          )
+        let flow =
+          route_flow([classified(), stage_snapshot(stored, Unstarted)], events)
+        // Act
+        let actual = observe(sequence(flow), events)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Error(problem(WorkflowChanged("1"))), [
+            Loaded(classification()),
+            Loaded(selected()),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected the route to stop a deployment from silently switching the selected target version",
+        )
+      },
+    ),
+    it("stop the same version from selecting a different agent", fn() {
+      // Arrange
+      let events = new_subject()
+      let plan = selected()
+      let stored =
+        Plan(..plan, agent: Pin(..plan.agent, agent: child_pin().agent))
+      let flow =
+        route_flow([classified(), stage_snapshot(stored, Unstarted)], events)
+      // Act
+      let actual = observe(sequence(flow), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Error(problem(WorkflowChanged("1"))), [
+          Loaded(classification()),
+          Loaded(selected()),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected the route to stop the same version from selecting a different agent",
+      )
+    }),
+    it("reject a selection bound to a different classifier slot", fn() {
+      // Arrange
+      let events = new_subject()
+      let plan = selected()
+      let stored =
+        Plan(..plan, inputs: [
+          #(
+            Routed(classification().agent, "another/choice"),
+            to_string(envelope("draft")),
+          ),
+        ])
+      let flow =
+        route_flow([classified(), stage_snapshot(stored, Unstarted)], events)
+      // Act
+      let actual = observe(sequence(flow), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Error(problem(WorkflowChanged("1"))), [
+          Loaded(classification()),
+          Loaded(selected()),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected the route to reject a selection bound to a different classifier slot",
+      )
+    }),
+    it(
+      "withhold a branch after the recorded classifier result is removed",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let removed =
+          stage_snapshot(
+            classification(),
+            Recorded(RunId(namespace_oid), Removed),
+          )
+        let flow = route_flow([removed], events)
+        // Act
+        let actual = observe(sequence(flow), events)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Error(problem(WorkflowResultMissing("1/choice"))), [
+            Loaded(classification()),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected the route to withhold a branch after the recorded classifier result is removed",
+        )
+      },
+    ),
+    it(
+      "recheck access for the target even after reading an authorized choice",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let denied =
+          Snapshot(
+            ..stage_snapshot(selected(), Unstarted),
+            access: AccessDenied,
+          )
+        let flow = route_flow([classified(), denied], events)
+        // Act
+        let actual = observe(sequence(flow), events)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Error(problem(WorkflowUnavailable("1", AccessDenied))), [
+            Loaded(classification()),
+            Loaded(selected()),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected the route to recheck access for the target even after reading an authorized choice",
+        )
+      },
+    ),
+
     it(
       "select a child by stable reference and clear it after the last reply",
       fn() {
@@ -1798,4 +2193,115 @@ fn read_model(
       usage: Usage(1, 2, 0, 0, 1, 0),
     )
   apply_reply(state, create_reply(request, result: Ok(answer)))
+}
+
+fn classifier() -> AgentBinding(String, String, Desk) {
+  agent(name: "classifier")
+  |> model(Model("example", "local", ModelOptions([])))
+  |> output(enum_schema(#("billing", Billing), [#("returns", Returns)]))
+  |> create_binding(reference: create_agent_ref(namespace_oid))
+}
+
+fn desk_codec() -> Definition(String, Desk) {
+  Definition(
+    DefinitionVersion("router-v1"),
+    Codec(string, decode.string),
+    Codec(encode_desk, map(decode.string, decode_desk)),
+  )
+}
+
+fn encode_desk(desk: Desk) -> Json {
+  case desk {
+    Billing -> string("billing")
+    Returns -> string("returns")
+    Unknown -> string("unknown")
+  }
+}
+
+fn decode_desk(value: String) -> Desk {
+  case value {
+    "billing" -> Billing
+    "returns" -> Returns
+    _ -> Unknown
+  }
+}
+
+fn billing() -> AgentBinding(String, String, String) {
+  agent(name: "billing")
+  |> model(Model("example", "local", ModelOptions([])))
+  |> create_binding(reference: create_agent_ref(max))
+}
+
+fn envelope(value: String) -> Json {
+  object([#("ticket", string(value))])
+}
+
+fn desk_definition() -> Definition(String, String) {
+  let codec = Codec(envelope, field("ticket", decode.string, success))
+  Definition(DefinitionVersion("desk-v1"), codec, codec)
+}
+
+fn select(desk: Desk) -> Branch(String, String, String) {
+  case desk {
+    Billing -> Branch(billing(), desk_definition())
+    Returns -> Branch(binding(), definition())
+    Unknown -> panic as "Undeclared choices cannot select a branch"
+  }
+}
+
+fn route() -> Agent(String, String, String) {
+  let assert Ok(root) = routed_stage(classifier(), desk_codec(), select)
+  root
+}
+
+fn front_desk() -> Config(String) {
+  create_config()
+  |> add_provider(adapter())
+  |> add_agent(
+    create_binding(route(), reference: parent().run.pin.agent),
+    definition: text_definition(parent().run.pin.version),
+  )
+  |> add_agent(classifier(), definition: desk_codec())
+  |> add_agent(billing(), definition: desk_definition())
+}
+
+fn route_flow(
+  records: List(Snapshot),
+  events: Subject(Fact),
+) -> Workflow(String) {
+  let assert Ok(registry) =
+    front_desk()
+    |> add_agent(binding(), definition: definition())
+    |> validate_config
+  let initial = stage_flow(records, events)
+  Workflow(..initial, registry:)
+}
+
+fn classification() -> Plan {
+  Plan(
+    step("1/choice"),
+    Pin(create_agent_ref(namespace_oid), desk_codec().version),
+    [#(Stage, encode("draft"))],
+  )
+}
+
+fn selected() -> Plan {
+  let classifier = classification()
+  let target = Pin(create_agent_ref(max), desk_definition().version)
+  Plan(step("1"), target, [
+    #(
+      Routed(classifier.agent, classifier.step.key),
+      to_string(envelope("draft")),
+    ),
+  ])
+}
+
+fn classified() -> Snapshot {
+  completed_stage(classification(), RunId(namespace_oid), encode("billing"))
+}
+
+fn routed_call() -> Invocation {
+  let plan = selected()
+  let assert [#(position, body)] = plan.inputs
+  Begin(plan.step, position, StoredInput(plan.agent, body))
 }

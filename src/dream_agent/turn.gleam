@@ -14,8 +14,9 @@ import dream_agent/guardrail.{InputText, OutputText}
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract}
 import dream_agent/internal/agent/stages.{
-  type Bound, type Cursor, type Sequence, Bound, Cursor, Direct, FromModel,
-  Linked, create_cursor,
+  type Bound, type Cursor, type Receipt, type Routing, type Sequence,
+  type Target, Bound, Classifier, Cursor, Destination, Direct, FromModel, Linked,
+  Receipt, Target, create_cursor,
 }
 import dream_agent/message.{
   type AssistantPart, type Message, type ToolResult, AssistantMessage,
@@ -487,7 +488,7 @@ pub fn get_child(
           request.work.key,
           request.work.input,
           request.binding.execution,
-          fn(body) { apply_cursor(request.binding, cursor, body, origin) },
+          fn(body) { apply_cursor(request, cursor, body, origin) },
         ),
       )
     _ -> Error(create_mismatch(WrongStep))
@@ -597,17 +598,47 @@ fn create_stage(
   let work =
     StageWork(
       cursor.target.version,
-      int_to_string(cursor.position),
+      create_stage_key(cursor.position, cursor.target.routing),
       cursor.target.name,
       input,
     )
   Stage(StepRequest(work, binding, StageAnswer), Composed(cursor, parent))
 }
 
+fn create_stage_key(position: Int, routing: Routing) -> String {
+  case routing {
+    Classifier(..) -> int_to_string(position) <> "/choice"
+    _ -> int_to_string(position)
+  }
+}
+
 fn apply_cursor(
-  binding: Binding,
+  request: StepRequest(StageWork, StageResult),
   cursor: Cursor(output),
   body: String,
+  parent: Option(LocalContract),
+) -> Result(State(services, output), Error(AgentError)) {
+  let binding = create_successor_binding(request.binding)
+  let target = cursor.target
+  case target.routing {
+    Classifier(_, choose) -> {
+      use selected <- try(choose(body, to_string(request.work.input)))
+      let destination = create_destination(selected.target, target)
+      let next = Cursor(..cursor, target: destination)
+      Ok(create_stage(binding, next, selected.input, parent))
+    }
+    _ -> apply_receipt(binding, cursor, Receipt(target.contract, body), parent)
+  }
+}
+
+fn create_destination(target: Target, classifier: Target) -> Target {
+  Target(..target, routing: Destination(classifier.agent, classifier.version))
+}
+
+fn apply_receipt(
+  binding: Binding,
+  cursor: Cursor(output),
+  body: Receipt,
   parent: Option(LocalContract),
 ) -> Result(State(services, output), Error(AgentError)) {
   case cursor.remaining {
@@ -615,7 +646,7 @@ fn apply_cursor(
     [link, ..rest] -> {
       use input <- try(link.convert(body))
       let next = Cursor(link.target, rest, cursor.read, cursor.position + 1)
-      Ok(create_stage(create_successor_binding(binding), next, input, parent))
+      Ok(create_stage(binding, next, input, parent))
     }
   }
 }
@@ -684,7 +715,7 @@ fn apply_stage_result(
   {
     True, Standalone(schema) -> apply_data(answer.value, schema)
     True, Composed(cursor, parent) ->
-      apply_cursor(request.binding, cursor, to_string(answer.value), parent)
+      apply_cursor(request, cursor, to_string(answer.value), parent)
     False, _ -> Error(create_mismatch(IncompatibleAnswer))
   }
 }

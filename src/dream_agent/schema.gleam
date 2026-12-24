@@ -42,6 +42,7 @@ type Properties =
 
 type Reader(value) {
   Value(fn(Dynamic) -> Result(value, SchemaFault))
+  Enum(List(#(String, value)), Dict(String, value))
   Record(fn(Properties) -> Result(value, SchemaFault), Set(String))
 }
 
@@ -151,11 +152,7 @@ pub fn enum_schema(
 ) -> Schema(value) {
   let choices = [first, ..more]
   let values = from_list(choices)
-  Schema(
-    first.1,
-    Choices(map(choices, get_label)),
-    Value(parse_choice(_, values)),
-  )
+  Schema(first.1, Choices(map(choices, get_label)), Enum(choices, values))
 }
 
 /// Describe an array using the supplied element definition.
@@ -385,6 +382,15 @@ pub fn form_to_json(schema: Schema(value)) -> Result(Json, Error(AgentError)) {
   Ok(definition)
 }
 
+/// Keep the typed choices in declaration order for route registration.
+@internal
+pub fn get_choices(schema: Schema(value)) -> List(#(String, value)) {
+  case schema.reader {
+    Enum(choices, _) -> choices
+    _ -> []
+  }
+}
+
 fn schema_fault_to_error(fault: SchemaFault) -> Error(AgentError) {
   agent_error_to_dream_error(AgentError(None, None, AnswerInvalid(fault)))
 }
@@ -402,6 +408,7 @@ fn parse_data(
 ) -> Result(value, SchemaFault) {
   case schema.reader {
     Value(read) -> read(data)
+    Enum(_, choices) -> parse_choice(data, choices)
     Record(read, names) -> parse_object(data, names, read)
   }
 }

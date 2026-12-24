@@ -17,7 +17,25 @@ pub type Target {
     agent: AgentRef,
     version: DefinitionVersion,
     contract: LocalContract,
+    routing: Routing,
   )
+}
+
+pub type Routing {
+  Fixed
+  Classifier(
+    choices: List(#(String, Target)),
+    choose: fn(String, String) -> Result(Selected, Error(AgentError)),
+  )
+  Destination(classifier: AgentRef, version: DefinitionVersion)
+}
+
+pub type Selected {
+  Selected(target: Target, input: Json)
+}
+
+pub type Receipt {
+  Receipt(contract: LocalContract, body: String)
 }
 
 pub type Bound(state) {
@@ -34,8 +52,9 @@ pub type Bound(state) {
 pub type Child(input, output) {
   Child(
     target: Target,
+    choices: fn() -> Result(List(#(String, output)), Error(AgentError)),
     encode: fn(input) -> Json,
-    read: fn(String) -> Result(output, Error(AgentError)),
+    read: fn(Receipt) -> Result(output, Error(AgentError)),
   )
 }
 
@@ -57,20 +76,21 @@ pub type Start(input) {
 pub type Sequence(output) {
   Sequence(
     target: Target,
+    choices: fn() -> Result(List(#(String, output)), Error(AgentError)),
     reversed: List(Link),
-    read: fn(String) -> Result(output, Error(AgentError)),
+    read: fn(Receipt) -> Result(output, Error(AgentError)),
   )
 }
 
 pub type Link {
-  Link(target: Target, convert: fn(String) -> Result(Json, Error(AgentError)))
+  Link(target: Target, convert: fn(Receipt) -> Result(Json, Error(AgentError)))
 }
 
 pub type Cursor(output) {
   Cursor(
     target: Target,
     remaining: List(Link),
-    read: fn(String) -> Result(output, Error(AgentError)),
+    read: fn(Receipt) -> Result(output, Error(AgentError)),
     position: Int,
   )
 }
@@ -84,7 +104,7 @@ pub fn add_child(
       // The first stage retains the input type proof from the empty agent.
       Linked(
         Direct(fn(value) { apply_input(value, pass, child.encode) }),
-        Sequence(child.target, [], child.read),
+        Sequence(child.target, child.choices, [], child.read),
       )
     Linked(start, sequence) -> Linked(start, add_next(sequence, child))
     ModelOnly | Invalid -> Invalid
@@ -92,8 +112,8 @@ pub fn add_child(
 }
 
 pub fn apply_codec(
-  body: String,
-  read: fn(String) -> Result(value, Error(AgentError)),
+  body: body,
+  read: fn(body) -> Result(value, Error(AgentError)),
   encode: fn(value) -> Json,
 ) -> Result(Json, Error(AgentError)) {
   map(read(body), encode)
@@ -114,12 +134,12 @@ pub fn create_cursor(
 }
 
 fn apply_transform(
-  body: String,
-  read: fn(String) -> Result(output, Error(AgentError)),
+  body: Receipt,
+  read: fn(Receipt) -> Result(output, Error(AgentError)),
   transform: fn(output) -> mapped,
   check: fn(String) -> Result(Nil, Error(AgentError)),
 ) -> Result(mapped, Error(AgentError)) {
-  use Nil <- try(check(body))
+  use Nil <- try(check(body.body))
   map(read(body), transform)
 }
 
@@ -139,5 +159,10 @@ fn add_next(
   let read = sequence.read
   let encode = child.encode
   let link = Link(child.target, fn(body) { apply_codec(body, read, encode) })
-  Sequence(sequence.target, [link, ..sequence.reversed], child.read)
+  Sequence(
+    sequence.target,
+    child.choices,
+    [link, ..sequence.reversed],
+    child.read,
+  )
 }
