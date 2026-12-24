@@ -9,6 +9,7 @@
 ### Added
 
 - Compare execution, goal assessment and optional text separately across typed dataset cases. Preserve each evaluator and the original evidence references.
+- Check distinct managed operations with Dream Access and bind tool authority to a stable reference across display name changes.
 - Define typed, versioned topics and preserve message identity and routing across delivery. Follow completion by the producing agent’s stable reference.
 - Register a tree of agents in one configuration step. Check every active name and reference at startup and resolve historical versions separately.
 - Read a completed result with its registered agent reference, definition version and typed storage codec. **Breaking**. Exhaustive matches on `Reason` must also cover `OutputPending`.
