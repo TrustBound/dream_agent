@@ -5,7 +5,7 @@ import dream_access.{type AgentRef}
 import dream_agent/agent.{
   type Agent, type AgentBinding, add_link, get_agent, get_agent_ref,
   get_compactions, get_name as get_agent_name, get_path, get_tools,
-  validate_agent,
+  require_choices, validate_agent,
 }
 import dream_agent/compaction.{validate_compactions}
 import dream_agent/error.{type AgentError}
@@ -13,7 +13,8 @@ import dream_agent/failure.{DuplicateAgentName, DuplicateProvider}
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/stages.{
-  type Link, type Target, Child, Direct, Linked, Target,
+  type Link, type Receipt, type Selected, type Target, Child, Classifier, Direct,
+  Fixed, Linked, Selected, Target,
 }
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/limit.{
@@ -34,10 +35,31 @@ import dream_errors.{type Error}
 import gleam/dict.{type Dict, get, has_key, insert, new}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json.{type DecodeError, type Json, parse, to_string}
-import gleam/list.{fold, map, prepend, reverse, try_fold}
+import gleam/list.{
+  find, flatten, fold, map, prepend, reverse, try_fold, try_map, unique,
+}
 import gleam/option.{type Option, None, Some, or}
 import gleam/result.{map_error, try}
 import gleam/set.{type Set, contains}
+
+/// A target bound by the exhaustive function for a declared classifier choice.
+pub type Branch(services, input, output) {
+  /// Both codecs belong to this exact version of the destination.
+  Branch(
+    agent: AgentBinding(services, input, output),
+    definition: Definition(input, output),
+  )
+}
+
+type Alternative(choice, input, output) {
+  Alternative(
+    label: String,
+    choice: choice,
+    target: Target,
+    definition: Definition(input, output),
+    choices: fn() -> Result(List(#(String, output)), Error(AgentError)),
+  )
+}
 
 /// A reversible JSON representation supplied by the harness.
 pub type Codec(value) {
@@ -141,6 +163,52 @@ type Index(services) {
   Index(names: Set(String), registry: Registry(services))
 }
 
+/// Resolve the classifier's declared choices once at definition construction.
+/// Each target receives the original typed input under its own storage codec.
+/// Register the classifier and all alternatives alongside the parent.
+///
+/// ### Bind a typed route to its classifier <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/routed_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, type AgentBinding, agent}
+/// import dream_agent/config.{type Branch, type Definition, add_route}
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn routed_stage(
+///   classifier: AgentBinding(services, input, choice),
+///   definition: Definition(input, choice),
+///   select: fn(choice) -> Branch(services, input, output),
+/// ) -> Result(Agent(services, input, output), Error(AgentError)) {
+///   agent(name: "front_desk")
+///   |> add_route(using: classifier, definition:, to: select)
+/// }
+/// ```
+pub fn add_route(
+  agent: Agent(services, input, middle),
+  using classifier: AgentBinding(services, middle, choice),
+  definition definition: Definition(middle, choice),
+  to select: fn(choice) -> Branch(services, middle, output),
+) -> Result(Agent(services, input, output), Error(AgentError)) {
+  use choices <- try(require_choices(get_agent(classifier)))
+  let routes = map(choices, create_alternative(_, select))
+  let target = create_target(classifier, definition)
+  // The classifier retains its typed choice table and input decoder for replay.
+  let routing =
+    Classifier(map(routes, get_destination), fn(body, original) {
+      route_choice(body, original, definition, routes)
+    })
+  // Save the matching decoder for each result type without converting through text.
+  let child =
+    Child(
+      Target(..target, routing:),
+      fn() { require_route_choices(routes) },
+      definition.input.encode,
+      fn(receipt) { parse_branch(receipt, routes) },
+    )
+  Ok(add_link(agent, child))
+}
+
 /// Append a child by value. Its input must accept the preceding typed result.
 /// Set any parent model and its input and output adapters before adding stages.
 /// Register each exact child binding and version with the managed registry.
@@ -167,19 +235,16 @@ pub fn add_stage(
   child: AgentBinding(services, middle, output),
   definition definition: Definition(middle, output),
 ) -> Agent(services, input, output) {
-  let target =
-    Target(
-      get_agent_name(get_agent(child)),
-      get_agent_ref(child),
-      definition.version,
-      create_contract(child, definition),
-    )
+  let target = create_target(child, definition)
   // Retain this exact result codec with the local stage.
   add_link(
     agent,
-    Child(target, definition.input.encode, fn(body) {
-      parse_output(body, definition.output)
-    }),
+    Child(
+      target,
+      fn() { require_binding_choices(child) },
+      definition.input.encode,
+      fn(body) { parse_output(body.body, definition.output) },
+    ),
   )
 }
 
@@ -1185,6 +1250,101 @@ fn require_provider(
   }
 }
 
+fn create_target(
+  child: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+) -> Target {
+  Target(
+    get_agent_name(get_agent(child)),
+    get_agent_ref(child),
+    definition.version,
+    create_contract(child, definition),
+    Fixed,
+  )
+}
+
+fn create_alternative(
+  item: #(String, choice),
+  select: fn(choice) -> Branch(services, input, output),
+) -> Alternative(choice, input, output) {
+  let branch = select(item.1)
+  // Defer reading the destination schema until another route uses this agent as its classifier.
+  Alternative(
+    item.0,
+    item.1,
+    create_target(branch.agent, branch.definition),
+    branch.definition,
+    fn() { require_binding_choices(branch.agent) },
+  )
+}
+
+fn require_binding_choices(
+  child: AgentBinding(services, input, choice),
+) -> Result(List(#(String, choice)), Error(AgentError)) {
+  require_choices(get_agent(child))
+}
+
+fn require_route_choices(
+  routes: List(Alternative(choice, input, output)),
+) -> Result(List(#(String, output)), Error(AgentError)) {
+  use variants <- try(try_map(routes, require_alternative_choices))
+  Ok(unique(flatten(variants)))
+}
+
+fn require_alternative_choices(
+  route: Alternative(choice, input, output),
+) -> Result(List(#(String, output)), Error(AgentError)) {
+  route.choices()
+}
+
+fn get_destination(
+  route: Alternative(choice, input, output),
+) -> #(String, Target) {
+  #(route.label, route.target)
+}
+
+fn route_choice(
+  body: String,
+  original: String,
+  definition: Definition(input, choice),
+  routes: List(Alternative(choice, input, output)),
+) -> Result(Selected, Error(AgentError)) {
+  use choice <- try(parse_output(body, definition.output))
+  use route <- try(
+    find(routes, match_choice(_, choice)) |> map_error(missing_route),
+  )
+  use input <- try(parse_input(original, definition.input))
+  Ok(Selected(route.target, route.definition.input.encode(input)))
+}
+
+fn match_choice(
+  route: Alternative(choice, input, output),
+  choice: choice,
+) -> Bool {
+  route.choice == choice
+}
+
+fn parse_branch(
+  receipt: Receipt,
+  routes: List(Alternative(choice, input, output)),
+) -> Result(output, Error(AgentError)) {
+  use route <- try(
+    find(routes, match_target(_, receipt.contract)) |> map_error(missing_route),
+  )
+  parse_output(receipt.body, route.definition.output)
+}
+
+fn match_target(
+  route: Alternative(choice, input, output),
+  contract: LocalContract,
+) -> Bool {
+  route.target.contract == contract
+}
+
+fn missing_route(_missing: Nil) -> Error(AgentError) {
+  create_error(DefinitionUnavailable)
+}
+
 fn get_targets(agent: Agent(services, input, output)) -> List(Target) {
   case get_path(agent) {
     Linked(_, sequence) -> [
@@ -1215,7 +1375,17 @@ fn require_target(
     registry,
     target.contract,
   ))
-  Ok(registry)
+  case target.routing {
+    Classifier(routes, _) -> try_fold(routes, registry, require_destination)
+    _ -> Ok(registry)
+  }
+}
+
+fn require_destination(
+  registry: Registry(services),
+  route: #(String, Target),
+) -> Result(Registry(services), Error(AgentError)) {
+  require_target(registry, route.1)
 }
 
 fn find_entry(

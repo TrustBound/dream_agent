@@ -184,6 +184,19 @@ def main():
                           ["Type mismatch", "RunId", "String"],
                           "import dream_agent/subagent.{HelperAddress}\n"
                           "import dream_agent/identity.{SessionId}\nimport dream_agent/config.{type Pin}")
+        expect_type_error(copy, "a missing target in a typed route",
+                          'fn(router: agent.AgentBinding(Nil, String, Desk), codec: Definition(String, Desk), '
+                          'target: Definition(String, String)) { add_route(definition, using: router, '
+                          'definition: codec, to: fn(desk) { case desk { Billing -> Branch(helper, target) } }) }',
+                          ["Inexhaustive", "Returns"],
+                          "import dream_agent/config.{type Definition, Branch, add_route}\n"
+                          "type Desk { Billing Returns }")
+        expect_type_error(copy, "a destination that accepts the choice instead of the original input",
+                          'fn(router: agent.AgentBinding(Nil, String, Int), codec: Definition(String, Int), '
+                          'other: agent.AgentBinding(Nil, Int, String), target: Definition(Int, String)) { '
+                          'add_route(definition, using: router, definition: codec, to: fn(_) { Branch(other, target) }) }',
+                          ["Type mismatch", "Int", "String"],
+                          "import dream_agent/config.{type Definition, Branch, add_route}")
         expect_type_error(copy, "a child stage incompatible with the prior output",
                           'fn(parent: Agent(Nil, String, Int), codec: Definition(String, String)) { '
                           'add_stage(parent, helper, definition: codec) }',

@@ -17,6 +17,8 @@ import dream_agent/failure.{
   WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/identity.{type RunId, RunId}
+import dream_agent/internal/agent/stages.{type Routing, Destination}
+
 import dream_agent/outcome.{WorkflowFailed}
 import dream_agent/replay.{
   type Access, type Binding, type Content, Available, Finished, Removed,
@@ -45,6 +47,8 @@ pub type Position {
   Single
   /// A child at a typed stage position, separate from user-supplied names.
   Stage
+  /// The selected target. Resolve the choice through its classifier slot.
+  Routed(classifier: Pin, choice_key: String)
   /// An original input position, independent of completion order.
   Parallel(index: Int)
 }
@@ -175,10 +179,13 @@ pub fn plan_to_key(plan: Plan) -> String {
 /// ```
 pub fn invocation_to_key(call: Invocation) -> String {
   let position = case call.position {
-    Single | Stage -> null()
+    Single | Stage | Routed(..) -> null()
     Parallel(index) -> int(index)
   }
-  preprocessed_array([step_to_json(call.step, call.position == Stage), position])
+  preprocessed_array([
+    step_to_json(call.step, is_positional(call.position)),
+    position,
+  ])
   |> to_string
 }
 
@@ -212,7 +219,8 @@ pub fn run_stage(
   use Nil <- try(require_execution(step, work.execution))
   use Nil <- try(require_contract(run.pin, flow.registry, work.parent))
   use Nil <- try(require_contract(pin, flow.registry, work.target.contract))
-  let plan = Plan(step, pin, [#(Stage, to_string(work.input))])
+  let position = create_stage_position(work.target.routing, step.key)
+  let plan = Plan(step, pin, [#(position, to_string(work.input))])
   use results <- try(run_group(flow, plan))
   use progress <- try(first(results) |> map_error(invalid_group(_, step)))
   use result <- try(get_report(progress, step))
@@ -305,6 +313,20 @@ pub fn run_parallel_steps(
   run_plan(flow, plan, target)
 }
 
+fn create_stage_position(routing: Routing, key: String) -> Position {
+  case routing {
+    Destination(agent, version) -> Routed(Pin(agent, version), key <> "/choice")
+    _ -> Stage
+  }
+}
+
+fn is_positional(position: Position) -> Bool {
+  case position {
+    Stage | Routed(..) -> True
+    Single | Parallel(_) -> False
+  }
+}
+
 fn require_execution(
   step: StepKey,
   reference: String,
@@ -318,7 +340,7 @@ fn require_execution(
 
 fn is_stage(plan: Plan) -> Bool {
   case plan.inputs {
-    [#(Stage, _)] -> True
+    [#(position, _)] -> is_positional(position)
     _ -> False
   }
 }
@@ -528,10 +550,18 @@ fn run_workers(
   jobs: List(Work),
 ) -> Result(Nil, Error(AgentError)) {
   case jobs {
-    [work]
-      if work.invocation.position == Single || work.invocation.position == Stage
-    -> run_worker(work)
+    [work] -> run_single(work, flow)
     _ -> flow.schedule(reverse(jobs), run_worker)
+  }
+}
+
+fn run_single(
+  work: Work,
+  flow: Workflow(services),
+) -> Result(Nil, Error(AgentError)) {
+  case work.invocation.position {
+    Parallel(_) -> flow.schedule([work], run_worker)
+    _ -> run_worker(work)
   }
 }
 

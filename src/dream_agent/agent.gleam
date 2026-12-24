@@ -5,7 +5,7 @@ import dream_agent/compaction.{type Compaction, validate_compactions}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/failure.{MissingExecution}
+import dream_agent/failure.{ExpectedRouteChoices, MissingExecution}
 import dream_agent/guardrail.{
   type Content, type Guardrail, type Verdict, InputGuardrail, InputText,
   OutputGuardrail, OutputText, Pass, Trip,
@@ -20,7 +20,7 @@ import dream_agent/outcome.{
   GuardrailRejected, UnknownAgent,
 }
 import dream_agent/provider.{type Model, type ToolDefinition}
-import dream_agent/schema.{type Schema, parse_input, schema_to_json}
+import dream_agent/schema.{type Schema, get_choices, parse_input, schema_to_json}
 import dream_agent/tool.{type Tool, get_definition}
 import dream_agent/topic.{type Topic, create_completion}
 import dream_errors.{type Error}
@@ -75,6 +75,7 @@ type Reader(output) {
   Reader(
     format: Result(Option(Json), Error(AgentError)),
     parse: fn(String) -> Result(output, Error(AgentError)),
+    choices: List(#(String, output)),
   )
 }
 
@@ -369,7 +370,7 @@ pub fn model(
     model: Some(model),
     path: build_model_path(agent.path),
     describe: Some(unwrap(agent.describe, identity)),
-    reader: Some(unwrap(agent.reader, Reader(Ok(None), Ok))),
+    reader: Some(unwrap(agent.reader, Reader(Ok(None), Ok, []))),
   )
 }
 
@@ -450,9 +451,11 @@ pub fn output(
 ) -> Agent(services, input, new_output) {
   // The stored callback uses the same typed schema as the provider declaration.
   let reader =
-    Reader(map(schema_to_json(schema), Some), fn(raw) {
-      parse_input(raw, using: schema)
-    })
+    Reader(
+      map(schema_to_json(schema), Some),
+      fn(raw) { parse_input(raw, using: schema) },
+      get_choices(schema),
+    )
   Agent(..agent, reader: Some(reader), path: build_model_path(agent.path))
 }
 
@@ -745,7 +748,7 @@ pub fn add_link(
         FromModel(reader.format, fn(raw) {
           apply_codec(raw, reader.parse, child.encode)
         })
-      Linked(start, Sequence(child.target, [], child.read))
+      Linked(start, Sequence(child.target, child.choices, [], child.read))
     }
     _, _ -> add_child(agent.path, child)
   }
@@ -756,6 +759,35 @@ pub fn add_link(
 @internal
 pub fn get_path(agent: Agent(services, input, output)) -> Path(input, output) {
   agent.path
+}
+
+/// Bind a routing function to the classifier's own checked enum schema.
+@internal
+pub fn require_choices(
+  agent: Agent(services, input, choice),
+) -> Result(List(#(String, choice)), Error(AgentError)) {
+  case agent.path {
+    Linked(_, sequence) -> sequence.choices()
+    _ -> require_model_choices(agent)
+  }
+}
+
+fn require_model_choices(
+  agent: Agent(services, input, choice),
+) -> Result(List(#(String, choice)), Error(AgentError)) {
+  use reader <- try(require_reader(agent))
+  use _ <- try(reader.format)
+  case reader.choices {
+    [] ->
+      Error(
+        agent_error_to_dream_error(AgentError(
+          None,
+          Some(agent.name),
+          ConfigInvalid(ExpectedRouteChoices),
+        )),
+      )
+    choices -> Ok(choices)
+  }
 }
 
 fn build_model_path(
