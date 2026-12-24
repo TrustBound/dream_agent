@@ -49,6 +49,21 @@ pub fn serialize_body(
   request: ModelRequest,
   endpoint: Endpoint,
 ) -> Result(String, ProviderFailure) {
+  build_body(request, endpoint, [])
+}
+
+pub fn serialize_followup(
+  request: ModelRequest,
+  block: Json,
+) -> Result(String, ProviderFailure) {
+  build_body(request, Direct, [create_message("assistant", [block])])
+}
+
+fn build_body(
+  request: ModelRequest,
+  endpoint: Endpoint,
+  prefix: List(Json),
+) -> Result(String, ProviderFailure) {
   use _ <- try(validate_request(request, endpoint))
   use transcript <- try(try_fold(
     request.messages,
@@ -56,7 +71,7 @@ pub fn serialize_body(
     apply_message,
   ))
   use _ <- try(require_complete(transcript.pending))
-  let messages = reverse(add_user_message(transcript))
+  let messages = append(prefix, reverse(add_user_message(transcript)))
   let fields = [
     #("output_config", build_output_config(request.effort, request.output)),
     ..build_fields(request, messages)

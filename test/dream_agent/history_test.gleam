@@ -1,22 +1,25 @@
 //// Reauthorize a journal snapshot through the public history API.
 
+import anthropic_fixture.{request}
 import dream_access.{
   type Actor, type AudienceAccess, Actor, AllRows, AsItself, ForPerson, GrantId,
   NoAudience, OwnedRows, Principal, SharedAccess, StandingInFor, allow,
   authorize_audience, create_agent_ref, owner, permission, role, rules,
 }
+import dream_agent/anthropic.{ClearedThinking, ClearedTools}
 import dream_agent/error.{type AgentError, AgentError}
+import dream_agent/failure.{InvalidProviderData, StateMismatch}
 import dream_agent/history.{
   type Entry, type History, type Origin, type ReplyPart, type Selection,
   type Source, type Sourced, Derived, Exchange, Input, Original, PrivateItem,
   Reflection, Reply, Selection, Source, Sourced, Text, Untraceable, get_messages,
-  load_history,
+  get_sources, load_history,
 }
 import dream_agent/identity.{RunId, SessionId}
 import dream_agent/message.{
   type Message, type ResultPart, AssistantMessage, AssistantText, Denied, Notice,
   ProviderItem, Reasoning, ResultText, Succeeded, ToolResult, ToolResultMessage,
-  ToolUse, UserMessage, UserText, create_provider_data,
+  ToolUse, UserMessage, UserText, create_provider_data, get_provider_payload,
 }
 import dream_agent/outcome.{AmbiguousToolCalls, HistoryDenied, RunNotFound}
 import dream_errors.{type Error, Failed, Invalid, NotFound}
@@ -24,10 +27,13 @@ import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{nil, v5}
-import gleam/json.{object, string}
+import gleam/json.{object, string, to_string}
 import gleam/option.{type Option, None, Some}
 import gleam/set.{from_list}
+import gleam/string.{contains, replace, split_once}
 import snippets/authorized_input.{authorized_input}
+import snippets/context_receipt.{read_edits, read_summary}
+import snippets/continue_summary.{continue_summary}
 
 type Operation {
   Read
@@ -35,6 +41,190 @@ type Operation {
 
 pub fn tests() -> TestSuite {
   describe("Journal input for the current audience", [
+    it(
+      "keep the complete signed block and usage after an authorized replay",
+      fn() {
+        // Arrange
+        let assert Ok(original) = shared_history()
+        let journal = source("summary")
+        let assert Ok(receipt) =
+          read_summary(saved_summary(), original, journal)
+        // Act
+        let replayed =
+          replay_summary(receipt.entry, [journal, ..get_sources(original)])
+        let assert [AssistantMessage([ProviderItem(data)])] = replayed
+        let assert Some(#("compaction", payload)) =
+          get_provider_payload(data, for: "anthropic")
+        let body = to_string(payload)
+        let actual = #(
+          receipt.id,
+          contains(body, "\"signature\":\"proof\""),
+          contains(body, "\"extra\":true"),
+          contains(to_string(receipt.usage), "\"input_tokens\":12"),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#("receipt", True, True, True))
+        |> or_fail_with(
+          "Expected provider proof, extension data and complete usage",
+        )
+      },
+    ),
+    it("withhold the summary after losing a source or the summary itself", fn() {
+      // Arrange
+      let assert Ok(original) = shared_history()
+      let journal = source("summary")
+      let assert Ok(receipt) = read_summary(saved_summary(), original, journal)
+      let assert [_, ..rest] = get_sources(original)
+      // Act
+      let hidden = replay_summary(receipt.entry, [journal, ..rest])
+      let removed = replay_summary(receipt.entry, get_sources(original))
+      // Assert
+      #(hidden, removed)
+      |> should
+      |> be_equal(#([], []))
+      |> or_fail_with(
+        "Expected no mixed or unavailable summary to reach a reader",
+      )
+    }),
+    it(
+      "retain ordered edit receipts without altering the earlier summary",
+      fn() {
+        // Arrange
+        let report =
+          "{\"applied_edits\":[{\"type\":\"clear_thinking_20251015\",\"cleared_thinking_turns\":2,\"cleared_input_tokens\":50},{\"type\":\"clear_tool_uses_20250919\",\"cleared_tool_uses\":4,\"cleared_input_tokens\":25}]}"
+        // Act
+        let actual = read_edits(report)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok([ClearedThinking(2, 50), ClearedTools(4, 25)]))
+        |> or_fail_with("Expected separate edit categories in provider order")
+      },
+    ),
+    it("reject an unsigned block, an ordinary stop and a missing summary", fn() {
+      // Arrange
+      let assert Ok(original) = shared_history()
+      let body = saved_summary()
+      let at = source("summary")
+      // Act
+      let bad =
+        read_summary(replace(body, "signature", "missing"), original, at)
+      let stop =
+        read_summary(replace(body, "compaction", "end_turn"), original, at)
+      let empty =
+        read_summary(
+          replace(
+            body,
+            "[{\"type\":\"compaction\",\"content\":\"private\",\"signature\":\"proof\",\"extra\":true}]",
+            "[]",
+          ),
+          original,
+          at,
+        )
+      // Assert
+      let assert Error(InvalidProviderData(_)) = bad
+      let assert Error(InvalidProviderData(_)) = stop
+      let assert Error(InvalidProviderData(_)) = empty
+      read_edits("{\"applied_edits\":[]}")
+      |> should
+      |> be_equal(Ok([]))
+      |> or_fail_with(
+        "Expected an explicitly empty observation to remain distinct from a malformed response",
+      )
+    }),
+    it("reject unrecognized edit evidence", fn() {
+      // Act
+      let result =
+        read_edits(
+          "{\"applied_edits\":[{\"type\":\"unknown\",\"cleared_input_tokens\":3}]}",
+        )
+      let actual = case result {
+        Error(InvalidProviderData(_)) -> True
+        _ -> False
+      }
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with("Expected an unknown edit to fail decoding")
+    }),
+    it(
+      "send the signed summary before the authorized follow-up with its header",
+      fn() {
+        // Arrange
+        let assert Ok(original) = shared_history()
+        let journal = source("summary")
+        let assert Ok(receipt) =
+          read_summary(saved_summary(), original, journal)
+        let view =
+          continuation_view(receipt.entry, [journal, ..get_sources(original)])
+        // Act
+        let assert Ok(wire) = continue_summary(view, request)
+        let assert Ok(#(prefix, suffix)) =
+          split_once(wire.body, "\"signature\":\"proof\"")
+        let actual = #(
+          wire.header,
+          contains(prefix, "follow up"),
+          contains(suffix, "follow up"),
+          contains(wire.body, "Question"),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          #("anthropic-beta", "compact-2026-09-04"),
+          False,
+          True,
+          False,
+        ))
+        |> or_fail_with(
+          "Expected a signed summary and follow-up without replaced history",
+        )
+      },
+    ),
+    it("reject lost context and an unauthorized message substitution", fn() {
+      // Arrange
+      let assert Ok(original) = shared_history()
+      let journal = source("summary")
+      let assert Ok(receipt) = read_summary(saved_summary(), original, journal)
+      let view =
+        continuation_view(receipt.entry, [journal, ..get_sources(original)])
+      let denied = continuation_view(receipt.entry, [])
+      // Act
+      let absent = continue_summary(denied, request)
+      let replaced = continue_summary(view, fn(_) { request([]) })
+      // Assert
+      #(absent, replaced)
+      |> should
+      |> be_equal(#(Error(StateMismatch), Error(StateMismatch)))
+      |> or_fail_with(
+        "Expected no outgoing request after a missing summary or changed messages",
+      )
+    }),
+    it("reject an unrelated private item as compaction proof", fn() {
+      // Arrange
+      let journal = source("summary")
+      let input = source("part")
+      let origin = Derived(journal, [input])
+      let data =
+        create_provider_data(
+          provider: "other",
+          kind: "compaction",
+          payload: object([]),
+        )
+      let entry = Reply(origin, [Sourced(origin, PrivateItem(data))])
+      // Act
+      let actual =
+        continue_summary(continuation_view(entry, [journal, input]), request)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(StateMismatch))
+      |> or_fail_with("Expected a provider-bound summary")
+    }),
+
     it("retain all source identities when only the author reads", fn() {
       // Arrange
       let entries = conversation()
@@ -665,4 +855,32 @@ fn all_messages() -> List(Message) {
       ),
     ]),
   ]
+}
+
+fn saved_summary() -> String {
+  "{\"id\":\"receipt\",\"role\":\"assistant\",\"type\":\"message\",\"stop_reason\":\"compaction\",\"content\":[{\"type\":\"compaction\",\"content\":\"private\",\"signature\":\"proof\",\"extra\":true}],\"usage\":{\"iterations\":[{\"type\":\"compaction\",\"input_tokens\":12}]}}"
+}
+
+fn replay_summary(entry: Entry, readable: List(Source)) -> List(Message) {
+  let assert Ok(history) =
+    load_history(
+      [entry],
+      fn(entries, _) { Ok(Selection(entries, from_list(readable))) },
+      for: audience([Some(reader())]),
+    )
+  get_messages(history)
+}
+
+fn continuation_view(entry: Entry, readable: List(Source)) -> History {
+  let turn = Original(source("later"))
+  let later = Input(turn, [Sourced(turn, UserText("follow up"))])
+  let assert Ok(view) =
+    load_history(
+      [entry, later],
+      fn(entries, _) {
+        Ok(Selection(entries, from_list([source("later"), ..readable])))
+      },
+      for: audience([Some(reader())]),
+    )
+  view
 }
