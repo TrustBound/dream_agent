@@ -3339,6 +3339,49 @@ pub fn evaluate_refunds(
 
 Each report entry retains the expected values, source run, version, producing pin, evaluator, assessment and evidence references. Restrict the report to authorized readers. An observation error belongs to its case and is distinct from a run whose execution failed.
 
+Use `run_judged_evaluation` when you also want a score. Choose a stable reference for each input so two cases with the same name remain attributable. A reference can point to separately removable content. The report keeps that reference and the exact judge configuration. Store it privately. A reason, error or model option can contain sensitive information.
+
+### Score a checked reply against a named rubric <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/score_reply.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/evaluation.{
+  type Judge, type JudgeInput, type JudgedReport, type Observation, type Score,
+  Expectation, add_case, dataset, judge, run_judged_evaluation,
+}
+import dream_agent/goal.{Unmet}
+import dream_agent/outcome.{ExecutionCompleted}
+import dream_agent/provider.{type Model}
+import dream_errors.{type Error}
+import gleam/option.{None}
+
+pub fn score_reply(
+  model: Model,
+  observe: fn(String) -> Result(Observation(evaluator), Error(AgentError)),
+  identify: fn(String) -> reference,
+  score: fn(Judge, JudgeInput(String)) -> Result(Score(value), Error(failure)),
+) -> JudgedReport(reference, evaluator, value, failure) {
+  let reviewer =
+    judge(name: "clarity", model: model, rubric: "Does the reply explain why?")
+  dataset(name: "refunds")
+  |> add_case(
+    name: "declined",
+    input: "order A",
+    expect: Expectation(ExecutionCompleted, Unmet, None),
+  )
+  |> run_judged_evaluation(
+    observe,
+    judged_by: reviewer,
+    identify: identify,
+    score: score,
+  )
+}
+```
+
+The scoring callback receives the judge, the case input and the checked text or JSON output with its source run and version. Use a scripted callback in tests. For live scoring, authorize disclosure of both input and output, apply the judge's budget before dispatch and keep credentials in the adapter. Supply a typed score and a reason or return a typed error.
+
+A negative score is still `Scored`. A scoring error yields `JudgeFailed` alongside the original comparison. An observation without completed output yields `NoOutput`. A failed observation remains a case error. Neither failure prevents comparisons for later cases. Use `run_evaluation` for comparisons alone.
+
 Read the execution match and goal match separately. A checked reply saying “No refund issued” contains “refund” and can correctly accompany an unmet goal. Conversely, a receipt can prove achievement even if execution later fails. A pending snapshot has no terminal summary. A requested text assertion matches only checked text. Omitting the assertion leaves its result absent. These comparisons never write a new assessment.
 
 <a id="check-managed-operations"></a>

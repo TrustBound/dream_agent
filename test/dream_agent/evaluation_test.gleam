@@ -4,8 +4,10 @@ import dream_access.{type AgentRef, create_agent_ref}
 import dream_agent/config.{Pin}
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/evaluation.{
-  type Comparison, type Observation, CaseResult, Expectation, Observation,
-  Report, add_case, dataset, run_evaluation,
+  type Comparison, type Judge, type JudgeInput, type Observation, type Score,
+  CaseResult, Expectation, Judge, JudgeFailed, JudgeInput, JudgedCase,
+  JudgedReport, NoOutput, Observation, Report, Score, Scored, add_case, dataset,
+  run_evaluation, run_judged_evaluation,
 }
 import dream_agent/execution.{ReaderId, Run, RunAudience, SharedOrder}
 import dream_agent/goal.{
@@ -18,14 +20,28 @@ import dream_agent/outcome.{
   type RunStatus, Automatic, Completed, ExecutionCompleted, ExecutionFailed,
   Failed, Finished, JsonOutput, OwnershipLost, Ready, RunNotFound, TextOutput,
 }
-import dream_errors.{type Error, NotFound}
+import dream_agent/provider.{type Model, Model, ModelOptions}
+import dream_errors.{type Error, Invalid, NotFound, Unavailable}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{type Uuid, max, nil}
-import gleam/json.{string}
+import gleam/json.{string, to_string}
 import gleam/option.{None, Some}
 import snippets/evaluate_refunds.{evaluate_refunds}
+
+import snippets/score_reply.{score_reply}
+
+type JudgeFault {
+  Offline
+  UnexpectedRequest
+}
+
+type Order {
+  FirstOrder
+  SecondOrder
+  MissingOrder
+}
 
 pub fn tests() -> TestSuite {
   describe("Dataset comparisons", [
@@ -253,6 +269,234 @@ pub fn tests() -> TestSuite {
         "A typed observation error should leave the other comparison intact",
       )
     }),
+    it(
+      "keep a negative score and its reason beside the original assessment",
+      fn() {
+        // Arrange
+        let report =
+          score_reply(scripted_model(), observe, identify_order, run_script)
+        let assert [JudgedCase(name, reference, expected, Ok(result))] =
+          report.cases
+
+        // Act
+        let actual = #(
+          report.name,
+          report.judge,
+          name,
+          reference,
+          expected,
+          result.rating,
+          result.comparison.execution,
+          result.comparison.assessment,
+          result.comparison.evaluator,
+        )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          "refunds",
+          reviewer(),
+          "declined",
+          FirstOrder,
+          Expectation(ExecutionCompleted, Unmet, None),
+          Scored(Score(False, "No explanation")),
+          Some(ExecutionCompleted),
+          Assessment(Unmet, [], [EvidenceRef(nil)]),
+          create_agent_ref(nil),
+        ))
+        |> or_fail_with(
+          "A negative rating should retain its basis and the separate assessment",
+        )
+      },
+    ),
+    it("preserve an unavailable judge beside a successful execution", fn() {
+      // Arrange
+      let error = Unavailable("Judge unavailable", Offline)
+      let report =
+        score_reply(scripted_model(), observe, identify_order, fn(_, _) {
+          Error(error)
+        })
+      let assert [JudgedCase(_, _, _, Ok(result))] = report.cases
+
+      // Act
+      let actual = #(
+        result.rating,
+        result.comparison.execution,
+        result.comparison.goal_matches,
+      )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(JudgeFailed(error), Some(ExecutionCompleted), True))
+      |> or_fail_with("The judge error belongs to the rating alone")
+    }),
+    it(
+      "retain distinct inputs for repeated names after an observation error and a failed run",
+      fn() {
+        // Arrange
+        let expected = Expectation(ExecutionCompleted, Unmet, None)
+        let report =
+          dataset(name: "refunds")
+          |> add_case(name: "declined", input: "missing", expect: expected)
+          |> add_case(name: "declined", input: "order B", expect: expected)
+          |> add_case(name: "declined", input: "order A", expect: expected)
+          |> run_judged_evaluation(
+            observe,
+            judged_by: reviewer(),
+            identify: identify_order,
+            score: run_script,
+          )
+        let assert [
+          first,
+          JudgedCase(_, second, _, Ok(failed)),
+          JudgedCase(_, third, _, Ok(completed)),
+        ] = report.cases
+
+        // Act
+        let actual = #(
+          first.input_reference,
+          first.result,
+          second,
+          failed.comparison.execution,
+          failed.comparison.assessment.overall,
+          failed.rating,
+          third,
+          completed.rating,
+        )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          MissingOrder,
+          Error(missing()),
+          SecondOrder,
+          Some(ExecutionFailed),
+          Achieved,
+          NoOutput,
+          FirstOrder,
+          Scored(Score(False, "No explanation")),
+        ))
+        |> or_fail_with(
+          "Run and observation failures must leave later scores attributable",
+        )
+      },
+    ),
+    it(
+      "score later cases after a judge failure without replacing the first error",
+      fn() {
+        // Arrange
+        let expected = Expectation(ExecutionCompleted, Unmet, None)
+        let report =
+          dataset(name: "refunds")
+          |> add_case(name: "another case", input: "order A", expect: expected)
+          |> add_case(name: "declined", input: "order A", expect: expected)
+          |> run_judged_evaluation(
+            observe,
+            judged_by: reviewer(),
+            identify: identify_order,
+            score: run_script,
+          )
+        let assert [
+          JudgedCase(_, _, _, Ok(first)),
+          JudgedCase(_, _, _, Ok(second)),
+        ] = report.cases
+
+        // Act
+        let actual = #(first.rating, second.rating)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          JudgeFailed(Invalid("Unexpected judge or input", UnexpectedRequest)),
+          Scored(Score(False, "No explanation")),
+        ))
+        |> or_fail_with(
+          "A judge error must stay local to the case that caused it",
+        )
+      },
+    ),
+    it("skip the judge for an unfinished observation", fn() {
+      // Arrange
+      let sample = record(nil, Ready, Assessment(NotAssessed, [], []))
+      let report =
+        score_reply(
+          scripted_model(),
+          fn(_) { Ok(sample) },
+          identify_order,
+          fn(_, _) { panic as "No checked output" },
+        )
+      let assert [JudgedCase(_, _, _, Ok(result))] = report.cases
+
+      // Act
+      let actual = #(result.comparison.execution, result.rating)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(None, NoOutput))
+      |> or_fail_with("An unfinished observation should have no rating")
+    }),
+    it("deliver structured output intact to a judge with a typed score", fn() {
+      // Arrange
+      let sample =
+        record(
+          max,
+          Finished(Completed(JsonOutput(string("approved")))),
+          Assessment(Unknown, [], []),
+        )
+      let report =
+        score_reply(
+          scripted_model(),
+          fn(_) { Ok(sample) },
+          identify_order,
+          fn(_, request) {
+            let assert JsonOutput(value) = request.output
+            Ok(Score(to_string(value), "Structured value"))
+          },
+        )
+      let assert [JudgedCase(_, _, _, Ok(result))] = report.cases
+
+      // Act
+      let actual = #(
+        result.comparison.run,
+        result.comparison.goal_matches,
+        result.rating,
+      )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        RunId(max),
+        False,
+        Scored(Score("\"approved\"", "Structured value")),
+      ))
+      |> or_fail_with("Structured output must not be converted to a text reply")
+    }),
+    it("retain the judge for a dataset with no examples", fn() {
+      // Arrange
+      let cases = dataset(name: "empty")
+
+      // Act
+      let actual =
+        run_judged_evaluation(
+          cases,
+          observe,
+          judged_by: reviewer(),
+          identify: identify_order,
+          score: run_script,
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(JudgedReport("empty", reviewer(), []))
+      |> or_fail_with("An empty report still identifies the named judge")
+    }),
     it("leave an empty dataset empty", fn() {
       // Arrange
       let cases = dataset(name: "empty")
@@ -329,4 +573,41 @@ fn record(
       RunAudience(ReaderId("lab", "lee"), []),
     )
   Observation(run, create_agent_ref(id))
+}
+
+fn scripted_model() -> Model {
+  Model("script", "clarity-v1", ModelOptions([]))
+}
+
+fn reviewer() -> Judge {
+  Judge("clarity", scripted_model(), "Does the reply explain why?")
+}
+
+fn identify_order(input: String) -> Order {
+  case input {
+    "order A" -> FirstOrder
+    "order B" -> SecondOrder
+    _ -> MissingOrder
+  }
+}
+
+fn run_script(
+  selected: Judge,
+  request: JudgeInput(String),
+) -> Result(Score(Bool), Error(JudgeFault)) {
+  let expected =
+    JudgeInput(
+      "refunds",
+      "declined",
+      "order A",
+      "lab",
+      RunId(nil),
+      RunVersion(max),
+      Pin(create_agent_ref(max), DefinitionVersion("original")),
+      TextOutput("No refund issued"),
+    )
+  case #(selected, request) == #(reviewer(), expected) {
+    True -> Ok(Score(False, "No explanation"))
+    False -> Error(Invalid("Unexpected judge or input", UnexpectedRequest))
+  }
 }

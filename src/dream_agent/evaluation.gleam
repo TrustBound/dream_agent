@@ -1,4 +1,4 @@
-//// Compare authorized run snapshots without assigning goals or invoking judges.
+//// Compare authorized run snapshots and optionally score checked outputs.
 //// Each harness supplies its own typed inputs, observations and evaluator identity.
 
 import dream_agent/config.{type Pin}
@@ -7,9 +7,10 @@ import dream_agent/execution.{type Run}
 import dream_agent/goal.{type Assessment, type GoalRef, type GoalResult}
 import dream_agent/identity.{type RunId, type RunVersion}
 import dream_agent/outcome.{
-  type ExecutionSummary, type RunStatus, Completed, Finished, TextOutput,
-  outcome_to_summary,
+  type ExecutionSummary, type Output, type RunStatus, Completed, Finished,
+  TextOutput, outcome_to_summary,
 }
+import dream_agent/provider.{type Model}
 import dream_errors.{type Error}
 import gleam/list.{reverse}
 import gleam/option.{type Option, None, Some}
@@ -69,6 +70,86 @@ pub type Comparison(evaluator) {
     execution_matches: Bool,
     goal_matches: Bool,
     text_matches: Option(Bool),
+  )
+}
+
+/// The judge configuration recorded for every case in a judged report.
+pub type Judge {
+  /// The harness chooses the model, its options and the exact rubric.
+  Judge(name: String, model: Model, rubric: String)
+}
+
+/// Authorized input to the scoring adapter. Keep it out of public streams.
+pub type JudgeInput(input) {
+  /// Only a completed run has a checked output to score.
+  JudgeInput(
+    dataset: String,
+    name: String,
+    input: input,
+    organization: String,
+    run: RunId,
+    version: RunVersion,
+    pin: Pin,
+    output: Output,
+  )
+}
+
+/// A rating on the harness's own scale and the reason for that rating.
+pub type Score(value) {
+  /// A negative rating is still a successful evaluation.
+  Score(value: value, reason: String)
+}
+
+/// Developer report for a named judge in dataset order.
+pub type JudgedReport(reference, evaluator, value, failure) {
+  /// Protect the rubric, model options, references, reasons and errors.
+  JudgedReport(
+    name: String,
+    judge: Judge,
+    cases: List(JudgedCase(reference, evaluator, value, failure)),
+  )
+}
+
+/// Identify the input independently of the display name and observation.
+pub type JudgedCase(reference, evaluator, value, failure) {
+  /// A missing observation has no comparison or rating.
+  JudgedCase(
+    name: String,
+    input_reference: reference,
+    expected: Expectation,
+    result: Result(
+      JudgedComparison(evaluator, value, failure),
+      Error(AgentError),
+    ),
+  )
+}
+
+/// Keep the original assessment and execution facts alongside the rating.
+pub type JudgedComparison(evaluator, value, failure) {
+  /// The judge cannot change the recorded observation.
+  JudgedComparison(
+    comparison: Comparison(evaluator),
+    rating: Rating(value, failure),
+  )
+}
+
+/// Distinguish skipped work from a score and an adapter error.
+pub type Rating(value, failure) {
+  /// The observed run did not yield a checked output.
+  NoOutput
+  /// The judge supplied both a value and a reason.
+  Scored(score: Score(value))
+  /// Preserve the typed adapter failure even when execution succeeded.
+  JudgeFailed(error: Error(failure))
+}
+
+type Scoring(input, reference, evaluator, value, failure) {
+  Scoring(
+    dataset: String,
+    judge: Judge,
+    observe: fn(input) -> Result(Observation(evaluator), Error(AgentError)),
+    identify: fn(input) -> reference,
+    score: fn(Judge, JudgeInput(input)) -> Result(Score(value), Error(failure)),
   )
 }
 
@@ -187,21 +268,177 @@ pub fn run_evaluation(
   dataset: Dataset(input),
   observe: fn(input) -> Result(Observation(evaluator), Error(AgentError)),
 ) -> Report(evaluator) {
-  Report(dataset.name, walk_cases(reverse(dataset.cases), observe, []))
+  Report(
+    dataset.name,
+    walk_cases(reverse(dataset.cases), observe, run_case, []),
+  )
+}
+
+/// Name the model and rubric used for a report.
+///
+/// ### Score a checked reply against a named rubric <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/score_reply.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/evaluation.{
+///   type Judge, type JudgeInput, type JudgedReport, type Observation, type Score,
+///   Expectation, add_case, dataset, judge, run_judged_evaluation,
+/// }
+/// import dream_agent/goal.{Unmet}
+/// import dream_agent/outcome.{ExecutionCompleted}
+/// import dream_agent/provider.{type Model}
+/// import dream_errors.{type Error}
+/// import gleam/option.{None}
+///
+/// pub fn score_reply(
+///   model: Model,
+///   observe: fn(String) -> Result(Observation(evaluator), Error(AgentError)),
+///   identify: fn(String) -> reference,
+///   score: fn(Judge, JudgeInput(String)) -> Result(Score(value), Error(failure)),
+/// ) -> JudgedReport(reference, evaluator, value, failure) {
+///   let reviewer =
+///     judge(name: "clarity", model: model, rubric: "Does the reply explain why?")
+///   dataset(name: "refunds")
+///   |> add_case(
+///     name: "declined",
+///     input: "order A",
+///     expect: Expectation(ExecutionCompleted, Unmet, None),
+///   )
+///   |> run_judged_evaluation(
+///     observe,
+///     judged_by: reviewer,
+///     identify: identify,
+///     score: score,
+///   )
+/// }
+/// ```
+pub fn judge(
+  name name: String,
+  model model: Model,
+  rubric rubric: String,
+) -> Judge {
+  Judge(name, model, rubric)
+}
+
+/// Observe each input once and score its checked output when available.
+/// Supply an authorized scoring adapter and a stable reference for each input.
+/// The harness controls disclosure, admission and persistence.
+///
+/// ### Score a checked reply against a named rubric <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/score_reply.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/evaluation.{
+///   type Judge, type JudgeInput, type JudgedReport, type Observation, type Score,
+///   Expectation, add_case, dataset, judge, run_judged_evaluation,
+/// }
+/// import dream_agent/goal.{Unmet}
+/// import dream_agent/outcome.{ExecutionCompleted}
+/// import dream_agent/provider.{type Model}
+/// import dream_errors.{type Error}
+/// import gleam/option.{None}
+///
+/// pub fn score_reply(
+///   model: Model,
+///   observe: fn(String) -> Result(Observation(evaluator), Error(AgentError)),
+///   identify: fn(String) -> reference,
+///   score: fn(Judge, JudgeInput(String)) -> Result(Score(value), Error(failure)),
+/// ) -> JudgedReport(reference, evaluator, value, failure) {
+///   let reviewer =
+///     judge(name: "clarity", model: model, rubric: "Does the reply explain why?")
+///   dataset(name: "refunds")
+///   |> add_case(
+///     name: "declined",
+///     input: "order A",
+///     expect: Expectation(ExecutionCompleted, Unmet, None),
+///   )
+///   |> run_judged_evaluation(
+///     observe,
+///     judged_by: reviewer,
+///     identify: identify,
+///     score: score,
+///   )
+/// }
+/// ```
+pub fn run_judged_evaluation(
+  dataset: Dataset(input),
+  observe: fn(input) -> Result(Observation(evaluator), Error(AgentError)),
+  judged_by reviewer: Judge,
+  identify identify: fn(input) -> reference,
+  score score: fn(Judge, JudgeInput(input)) ->
+    Result(Score(value), Error(failure)),
+) -> JudgedReport(reference, evaluator, value, failure) {
+  let scoring = Scoring(dataset.name, reviewer, observe, identify, score)
+  let cases = walk_cases(reverse(dataset.cases), scoring, run_judged_case, [])
+  JudgedReport(dataset.name, reviewer, cases)
 }
 
 fn walk_cases(
   remaining: List(Example(input)),
-  observe: fn(input) -> Result(Observation(evaluator), Error(AgentError)),
-  results: List(CaseResult(evaluator)),
-) -> List(CaseResult(evaluator)) {
+  context: context,
+  evaluate: fn(context, Example(input)) -> entry,
+  results: List(entry),
+) -> List(entry) {
   case remaining {
     [] -> reverse(results)
     [example, ..rest] -> {
-      let value = compare_observation(observe(example.input), example.expected)
-      let entry = CaseResult(example.name, example.expected, value)
-      walk_cases(rest, observe, [entry, ..results])
+      let entry = evaluate(context, example)
+      walk_cases(rest, context, evaluate, [entry, ..results])
     }
+  }
+}
+
+fn run_case(
+  observe: fn(input) -> Result(Observation(evaluator), Error(AgentError)),
+  example: Example(input),
+) -> CaseResult(evaluator) {
+  let result = compare_observation(observe(example.input), example.expected)
+  CaseResult(example.name, example.expected, result)
+}
+
+fn run_judged_case(
+  scoring: Scoring(input, reference, evaluator, value, failure),
+  example: Example(input),
+) -> JudgedCase(reference, evaluator, value, failure) {
+  let reference = scoring.identify(example.input)
+  let result = run_judge(example, scoring)
+  JudgedCase(example.name, reference, example.expected, result)
+}
+
+fn run_judge(
+  example: Example(input),
+  scoring: Scoring(input, reference, evaluator, value, failure),
+) -> Result(JudgedComparison(evaluator, value, failure), Error(AgentError)) {
+  use sample <- try(scoring.observe(example.input))
+  let comparison = compare_sample(sample, example.expected)
+  let rating = case sample.run.status {
+    Finished(Completed(output)) ->
+      run_scoring(example, sample.run, output, scoring)
+    _ -> NoOutput
+  }
+  Ok(JudgedComparison(comparison, rating))
+}
+
+fn run_scoring(
+  example: Example(input),
+  run: Run,
+  output: Output,
+  scoring: Scoring(input, reference, evaluator, value, failure),
+) -> Rating(value, failure) {
+  let request =
+    JudgeInput(
+      scoring.dataset,
+      example.name,
+      example.input,
+      run.organization,
+      run.id,
+      run.version,
+      run.pin,
+      output,
+    )
+  case scoring.score(scoring.judge, request) {
+    Ok(score) -> Scored(score)
+    Error(reason) -> JudgeFailed(reason)
   }
 }
 
@@ -210,9 +447,16 @@ fn compare_observation(
   expected: Expectation,
 ) -> Result(Comparison(evaluator), Error(AgentError)) {
   use sample <- try(observation)
+  Ok(compare_sample(sample, expected))
+}
+
+fn compare_sample(
+  sample: Observation(evaluator),
+  expected: Expectation,
+) -> Comparison(evaluator) {
   let run = sample.run
   let execution = get_execution(run.status)
-  Ok(Comparison(
+  Comparison(
     organization: run.organization,
     run: run.id,
     version: run.version,
@@ -224,7 +468,7 @@ fn compare_observation(
     execution_matches: execution == Some(expected.execution),
     goal_matches: run.assessment.overall == expected.goal,
     text_matches: match_text(run.status, expected.containing),
-  ))
+  )
 }
 
 fn get_execution(status: RunStatus) -> Option(ExecutionSummary) {
