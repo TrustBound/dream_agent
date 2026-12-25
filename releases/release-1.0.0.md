@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Install migration 56 for durable claim receipts. Grant trusted writers insert and authorized readers select on `agent_work_receipts` in the migration transaction.
+
 - Use `run_claim` to reserve capacity through commit and recover uncertain work claims without reusing a live reservation.
 
 - Stop active batch workers that trap linked exits when the coordinator detects caller loss.

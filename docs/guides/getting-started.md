@@ -2673,6 +2673,8 @@ Process the initial discovery, then pass hints to handle_signal. Rescan after re
 
 Use `run_claim` with a trusted `ClaimStore`. Reserve capacity atomically under the configured policy and retain a recoverable reservation identity. Verify the exact target, permissions and lease under lock. Report `Ok(Some(receipt))` only after commit, `Ok(None)` for a confirmed miss, and `RolledBack` only for a known rollback. Report `CommitUnknown` when the acknowledgement is lost. Reconcile the transaction and reservation before dispatch or reuse. A release failure preserves both the reservation and any rollback error. The driver owns capacity after a successful claim and still honors manual stepping and the caller's wait choice.
 
+Install migration 56 and grant trusted claim writers insert and authorized recovery readers select on `agent_work_receipts` in the migration transaction. Preserve the transaction ID from `pg_current_xact_id()` with the reservation before commit. After a lost reply, query a fresh authorized snapshot for the original organization, worker, capacity reference, transaction, trigger and target. Verify the tree, version and generations. A match proves the historical claim only. Recheck current ownership before dispatch. An absent record cannot establish rollback while a commit is unresolved or for a claim predating migration 56.
+
 ### Reserve capacity for a durable work claim <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/claim_work.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

@@ -10,6 +10,8 @@
 
 ### Added
 
+- Install migration 56 for durable claim receipts. Grant trusted writers insert and authorized readers select on `agent_work_receipts` in the migration transaction.
+
 - Use `run_claim` to reserve capacity through commit and recover uncertain work claims without reusing a live reservation.
 
 - Use `run_revision_step` to recover a writer draft from admitted feedback. Handle the new `Revising` position in workflow adapters.
