@@ -2,6 +2,7 @@
 //// The harness owns connection lifetime, transaction scopes and work claims.
 //// A signal never names an authorized target or grants permission to run.
 
+import dream_agent/outcome.{type Driver, Automatic, Manual}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map, map_error, try}
 
@@ -82,6 +83,26 @@ pub type ClaimFailure(slot, problem) {
 pub type HistoricalClaim(slot, receipt, problem) {
   /// Keep the original acknowledgement error alongside the recovered record.
   HistoricalClaim(reservation: slot, receipt: receipt, original: problem)
+}
+
+/// After admission, only an automatic driver can receive a start callback.
+pub type DispatchOutcome(slot, claim) {
+  /// Capacity is unavailable. Leave the target queued.
+  AwaitingCapacity
+  /// No work was claimed and the slot was returned.
+  WorkUnavailable
+  /// Return the reservation to the explicit driver without advancing it.
+  ManualClaim(reservation: slot, receipt: claim)
+  /// The automatic worker accepted responsibility for the claimed slot.
+  WorkerStarted(reservation: slot, receipt: claim)
+}
+
+/// Preserve enough evidence to reconcile either transaction independently.
+pub type DispatchFailure(slot, claim, problem) {
+  /// No start was attempted. Reconcile the admission as indicated.
+  AdmissionFailed(reason: ClaimFailure(slot, problem))
+  /// Keep the reservation until the trusted driver confirms startup state.
+  StartUnconfirmed(reservation: slot, receipt: claim, reason: problem)
 }
 
 const channel = "dream_agent_wakeups"
@@ -228,6 +249,58 @@ pub fn load_claim_receipt(
     ClaimUnconfirmed(slot, original) ->
       validate_receipt(lookup(slot), slot, original)
     _ -> Error(failure)
+  }
+}
+
+/// Reserve and commit through the supplied store. Read the persisted driver
+/// with the claim. The start callback must recheck authority, capacity and
+/// current ownership before dispatch. Return a manual claim to its caller.
+///
+/// ### Dispatch according to the persisted driver <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/drive_claim.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/outcome.{type Driver}
+/// import dream_agent/wakeup.{
+///   type ClaimStore, type DispatchFailure, type DispatchOutcome, run_ready_work,
+/// }
+///
+/// pub fn drive_claim(
+///   target: target,
+///   store: ClaimStore(target, slot, #(Driver, claim), problem),
+///   start: fn(slot, claim) -> Result(Nil, problem),
+/// ) -> Result(DispatchOutcome(slot, claim), DispatchFailure(slot, claim, problem)) {
+///   run_ready_work(target, store, start:)
+/// }
+/// ```
+pub fn run_ready_work(
+  target: target,
+  store: ClaimStore(target, slot, #(Driver, claim), problem),
+  start start: fn(slot, claim) -> Result(Nil, problem),
+) -> Result(DispatchOutcome(slot, claim), DispatchFailure(slot, claim, problem)) {
+  use outcome <- try(run_claim(target, store) |> map_error(AdmissionFailed))
+  handle_dispatch(outcome, start)
+}
+
+fn handle_dispatch(
+  outcome: ClaimOutcome(slot, #(Driver, claim)),
+  start: fn(slot, claim) -> Result(Nil, problem),
+) -> Result(DispatchOutcome(slot, claim), DispatchFailure(slot, claim, problem)) {
+  case outcome {
+    NoCapacity -> Ok(AwaitingCapacity)
+    ClaimMissed -> Ok(WorkUnavailable)
+    Claimed(slot, #(Manual, receipt)) -> Ok(ManualClaim(slot, receipt))
+    Claimed(slot, #(Automatic, receipt)) -> start_worker(slot, receipt, start)
+  }
+}
+
+fn start_worker(
+  slot: slot,
+  receipt: claim,
+  start: fn(slot, claim) -> Result(Nil, problem),
+) -> Result(DispatchOutcome(slot, claim), DispatchFailure(slot, claim, problem)) {
+  case start(slot, receipt) {
+    Ok(Nil) -> Ok(WorkerStarted(slot, receipt))
+    Error(reason) -> Error(StartUnconfirmed(slot, receipt, reason))
   }
 }
 

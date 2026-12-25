@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Call `run_ready_work` after discovery to keep manual work separate from automatic worker startup.
+
 - Use migration 88 for durable capacity reservations selected by the trusted allocator. Released reservations cannot authorize new work.
 
 - Use `create_schedule_keeper` to arm future stored ticks and reconcile due messages with current organization membership.
