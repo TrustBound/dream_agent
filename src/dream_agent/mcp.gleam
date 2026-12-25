@@ -336,7 +336,13 @@ type Observation {
 }
 
 type Recipient {
-  Recipient(caller: Subject(Answer), listing: Option(Reference))
+  Recipient(caller: Subject(Answer), catalog: CatalogUse)
+}
+
+type CatalogUse {
+  Unrelated
+  Listing(Reference)
+  Invocation(Reference)
 }
 
 type Exchange {
@@ -791,6 +797,8 @@ pub fn run_authorized_post(
   }
 }
 
+/// Reject a queued modern tool request if the catalog changed before claim.
+/// Once claimed, keep the call result even if the list changes during the POST.
 /// Claim one outgoing document before sending it. A completed exchange settles
 /// the original caller. Keep the adapter in a supervised process and close its
 /// HTTP resources on every exit, including after a final event or failure.
@@ -2022,10 +2030,11 @@ fn match_version(versions: List(String), version: String) -> Protocol {
   }
 }
 
-fn get_listing_stamp(call: Call, state: State) -> Option(Reference) {
+fn get_catalog_use(call: Call, state: State) -> CatalogUse {
   case call.method, state.protocol {
-    "tools/list", Modern(..) -> Some(state.stamp)
-    _, _ -> None
+    "tools/list", Modern(..) -> Listing(state.stamp)
+    "tools/call", Modern(..) -> Invocation(state.stamp)
+    _, _ -> Unrelated
   }
 }
 
@@ -2034,8 +2043,8 @@ fn get_current_answer(
   recipient: Recipient,
   answer: RawAnswer,
 ) -> Answer {
-  case recipient.listing, answer {
-    Some(stamp), Ok(_) if stamp != state.stamp ->
+  case recipient.catalog, answer {
+    Listing(stamp), Ok(_) if stamp != state.stamp ->
       Error(build_error(ToolListChanged, state.session.server))
     _, _ -> map_error(answer, build_error(_, state.session.server))
   }
@@ -2051,7 +2060,7 @@ fn handle_start(state: State, call: Call, reply: Subject(Answer)) -> State {
       state
     }
     False -> {
-      let recipient = Recipient(reply, get_listing_stamp(call, state))
+      let recipient = Recipient(reply, get_catalog_use(call, state))
       let requests = insert(state.requests, call.id, Some(recipient))
       send(
         state.outbound,
@@ -2126,24 +2135,45 @@ fn handle_claim(
   reply: Subject(Result(Exchange, Error(AgentError))),
 ) -> State {
   case get(state.requests, id) {
-    Ok(Some(recipient)) -> {
-      let watch = monitor(worker)
-      send(
+    Ok(Some(recipient)) ->
+      handle_pending_claim(
+        State(..state, requests: insert(state.requests, id, None)),
+        id,
+        worker,
         reply,
-        Ok(Exchange(watch, recipient, id, is_probe(state.protocol, id))),
+        recipient,
       )
-      State(
-        ..state,
-        requests: insert(state.requests, id, None),
-        posts: insert(state.posts, watch, #(id, recipient.caller)),
-      )
-    }
     Ok(None) | Error(Nil) -> {
       send(
         reply,
         Error(build_error(UnmatchedResponse(id), state.session.server)),
       )
       state
+    }
+  }
+}
+
+fn handle_pending_claim(
+  state: State,
+  id: RpcId,
+  worker: Pid,
+  reply: Subject(Result(Exchange, Error(AgentError))),
+  recipient: Recipient,
+) -> State {
+  case recipient.catalog {
+    Invocation(stamp) | Listing(stamp) if stamp != state.stamp -> {
+      let reason = build_error(ToolListChanged, state.session.server)
+      send(recipient.caller, Error(reason))
+      send(reply, Error(reason))
+      state
+    }
+    _ -> {
+      let watch = monitor(worker)
+      send(
+        reply,
+        Ok(Exchange(watch, recipient, id, is_probe(state.protocol, id))),
+      )
+      State(..state, posts: insert(state.posts, watch, #(id, recipient.caller)))
     }
   }
 }

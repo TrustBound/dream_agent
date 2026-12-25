@@ -7981,3 +7981,7 @@ Waiting for a transition never processes pending session inputs. Two sources can
 Compare a tool request by its execution reference, position and actual work. Process-local reply handles belong to one state. A managed driver reloads the committed receipt and rebinds it to its own state. An explicit managed step and a monitored worker must agree on the admitted attempt.
 
 At a committed wait, manual and automatic callers can observe the same facts while retaining their chosen drivers. A resolved manual wait remains ready for the next explicit command. Reload before advancing and handle a conflicting version without dispatch.
+
+## Handle catalog changes before HTTP dispatch
+
+If a modern tool catalog changes after queuing a listing or call, the HTTP router checks the revision at claim. A stale request consumes its wire ID and returns `ToolListChanged` to both callers before the adapter sends anything. Once claimed, preserve a tool call’s result even when the catalog changes. Discard a stale successful listing. On a shared wire the harness controls transmission. Check authority separately for each operation.

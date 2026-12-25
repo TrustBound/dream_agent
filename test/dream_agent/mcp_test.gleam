@@ -662,6 +662,110 @@ pub fn tests() -> TestSuite {
         "Expected the post and its caller to reject the stale list",
       )
     }),
+    it("reject a queued tool before HTTP dispatch after a list change", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let assert Ok(pending) = invoke_tool(revision, build_checked_tool())
+      let outgoing = receive_forever(wire)
+      let http = build_fixture(Error(PostFailed(string("unexpected post"))))
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+        )
+      // Act
+      let actual = #(
+        send_request(outgoing, http),
+        load_answer(pending),
+        send_request(outgoing, http),
+      )
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+        Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+        Error(NotFound(
+          "MCP request unavailable",
+          cause(UnmatchedResponse(IntegerId(8))),
+        )),
+      ))
+      |> or_fail_with(
+        "Expected a stale queued call to settle once before sending",
+      )
+    }),
+    it("retain a tool result invalidated after HTTP dispatch", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let assert Ok(pending) = invoke_tool(revision, build_checked_tool())
+      let outgoing = receive_forever(wire)
+      let http =
+        HttpTransport(
+          fn(_) {
+            let assert Ok(_) =
+              accept_document(
+                transport,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+              )
+            Ok(
+              HttpResponse(200, "application/json", [
+                Ok(<<
+                  "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}":utf8,
+                >>),
+              ]),
+            )
+          },
+          load_chunk,
+          fn(_) { Nil },
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(Nil), Ok(new())))
+      |> or_fail_with(
+        "Expected catalog invalidation to preserve a dispatched result",
+      )
+    }),
+    it("reject a queued listing before HTTP dispatch after a list change", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let pending = discover_tools(revision, IntegerId(8), new())
+      let outgoing = receive_forever(wire)
+      let http = build_fixture(Error(PostFailed(string("unexpected post"))))
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+        )
+      // Act
+      let actual = #(
+        send_request(outgoing, http),
+        load_answer(pending),
+        send_request(outgoing, http),
+      )
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+        Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+        Error(NotFound(
+          "MCP request unavailable",
+          cause(UnmatchedResponse(IntegerId(8))),
+        )),
+      ))
+      |> or_fail_with(
+        "Expected a stale queued listing to settle once before sending",
+      )
+    }),
     it("retain an already dispatched call across a list change", fn() {
       // Arrange
       let #(session, transport, wire) = open_modern()
