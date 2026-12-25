@@ -114,6 +114,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 - Check charges for fully cached and mixed OpenAI Responses input without counting cached tokens twice.
 
 - Separate raw skill frontmatter from Markdown with `parse_skill_document`. Preserve the body and distinguish missing and unclosed headers.
+- Check required skill fields with `validate_skill_fields`. Distinguish missing fields from non-text values without exposing the header.
 
 - Verify Anthropic cache charges across partial stream updates, including omitted counters and explicit zero.
 

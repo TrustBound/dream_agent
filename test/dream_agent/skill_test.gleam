@@ -1,9 +1,12 @@
 //// Exercise both skill handlers through the public tool boundary.
 
 import dream_agent/error.{AgentError}
-import dream_agent/failure.{MissingFrontmatter, UnclosedFrontmatter}
+import dream_agent/failure.{
+  MissingFrontmatter, MissingSkillDescription, MissingSkillName,
+  NonTextSkillDescription, NonTextSkillName, UnclosedFrontmatter,
+}
 import dream_agent/outcome.{ConfigInvalid}
-import dream_agent/skill.{type Skill, Skill, SkillDocument}
+import dream_agent/skill.{type Skill, Skill, SkillDocument, SkillMetadata}
 import dream_agent/tool.{
   type ToolCall, type ToolFailure, Rejected, Returned, ToolFailure, get_contract,
   get_definition, text_output,
@@ -14,13 +17,111 @@ import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import gleam/dict.{type Dict, from_list, new}
+import gleam/dynamic.{int, list, string}
 import gleam/option.{None}
 import snippets/invocation.{invocation}
 import snippets/skill_document.{skill_document}
+import snippets/skill_fields.{skill_fields}
 import snippets/skill_resources.{skill_resources}
 
 pub fn tests() -> TestSuite {
   describe("Skill resources", [
+    it(
+      "retain decoded multiline skill descriptions and separate policy fields",
+      fn() {
+        // Arrange
+        let fields =
+          from_list([
+            #("name", string("research")),
+            #("description", string("Résumé\n  next\n")),
+            #("allowed-tools", string("read")),
+          ])
+        // Act
+        let actual = skill_fields(fields)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(SkillMetadata("research", "Résumé\n  next\n")))
+        |> or_fail_with("Keep decoded text without folding in tool policy")
+      },
+    ),
+    it("report missing skill name without source values", fn() {
+      // Arrange
+      let fields = from_list([#("description", string("private"))])
+      // Act
+      let actual = skill_fields(fields)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Missing skill name",
+          AgentError(None, None, ConfigInvalid(MissingSkillName)),
+        )),
+      )
+      |> or_fail_with(
+        "Identify the precise header error without exposing private content",
+      )
+    }),
+    it("report skill name must be text without source values", fn() {
+      // Arrange
+      let fields =
+        from_list([#("description", string("private")), #("name", int(42))])
+      // Act
+      let actual = skill_fields(fields)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Skill name must be text",
+          AgentError(None, None, ConfigInvalid(NonTextSkillName)),
+        )),
+      )
+      |> or_fail_with(
+        "Identify the precise header error without exposing private content",
+      )
+    }),
+    it("report missing skill description without source values", fn() {
+      // Arrange
+      let fields = from_list([#("name", string("private"))])
+      // Act
+      let actual = skill_fields(fields)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Missing skill description",
+          AgentError(None, None, ConfigInvalid(MissingSkillDescription)),
+        )),
+      )
+      |> or_fail_with(
+        "Identify the precise header error without exposing private content",
+      )
+    }),
+    it("report skill description must be text without source values", fn() {
+      // Arrange
+      let fields =
+        from_list([
+          #("name", string("private")),
+          #("description", list([string("private detail")])),
+        ])
+      // Act
+      let actual = skill_fields(fields)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Skill description must be text",
+          AgentError(None, None, ConfigInvalid(NonTextSkillDescription)),
+        )),
+      )
+      |> or_fail_with(
+        "Identify the precise header error without exposing private content",
+      )
+    }),
     it("preserve description blocks and later Markdown separators", fn() {
       // Arrange
       let source =

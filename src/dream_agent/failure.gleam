@@ -156,6 +156,14 @@ pub type ConfigFault {
   MissingFrontmatter
   /// A skill source lacks its closing metadata delimiter.
   UnclosedFrontmatter
+  /// The decoded header has no name entry.
+  MissingSkillName
+  /// The decoded name is not text.
+  NonTextSkillName
+  /// The decoded header has no description entry.
+  MissingSkillDescription
+  /// The decoded description is not text.
+  NonTextSkillDescription
   /// Corrections count additional answers and cannot be negative.
   InvalidCorrectionCount(value: Int)
   /// The managed recovery threshold must be a positive stored count.
