@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Use migration 90 to guard the trusted manual step transaction.
+
 - Grant the discovery reader access to the tree ownership fields before using the updated listener.
 
 - Use migration 89 to start an ordinary automatic run under a committed capacity reservation.

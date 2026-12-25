@@ -1431,6 +1431,30 @@ def check_park_race(psql, env, support):
     compete_for_work(psql, env, connection, first, second)
 
 
+def check_manual_race(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        BEGIN;
+        CREATE FUNCTION pg_temp.advance_manual(version integer) RETURNS agent_runs LANGUAGE sql AS $$
+          SELECT agent_claim_manual_step('red',pg_temp.id(9200),pg_temp.id(402),3,
+            pg_temp.id(9232),pg_temp.id(version),agent_ref,definition_version)
+          FROM agent_runs WHERE organization='red' AND id=pg_temp.id(9200)
+        $$;
+    """
+    first = "SELECT (pg_temp.advance_manual(89211)).status='running';"
+    second = "SELECT pg_temp.verify(pg_temp.advance_manual(89212) IS NULL,'stale manual command'); COMMIT;"
+    compete_for_work(psql, env, connection, first, second)
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + """
+        SELECT pg_temp.verify(EXISTS(SELECT FROM agent_runs WHERE id=pg_temp.id(9200)
+          AND status='running' AND driver='manual' AND run_version=pg_temp.id(89211)),
+          'one manual command advanced the resolved wait');
+        SELECT pg_temp.verify(pg_temp.advance_manual(89213) IS NULL,'same owner still needs current version');
+        ROLLBACK;
+    """)
+    print("Verified competing manual advances after answer and takeover")
+
+
 def check_start_race(psql, env, support):
     connection = support + """
         SET ROLE agent_runtime;
@@ -2271,6 +2295,7 @@ def check_schema(psql, env, restart):
     execute(support + (ROOT / "test/sql/reload_park_tree.sql").read_text())
     check_slot_race(psql, env, support)
     check_start_race(psql, env, support)
+    check_manual_race(psql, env, support)
     original_transaction = check_work_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_eligible_work.sql").read_text())
     subprocess.run([*psql, "-v", f"original_transaction={original_transaction}"],

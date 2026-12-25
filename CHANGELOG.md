@@ -12,6 +12,8 @@
 
 ### Added
 
+- Fence manual advancement with both the current claim and the caller’s run version.
+
 - Rediscover claimed wakes after lease expiry, release and ownership changes.
 
 - Consume an automatic run start atomically with the reserved worker transition.
