@@ -10,6 +10,8 @@
 
 ### Added
 
+- Check the exact live owner grant through `run_stand_in` before applying a managed operation.
+
 - Narrow a skill’s tools to offered bindings by stable tool reference.
 
 - Read skill bodies and named resources from an authorized catalogue on every call.

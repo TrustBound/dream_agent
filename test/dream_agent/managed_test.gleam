@@ -11,8 +11,9 @@ import dream_agent/access.{type Operation, Dispatch, ReadConversation, ReadRuns}
 import dream_agent/access_test.{operations}
 import dream_agent/action.{ActionRef, ActionRevision}
 import dream_agent/authorization.{
-  type ManagedAuthority, type ManagedResult, type ManagedStore, AccessDenied,
-  Applied, Current, Inactive, ManagedStore, ReviewRequired, run_authorized,
+  type ManagedAuthority, type ManagedResult, type ManagedStore, type StandInKey,
+  AccessDenied, Applied, Current, Inactive, ManagedStore, ReviewRequired,
+  StandInKey, run_authorized,
 }
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/identity.{SessionId}
@@ -24,10 +25,12 @@ import dream_test/unit.{describe, it}
 import dream_uuid.{max, namespace_url, nil}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/list.{fold, map, reverse}
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import snippets/managed_dispatch.{save_dispatch}
+import snippets/stand_in_dispatch.{act_for_owner}
 
 type Trace {
+  Locked(StandInKey)
   Loaded(Operation, String)
   Recorded(AuditRecord(Operation))
   Changed(Operation)
@@ -46,6 +49,262 @@ type Store =
 
 pub fn tests() -> TestSuite {
   describe("Current authority for managed operations", [
+    it(
+      "lock the original grant before recording and applying the operation",
+      fn() {
+        // Arrange
+        let store = create_store(active())
+        let audit =
+          AuditRecord(
+            delegation(),
+            Action(dispatch(), "red", None),
+            Allow,
+            MatchedRule(0, through(anyone(), create_agent_ref(nil)), [
+              create_agent_ref(nil),
+            ]),
+          )
+
+        // Act
+        let actual = grant_trace(store, Ok(Some(consent_key())))
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Ok(Applied(dispatch())), [
+            Loaded(dispatch(), "signed"),
+            Locked(consent_key()),
+            Recorded(audit),
+            Changed(dispatch()),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected the store to lock the original grant before recording and applying the operation",
+        )
+      },
+    ),
+    it("check consent again after withdrawal", fn() {
+      // Arrange
+      let store = create_store(active())
+      let assert #(Ok(Applied(_)), _) =
+        grant_trace(store, Ok(Some(consent_key())))
+
+      // Act
+      let actual = grant_trace(store, Ok(None))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(refused_grant())
+      |> or_fail_with(
+        "Expected the store to check consent again after withdrawal",
+      )
+    }),
+    it("refuse a locked row for a different tenant", fn() {
+      // Arrange
+      let wrong = StandInKey(..consent_key(), organization: "other")
+
+      // Act
+      let actual = grant_trace(create_store(active()), Ok(Some(wrong)))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(refused_grant())
+      |> or_fail_with(
+        "Expected the store to refuse a locked row for a different tenant",
+      )
+    }),
+    it("refuse a locked row for a different grant", fn() {
+      // Arrange
+      let wrong = StandInKey(..consent_key(), grant: GrantId("new"))
+
+      // Act
+      let actual = grant_trace(create_store(active()), Ok(Some(wrong)))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(refused_grant())
+      |> or_fail_with(
+        "Expected the store to refuse a locked row for a different grant",
+      )
+    }),
+    it("refuse a locked row for a different owner", fn() {
+      // Arrange
+      let wrong = StandInKey(..consent_key(), owner: "other")
+
+      // Act
+      let actual = grant_trace(create_store(active()), Ok(Some(wrong)))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(refused_grant())
+      |> or_fail_with(
+        "Expected the store to refuse a locked row for a different owner",
+      )
+    }),
+    it("refuse a locked row for a different agent", fn() {
+      // Arrange
+      let wrong = StandInKey(..consent_key(), agent: create_agent_ref(max))
+
+      // Act
+      let actual = grant_trace(create_store(active()), Ok(Some(wrong)))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(refused_grant())
+      |> or_fail_with(
+        "Expected the store to refuse a locked row for a different agent",
+      )
+    }),
+    it("propagate an unavailable database without dispatch", fn() {
+      // Arrange
+      let store = create_store(active())
+
+      // Act
+      let actual = grant_trace(store, Error(failure()))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Error(failure()), [
+          Loaded(dispatch(), "signed"),
+          Locked(consent_key()),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected the store to propagate an unavailable database without dispatch",
+      )
+    }),
+    it("refuse a person without delegation before lookup", fn() {
+      // Arrange
+      let store = create_store(current())
+
+      // Act
+      let actual = act_for_owner(dispatch(), store, "signed", no_lookup)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AccessDenied("Stand-in unavailable")))
+      |> or_fail_with(
+        "Expected the store to refuse a person without delegation before lookup",
+      )
+    }),
+    it("refuse a missing agent path before lookup", fn() {
+      // Arrange
+      let store =
+        create_store(Current(
+          Actor(StandingInFor(member(), GrantId("case")), []),
+          "red",
+          None,
+          delegated_policy(),
+        ))
+
+      // Act
+      let actual = act_for_owner(dispatch(), store, "signed", no_lookup)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AccessDenied("Stand-in unavailable")))
+      |> or_fail_with(
+        "Expected the store to refuse a missing agent path before lookup",
+      )
+    }),
+    it("refuse a foreign target before lookup", fn() {
+      // Arrange
+      let store =
+        create_store(Current(delegation(), "blue", None, delegated_policy()))
+
+      // Act
+      let actual = act_for_owner(dispatch(), store, "signed", no_lookup)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AccessDenied("Stand-in unavailable")))
+      |> or_fail_with(
+        "Expected the store to refuse a foreign target before lookup",
+      )
+    }),
+    it("refuse an inactive actor before lookup", fn() {
+      // Arrange
+      let store = create_store(Inactive(delegation(), "red", None, "Revoked"))
+
+      // Act
+      let actual = act_for_owner(dispatch(), store, "signed", no_lookup)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AccessDenied("Revoked")))
+      |> or_fail_with(
+        "Expected the store to refuse an inactive actor before lookup",
+      )
+    }),
+    it("retain the owner permission check after live consent", fn() {
+      // Arrange
+      let policy =
+        rules()
+        |> allow(
+          through(anyone(), create_agent_ref(nil)),
+          to: permission(dispatch()),
+        )
+      let store = create_store(Current(delegation(), "red", None, policy))
+
+      // Act
+      let actual = grant_trace(store, Ok(Some(consent_key()))).0
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(AccessDenied("Add an allow rule for this authority and operation.")),
+      )
+      |> or_fail_with(
+        "Expected the store to retain the owner permission check after live consent",
+      )
+    }),
+    it("check the original agent and deny an unauthorized helper", fn() {
+      // Arrange
+      let actor =
+        Actor(delegation().authority, [
+          create_agent_ref(nil),
+          create_agent_ref(max),
+        ])
+      let store = create_store(Current(actor, "red", None, delegated_policy()))
+      let reason =
+        "Add an allow rule with through for this agent and operation."
+      let audit =
+        AuditRecord(
+          actor,
+          Action(dispatch(), "red", None),
+          Deny(reason),
+          Unmatched(actor.through),
+        )
+
+      // Act
+      let actual = grant_trace(store, Ok(Some(consent_key())))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(AccessDenied(reason)), [
+          Loaded(dispatch(), "signed"),
+          Locked(consent_key()),
+          Recorded(audit),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected the store to check the original agent and deny an unauthorized helper",
+      )
+    }),
     it("route every managed operation through one current rule list", fn() {
       // Arrange
       let requests = operations()
@@ -548,4 +807,65 @@ fn failed(
 
 fn failure() -> Error(AgentError) {
   Conflict("Owner changed", AgentError(None, None, OwnershipLost))
+}
+
+fn consent_key() -> StandInKey {
+  StandInKey("red", GrantId("case"), "lee", create_agent_ref(nil))
+}
+
+fn delegation() -> Actor {
+  Actor(StandingInFor(member(), GrantId("case")), [create_agent_ref(nil)])
+}
+
+fn delegated_policy() -> Rules(Operation) {
+  rules()
+  |> allow(anyone(), to: permission(dispatch()))
+  |> allow(through(anyone(), create_agent_ref(nil)), to: permission(dispatch()))
+}
+
+fn active() -> ManagedAuthority {
+  Current(delegation(), "red", None, delegated_policy())
+}
+
+fn lock_grant(
+  transaction: Transaction,
+  key: StandInKey,
+  result: Result(Option(StandInKey), Error(AgentError)),
+) -> Result(Option(StandInKey), Error(AgentError)) {
+  send(transaction.events, Locked(key))
+  result
+}
+
+fn no_lookup(
+  _: Transaction,
+  _: StandInKey,
+) -> Result(Option(StandInKey), Error(AgentError)) {
+  panic as "Unexpected grant lookup"
+}
+
+fn grant_trace(
+  store: Store,
+  result: Result(Option(StandInKey), Error(AgentError)),
+) -> #(Response, List(Trace)) {
+  let response =
+    act_for_owner(dispatch(), store, "signed", fn(tx, key) {
+      lock_grant(tx, key, result)
+    })
+  collect_result(response, store)
+}
+
+fn refused_grant() -> #(Response, List(Trace)) {
+  let reason = "Stand-in unavailable"
+  let audit =
+    AuditRecord(
+      delegation(),
+      Action(dispatch(), "red", None),
+      Deny(reason),
+      InvalidScope,
+    )
+  #(Ok(AccessDenied(reason)), [
+    Loaded(dispatch(), "signed"),
+    Locked(consent_key()),
+    Recorded(audit),
+  ])
 }
