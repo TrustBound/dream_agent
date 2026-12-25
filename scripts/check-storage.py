@@ -1948,6 +1948,16 @@ def check_schema(psql, env):
                    text=True, env=env, check=True)
     check_lost_claim(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_claimed_work.sql").read_text())
+    compete_for_work(
+        psql, env, support + "SET ROLE fixture_writer; SET dream_agent.organization='red';",
+        "BEGIN; SELECT (agent_start_action_attempt('red',pg_temp.id(69000),pg_temp.id(69003),1,"
+        "pg_temp.id(69002),pg_temp.id(69040),pg_temp.id(69052),pg_temp.id(69032),pg_temp.id(69070),"
+        "'revised')).attempt_id=pg_temp.id(69070);",
+        "SELECT pg_temp.reject($q$SELECT agent_start_action_attempt('red',pg_temp.id(69010),"
+        "pg_temp.id(69013),1,pg_temp.id(69012),pg_temp.id(69040),pg_temp.id(69052),"
+        "pg_temp.id(69032),pg_temp.id(69070),'contender')$q$,'23505');",
+    )
+    execute(support + (ROOT / "test/sql/reload_action_attempts.sql").read_text())
     switches = support + (ROOT / "test/sql/model_switch_support.sql").read_text()
     check_fallback_takeover(psql, env, switches, execute)
     execute(support + (ROOT / "test/sql/reload_mcp_credentials.sql").read_text())

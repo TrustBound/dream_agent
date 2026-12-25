@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Bind tool attempts to the original scoped action revision, details reference and dispatch step across runs in migration 68.
+
 - Resolve scoped event bodies under current access. Preserve the original event position after removal and distinguish denial from an authorized miss.
 
 - Attribute stand-in replies and publications to the responsible agent and person with an explicit AI mark. Keep private authorization evidence separate.
