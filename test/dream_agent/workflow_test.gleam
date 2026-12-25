@@ -61,13 +61,14 @@ import dream_agent/workflow.{
   type FeedbackReceipt, type Invocation, type Plan, type Progress, type Report,
   type ReviewRound, type Snapshot, type StepFact, type StepJournal, type StepKey,
   type StepPlan, type StepSnapshot, type ToolAction, type Work, type Workflow,
-  type Writer, Begin, BranchReport, Continue, Delay, DraftAccepted,
-  FeedbackReceipt, InvokeTool, ObservedRandom, ObservedTime, Parallel, Plan,
-  QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom, ReadTime, Recorded,
-  Report, ReturnFeedback, ReviewRound, Reviewing, Routed, Runner, Single,
-  Snapshot, Stage, Started, StepDone, StepJournal, StepKey, StepPaused, StepPlan,
-  StepSnapshot, TimerDue, TimerElapsed, ToolAction, ToolEntry, Unstarted,
-  Workflow, Writer, run_step,
+  type Writer, AcceptedDraft, AwaitingRevision, Begin, BranchReport, Continue,
+  Delay, DraftAccepted, FeedbackPending, FeedbackReceipt, InvokeTool,
+  ObservedRandom, ObservedTime, Parallel, Plan, QuestionAnswered, QuestionFor,
+  QuestionOpen, ReadRandom, ReadTime, Recorded, Report, ReturnFeedback,
+  ReviewRecord, ReviewRound, Reviewing, Routed, Runner, Single, Snapshot, Stage,
+  Started, StepDone, StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot,
+  TimerDue, TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, Writer,
+  run_step,
 }
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -97,6 +98,7 @@ import snippets/order_form.{order_form}
 import snippets/registered.{text_definition}
 import snippets/research_reports.{research_reports}
 import snippets/review_delivery.{review_delivery}
+import snippets/review_history.{review_history}
 import snippets/review_round.{review_round}
 import snippets/routed_stage.{routed_stage}
 import snippets/run_research.{run_research}
@@ -2289,6 +2291,425 @@ pub fn tests() -> TestSuite {
       |> be_equal(Error(problem(WorkflowChanged(round.step.key))))
       |> or_fail_with("Expected rejection of a receipt for another delivery")
     }),
+    it("recover the first accepted draft", fn() {
+      // Arrange
+      let original = saved_review("answer")
+      // Act
+      let actual = review_history(ReviewRecord(original, None), [])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AcceptedDraft("draft")))
+      |> or_fail_with("Expected to recover the first accepted draft")
+    }),
+    it("recover pending feedback before admission", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      // Act
+      let actual = review_history(ReviewRecord(original, None), [])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(FeedbackPending(original)))
+      |> or_fail_with("Expected to recover pending feedback before admission")
+    }),
+    it("recover the committed admission without resending feedback", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      // Act
+      let actual =
+        review_history(
+          ReviewRecord(original, Some(saved_feedback(original))),
+          [],
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AwaitingRevision(saved_feedback(original))))
+      |> or_fail_with(
+        "Expected to recover the committed admission without resending feedback",
+      )
+    }),
+    it("reject a receipt on an accepted draft", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let accepted = saved_review("answer")
+      // Act
+      let actual =
+        review_history(
+          ReviewRecord(accepted, Some(saved_feedback(original))),
+          [],
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-1"))))
+      |> or_fail_with("Expected to reject a receipt on an accepted draft")
+    }),
+    it("refuse a substituted feedback receipt in history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let receipt = saved_feedback(original)
+      // Act
+      let actual =
+        review_history(
+          ReviewRecord(
+            original,
+            Some(FeedbackReceipt(..receipt, step: step("other"))),
+          ),
+          [],
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-1"))))
+      |> or_fail_with(
+        "Expected to refuse a substituted feedback receipt in history",
+      )
+    }),
+    it("reject a changed delivery key before admission", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let changed = ReviewRound(..original, reviewer: RunId(max))
+      // Act
+      let actual = review_history(ReviewRecord(changed, None), [])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-1"))))
+      |> or_fail_with(
+        "Expected to reject a changed delivery key before admission",
+      )
+    }),
+    it("recover the accepted revision after delivery", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(revised_review(), None),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AcceptedDraft("revised draft")))
+      |> or_fail_with(
+        "Expected to recover the accepted revision after delivery",
+      )
+    }),
+    it("refuse a revision before feedback admission", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, None), [
+          ReviewRecord(revised_review(), None),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with("Expected to refuse a revision before feedback admission")
+    }),
+    it("refuse a revision after acceptance", fn() {
+      // Arrange
+      let original = saved_review("answer")
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, None), [
+          ReviewRecord(revised_review(), None),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with("Expected to refuse a revision after acceptance")
+    }),
+    it("refuse a changed writer session in review history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = revised_review()
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(
+            ReviewRound(
+              ..revision,
+              writer: Writer(..revision.writer, session: SessionId(nil)),
+            ),
+            None,
+          ),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse a changed writer session in review history",
+      )
+    }),
+    it("refuse a changed writer definition in review history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = revised_review()
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(
+            ReviewRound(
+              ..revision,
+              writer: Writer(..revision.writer, pin: child_pin()),
+            ),
+            None,
+          ),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse a changed writer definition in review history",
+      )
+    }),
+    it("refuse a different workflow run in review history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = revised_review()
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(
+            ReviewRound(
+              ..revision,
+              step: StepKey(..revision.step, run: RunId(namespace_oid)),
+            ),
+            None,
+          ),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse a different workflow run in review history",
+      )
+    }),
+    it("refuse a different workflow definition in review history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = revised_review()
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(
+            ReviewRound(
+              ..revision,
+              step: StepKey(..revision.step, workflow: child_pin()),
+            ),
+            None,
+          ),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse a different workflow definition in review history",
+      )
+    }),
+    it("refuse a changed writer organization in review history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = revised_review()
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(
+            ReviewRound(
+              ..revision,
+              writer: Writer(..revision.writer, organization: "other"),
+            ),
+            None,
+          ),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse a changed writer organization in review history",
+      )
+    }),
+    it("refuse a repeated review step in review history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = revised_review()
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(ReviewRound(..revision, step: original.step), None),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-1"))))
+      |> or_fail_with(
+        "Expected to refuse a repeated review step in review history",
+      )
+    }),
+    it("refuse a repeated reviewer run in review history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = revised_review()
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(
+            ReviewRound(..revision, reviewer: original.reviewer),
+            None,
+          ),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse a repeated reviewer run in review history",
+      )
+    }),
+    it("refuse a repeated writer run in review history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = revised_review()
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(ReviewRound(..revision, writer: original.writer), None),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse a repeated writer run in review history",
+      )
+    }),
+    it("refuse a writer posing as reviewer in review history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = revised_review()
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(
+            ReviewRound(..revision, reviewer: revision.writer.run),
+            None,
+          ),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse a writer posing as reviewer in review history",
+      )
+    }),
+    it("refuse the parent as writer in review history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = revised_review()
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(
+            ReviewRound(
+              ..revision,
+              writer: Writer(..revision.writer, run: revision.step.run),
+            ),
+            None,
+          ),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse the parent as writer in review history",
+      )
+    }),
+    it("refuse the parent as reviewer in review history", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = revised_review()
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(
+            ReviewRound(..revision, reviewer: revision.step.run),
+            None,
+          ),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse the parent as reviewer in review history",
+      )
+    }),
+    it("recover later feedback with intervening session inputs", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = rejected_revision()
+      let receipt = saved_feedback(revision)
+      let later = FeedbackReceipt(..receipt, accepted_position: 5)
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(revision, Some(later)),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AwaitingRevision(later)))
+      |> or_fail_with(
+        "Expected to recover later feedback with intervening session inputs",
+      )
+    }),
+    it("reject repeated feedback positions", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = rejected_revision()
+      let receipt = saved_feedback(revision)
+      let later = FeedbackReceipt(..receipt, accepted_position: 2)
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(revision, Some(later)),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with("Expected to reject repeated feedback positions")
+    }),
+    it("reject reversed feedback positions", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let revision = rejected_revision()
+      let receipt = saved_feedback(revision)
+      let later = FeedbackReceipt(..receipt, accepted_position: 1)
+      // Act
+      let actual =
+        review_history(ReviewRecord(original, Some(saved_feedback(original))), [
+          ReviewRecord(revision, Some(later)),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with("Expected to reject reversed feedback positions")
+    }),
     it("retain the reviewed draft and verdict after acceptance", fn() {
       // Arrange
       let plan = review_plan()
@@ -3638,4 +4059,23 @@ fn forbidden_feedback(
   _round: ReviewRound(String, String),
 ) -> Result(FeedbackReceipt, Error(AgentError)) {
   panic as "Unexpected feedback transaction"
+}
+
+fn revised_review() -> ReviewRound(String, String) {
+  let original = writer()
+  ReviewRound(
+    step("review/round-2"),
+    Writer(..original, run: RunId(max)),
+    "revised draft",
+    RunId(namespace_url),
+    "answer",
+    DraftAccepted,
+  )
+}
+
+fn rejected_revision() -> ReviewRound(String, String) {
+  let revision = revised_review()
+  let source = InputSource("workflow_review", uuid_to_string(namespace_url))
+  let key = InputKey("studio", revision.writer.session, source)
+  ReviewRound(..revision, verdict: "more evidence", action: ReturnFeedback(key))
 }

@@ -193,6 +193,33 @@ pub type FeedbackReceipt {
   )
 }
 
+/// A private round from the authorized journal and its admission evidence.
+pub type ReviewRecord(draft, verdict) {
+  /// Read the receipt under the same snapshot as the round.
+  ReviewRecord(
+    round: ReviewRound(draft, verdict),
+    receipt: Option(FeedbackReceipt),
+  )
+}
+
+/// The last confirmed state. No variant grants permission to dispatch.
+pub type ReviewProgress(draft, verdict) {
+  /// Continue with the exact draft the reviewer accepted.
+  AcceptedDraft(draft: draft)
+  /// Check policy and reconcile the feedback key before admission.
+  FeedbackPending(round: ReviewRound(draft, verdict))
+  /// Feedback was admitted. Recover the writer step before doing more work.
+  AwaitingRevision(receipt: FeedbackReceipt)
+}
+
+type ReviewCursor(draft, verdict) {
+  ReviewCursor(
+    progress: ReviewProgress(draft, verdict),
+    steps: Set(StepKey),
+    children: Set(RunId),
+  )
+}
+
 /// The pinned route and complete ordered request. Store argument bodies in
 /// removable payloads. Missing data cannot establish a match for replay.
 pub type Plan {
@@ -859,6 +886,36 @@ pub fn save_review_feedback(
   }
 }
 
+/// Recover progress from one ordered, complete review history under current access.
+/// The loader verifies the stage, each draft, verdict and writer input against
+/// the pinned journal. This pure check cannot detect omitted journal entries.
+/// A missing receipt requires reconciliation before any delivery.
+///
+/// ### Recover progress without repeating a review <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_history.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{
+///   type ReviewProgress, type ReviewRecord, get_review_progress,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn review_history(
+///   first: ReviewRecord(draft, verdict),
+///   later: List(ReviewRecord(draft, verdict)),
+/// ) -> Result(ReviewProgress(draft, verdict), Error(AgentError)) {
+///   get_review_progress(first, later)
+/// }
+/// ```
+pub fn get_review_progress(
+  first: ReviewRecord(draft, verdict),
+  later: List(ReviewRecord(draft, verdict)),
+) -> Result(ReviewProgress(draft, verdict), Error(AgentError)) {
+  use start <- try(build_review_cursor(first, new(), new()))
+  use cursor <- try(try_fold(later, start, get_next_review))
+  Ok(cursor.progress)
+}
+
 fn create_stage_position(routing: Routing, key: String) -> Position {
   case routing {
     Destination(agent, version) -> Routed(Pin(agent, version), key <> "/choice")
@@ -1423,9 +1480,18 @@ fn save_rejection(
   use Nil <- try(validate_writer(round.step, round.writer))
   use Nil <- try(validate_feedback_key(round))
   use receipt <- try(commit(round))
+  use Nil <- try(validate_feedback_receipt(round, key, receipt))
+  Ok(Some(receipt))
+}
+
+fn validate_feedback_receipt(
+  round: ReviewRound(draft, verdict),
+  key: InputKey,
+  receipt: FeedbackReceipt,
+) -> Result(Nil, Error(AgentError)) {
   let expected = #(round.step, round.writer, key)
   case #(receipt.step, receipt.writer, receipt.key) == expected {
-    True -> Ok(Some(receipt))
+    True -> Ok(Nil)
     False -> Error(workflow_error(round.step, WorkflowChanged(round.step.key)))
   }
 }
@@ -1436,5 +1502,118 @@ fn validate_feedback_key(
   case round.action == get_review_action(round.writer, round.reviewer, False) {
     True -> Ok(Nil)
     False -> Error(workflow_error(round.step, WorkflowChanged(round.step.key)))
+  }
+}
+
+fn build_review_cursor(
+  record: ReviewRecord(draft, verdict),
+  steps: Set(StepKey),
+  children: Set(RunId),
+) -> Result(ReviewCursor(draft, verdict), Error(AgentError)) {
+  let round = record.round
+  use Nil <- try(validate_writer(round.step, round.writer))
+  use Nil <- try(validate_review_children(round, steps, children))
+  use progress <- try(get_record_progress(record))
+  Ok(ReviewCursor(
+    progress,
+    insert(steps, round.step),
+    children |> insert(round.writer.run) |> insert(round.reviewer),
+  ))
+}
+
+fn validate_review_children(
+  round: ReviewRound(draft, verdict),
+  steps: Set(StepKey),
+  children: Set(RunId),
+) -> Result(Nil, Error(AgentError)) {
+  let writer = round.writer.run
+  let reviewer = round.reviewer
+  let parent = round.step.run
+  let reused = #(
+    contains(steps, round.step),
+    contains(children, writer),
+    contains(children, reviewer),
+  )
+  let aliases = #(writer == reviewer, parent == writer, parent == reviewer)
+  case reused, aliases {
+    #(False, False, False), #(False, False, False) -> Ok(Nil)
+    _, _ -> Error(workflow_error(round.step, WorkflowChanged(round.step.key)))
+  }
+}
+
+fn get_record_progress(
+  record: ReviewRecord(draft, verdict),
+) -> Result(ReviewProgress(draft, verdict), Error(AgentError)) {
+  let round = record.round
+  case round.action {
+    DraftAccepted -> get_accepted_progress(record)
+    ReturnFeedback(key) -> get_rejection_progress(round, key, record.receipt)
+  }
+}
+
+fn get_accepted_progress(
+  record: ReviewRecord(draft, verdict),
+) -> Result(ReviewProgress(draft, verdict), Error(AgentError)) {
+  let step = record.round.step
+  case record.receipt {
+    None -> Ok(AcceptedDraft(record.round.draft))
+    Some(_) -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn get_rejection_progress(
+  round: ReviewRound(draft, verdict),
+  key: InputKey,
+  receipt: Option(FeedbackReceipt),
+) -> Result(ReviewProgress(draft, verdict), Error(AgentError)) {
+  use Nil <- try(validate_feedback_key(round))
+  case receipt {
+    None -> Ok(FeedbackPending(round))
+    Some(saved) -> {
+      use Nil <- try(validate_feedback_receipt(round, key, saved))
+      Ok(AwaitingRevision(saved))
+    }
+  }
+}
+
+fn get_next_review(
+  cursor: ReviewCursor(draft, verdict),
+  record: ReviewRecord(draft, verdict),
+) -> Result(ReviewCursor(draft, verdict), Error(AgentError)) {
+  let step = record.round.step
+  case cursor.progress {
+    AwaitingRevision(previous) -> {
+      use Nil <- try(validate_revision(previous, record))
+      build_review_cursor(record, cursor.steps, cursor.children)
+    }
+    AcceptedDraft(_) | FeedbackPending(_) ->
+      Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn validate_revision(
+  previous: FeedbackReceipt,
+  record: ReviewRecord(draft, verdict),
+) -> Result(Nil, Error(AgentError)) {
+  let step = record.round.step
+  let writer = record.round.writer
+  let expected_step = StepKey(..previous.step, key: step.key)
+  let expected_writer = Writer(..previous.writer, run: writer.run)
+  case
+    #(step, writer) == #(expected_step, expected_writer),
+    is_later_receipt(previous, record.receipt)
+  {
+    True, True -> Ok(Nil)
+    _, _ -> Error(workflow_error(previous.step, WorkflowChanged(step.key)))
+  }
+}
+
+fn is_later_receipt(
+  previous: FeedbackReceipt,
+  next: Option(FeedbackReceipt),
+) -> Bool {
+  case next {
+    None -> True
+    Some(saved) -> saved.accepted_position > previous.accepted_position
   }
 }
