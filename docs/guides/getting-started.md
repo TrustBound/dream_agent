@@ -5299,7 +5299,7 @@ pub fn read_revision(
 }
 ```
 
-On a negotiated modern session, capture `load_tool_revision` before resolving the current authorized declarations. A `notifications/tools/list_changed` message invalidates earlier revisions. Discard any outstanding list response for the old revision. Use `start_tool_list` and `start_tool_call`. The router supplies discovery metadata for each request, replacing a supplied `_meta` on the list request. The HTTP adapter mirrors the negotiated version in its header.
+On a negotiated modern session, capture `load_tool_revision` before resolving the current authorized declarations. A `notifications/tools/list_changed` message invalidates earlier revisions. If a successful list reply arrives after invalidation, the router returns a typed `ToolListChanged` conflict on both HTTP and the shared connection. It preserves remote errors and the results of calls already sent. A list already delivered to the application still needs a current revision at dispatch. Use `start_tool_list` and `start_tool_call`. The router supplies discovery metadata for each request, replacing a supplied `_meta` on the list request. The HTTP adapter mirrors the negotiated version in its header.
 
 Obtain the effective schema for the selected server and current audience. Supply it in `ToolCall` together with an authorization function bound to that server, actor and tool definition. The client validates the exact arguments and checks the resulting typed value before queuing a call. Peer annotations are untrusted. Keep raw failures and tool output private until reviewed. This request layer does not cache lists.
 

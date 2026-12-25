@@ -114,6 +114,8 @@ pub type McpFailure {
   ConnectionLost
   /// A probe is pending or the connection's protocol era is already known.
   DiscoveryConflict
+  /// A tool list was invalidated before its response arrived.
+  ToolListChanged
   /// An outbound ID was already used by this client on this connection.
   ReusedRequest(id: RpcId)
   /// There is no outstanding local request for this exact ID.

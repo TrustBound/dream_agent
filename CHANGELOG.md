@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Reject outdated MCP tool lists received after a list-change notification. Preserve the outcome of calls already dispatched.
+
 - Stop active batch workers that trap linked exits when the coordinator detects caller loss.
 
 - Restore section navigation and the Getting started link in the generated guides.
