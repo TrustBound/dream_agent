@@ -12,6 +12,8 @@
 
 ### Added
 
+- Verify journal, dispatch, helper creation, finalization and release through the public step driver while another server takes ownership.
+
 - Save named publications with an explicit fixed or sliding window. Migration 64 preserves original acceptance and orders deliveries once for a duplicate key.
 
 - Verify both PostgreSQL lock orders when withdrawal races with use of a standing approval.

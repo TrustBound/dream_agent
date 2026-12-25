@@ -6680,6 +6680,8 @@ Install migration 44 to claim a released or expired tree. Call `agent_claim_tree
 
 Each claim advances the generation even on the same server. At the maximum PostgreSQL `bigint` generation, a new claim fails with SQLSTATE `22003`. Roll back and surface the error. Never reset the counter or reuse an earlier generation. Keep business action references stable across takeovers.
 
+A current run version alone cannot prove ownership. Keep the observed owner and generation with each admitted operation. In a manual driver, `run_next_step` checks the run snapshot and the trusted advance callback must apply the original claim inside the write transaction. Treat a confirmed ownership loss as `OwnershipLost`. Do not attach the replacement generation to the old operation.
+
 Apply migration 24. The trusted driver calls `agent_renew_tree` with the organization, root run ID, current server ID, ownership generation and an explicit duration. A parked lead and its active helpers share that one lease. Renewal keeps both the owner and the generation. It cannot claim a tree or wake the lead.
 
 Bind the duration as an exact PostgreSQL `numeric` count of elapsed microseconds. The count must be positive and whole, and the expiry must fit a finite PostgreSQL timestamp. Preserve the exact value through the driver. A floating-point conversion can lose microseconds before PostgreSQL sees the request. An invalid duration raises SQLSTATE `22023`.
