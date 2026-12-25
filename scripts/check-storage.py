@@ -1547,7 +1547,7 @@ def check_delivery_binding(psql, env, support):
         CREATE FUNCTION pg_temp.launch(worker integer,candidate integer) RETURNS uuid LANGUAGE sql AS $$
           SELECT agent_start_delivery(ROW(pg_current_xact_id(),true,pg_temp.id(worker),'red',pg_temp.id(79001),
             pg_temp.id(79004),pg_temp.id(79005),pg_temp.id(79000),pg_temp.id(candidate),pg_temp.id(candidate+1),
-            'v1','receiver','lee',ARRAY['member'],'{}','explicit')::agent_delivery_start)
+            'v1','receiver','lee',ARRAY['member'],'{"depth":1,"concurrent_agents":2}','explicit')::agent_delivery_start)
         $$;
         BEGIN;
         DO $$ BEGIN PERFORM agent_use_runtime_scope(); END $$;
@@ -1588,6 +1588,31 @@ def check_delivery_binding(psql, env, support):
         SELECT pg_temp.reject($q$SELECT agent_lock_worker('red',pg_temp.id(79021),pg_temp.id(79050),1)$q$,'55000');
         SELECT pg_temp.verify((SELECT count(*)=2 AND count(DISTINCT target_id)=1
           FROM agent_work_receipts WHERE trigger_id=pg_temp.id(79004)), 'both generations name one run');
+        COMMIT;
+    """)
+    resume = """SELECT agent_resume_delivery('red',pg_temp.id(79004),pg_temp.id(79021),
+                pg_temp.id(79060),2,pg_temp.id(79022),pg_temp.id(79063))"""
+    stale = resume.replace("79060),2", "79050),1")
+    wrong = resume.replace("79004", "79005")
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + f"""
+        SELECT pg_temp.reject($q${stale}$q$,'55000');
+        SELECT pg_temp.reject($q${wrong}$q$,'55000');
+        {resume};
+        ROLLBACK;
+    """)
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + f"""
+        SELECT pg_temp.verify((SELECT disposition='claimed' AND claimed_generation=2 FROM agent_wakeups
+          WHERE trigger_id=pg_temp.id(79004)) AND (SELECT status='ready' FROM agent_runs
+          WHERE id=pg_temp.id(79021)), 'rollback preserves the successor claim');
+        {resume};
+        COMMIT;
+    """)
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + f"""
+        SELECT pg_temp.reject($q${resume}$q$,'55000');
+        SELECT pg_temp.verify((SELECT disposition='consumed' AND claimed_generation=2 FROM agent_wakeups
+          WHERE trigger_id=pg_temp.id(79004)) AND (SELECT status='running' AND run_version=pg_temp.id(79063)
+          FROM agent_runs WHERE id=pg_temp.id(79021)) AND pg_temp.launch(79060,79064)=pg_temp.id(79021),
+          'durable consumption and replay of one binding');
         COMMIT;
     """)
     print("Verified one delivery run across disconnect, competing dispatchers and takeover")

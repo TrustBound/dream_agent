@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Apply migration 83 for delivery startup and recovery. A successor can resume the original subscriber after takeover.
+
 - Apply migration 82 to map deliveries to sessions while preserving existing input order and the original source.
 
 - Apply publication and delivery quotas independently with migration 81. A refused fan-out records its reason and creates no deliveries.
