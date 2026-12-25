@@ -12,6 +12,8 @@
 
 ### Added
 
+- Verify missed notifications across success, failure and cancellation with interleaved input sources.
+
 - Exercise missed signals and competing reservations against an unrelated parked tree.
 
 - Verify committed wait choices across a pause, takeover and successful completion.

@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Resume observations from the original version without processing pending inputs.
+
 - Check the winning receipt and disposition together after capacity returns.
 
 - Keep the original accepted version to observe the caller’s selected transition after takeover.

@@ -2303,6 +2303,7 @@ def check_schema(psql, env, restart):
         if file.name == "15_exposure_terms.sql":
             execute(support + (ROOT / "test/sql/child_budget.sql").read_text())
             execute(support + (ROOT / "test/sql/reload_budget.sql").read_text())
+    execute(support + (ROOT / "test/sql/interleave_before_wait.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_recovery.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_report.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_opening.sql").read_text())
@@ -2422,6 +2423,7 @@ def check_schema(psql, env, restart):
     execute(revision + (ROOT / "test/sql/prepare_revision.sql").read_text())
     check_writer_revision(psql, env, revision)
     execute(revision + (ROOT / "test/sql/reload_revision.sql").read_text())
+    execute(support + (ROOT / "test/sql/reconnect_waiters.sql").read_text())
     check_competing_grants(psql, env, support)
     check_standing_revocation(psql, env, support)
     check_competing_exits(psql, env, support)

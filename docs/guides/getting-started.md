@@ -7969,3 +7969,9 @@ Pass the accepted run version and the caller’s choice to `agent_observe_run` o
 ## Check a missed signal under contention
 
 After a missed hint, read the original trigger and target. If capacity is occupied, leave them pending. When two workers hold different slots for that target, only one can commit the claim. Return the losing reservation after a confirmed miss. Verify one receipt and a consumed wake under the winning generation. A separate parked tree without an eligible trigger keeps its original version and ownership state.
+
+## Reconnect callers with pending inputs
+
+Reconnect with the original accepted version and the return condition chosen for that request. A terminal failure or cancellation satisfies a completion wait. An earlier committed pause still satisfies a pause observer. An explicit resume starts a new observation from its own version. Recheck current authorization when reading each observation.
+
+Waiting for a transition never processes pending session inputs. Two sources can supply the same item identifier independently. Keep the source reference with the item and retain the session’s ordering choice across restarts.
