@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Install migration 59 for atomic sign-in consumption and replay refusal across servers.
+
 - Handle MCP OAuth query responses through a trusted state consumer and code exchange with `dream_agent/oauth.handle_callback`.
 
 - Check MCP sign-in metadata and callback bindings with `dream_agent/oauth` before code exchange.

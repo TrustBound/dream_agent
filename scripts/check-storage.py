@@ -1469,6 +1469,18 @@ def check_fallback_race(psql, env, support):
     print("Verified competing admissions cannot duplicate a fallback attempt")
 
 
+def check_browser_race(psql, env, support):
+    connection = support + """
+        BEGIN;
+        SET LOCAL ROLE fixture_credentials;
+        DO $$ BEGIN PERFORM agent_use_mcp_principal('red','lee'); END $$;
+    """
+    first = "SELECT agent_consume_mcp_state(pg_temp.state_check())=pg_temp.id(47000);"
+    second = "SELECT pg_temp.reject('SELECT agent_consume_mcp_state(pg_temp.state_check())','55000'); COMMIT;\n"
+    compete_for_work(psql, env, connection, first, second)
+    print("Verified competing workers cannot consume the same sign-in twice")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1492,6 +1504,8 @@ def check_schema(psql, env):
             helpers += (ROOT / "test/sql/batch_support.sql").read_text()
         if file.name == "57_model_switches.sql":
             helpers += (ROOT / "test/sql/model_switch_support.sql").read_text()
+        if file.name == "59_mcp_sign_ins.sql":
+            helpers += (ROOT / "test/sql/sign_in_support.sql").read_text()
         execute(helpers + (ROOT / "test/sql" / file.name).read_text())
         if file == files[0]:
             migrate(grant)
@@ -1557,6 +1571,9 @@ def check_schema(psql, env):
     switches = support + (ROOT / "test/sql/model_switch_support.sql").read_text()
     check_fallback_takeover(psql, env, switches, execute)
     execute(support + (ROOT / "test/sql/reload_mcp_credentials.sql").read_text())
+    browser = support + (ROOT / "test/sql/sign_in_support.sql").read_text()
+    check_browser_race(psql, env, browser)
+    execute(browser + (ROOT / "test/sql/reload_mcp_sign_ins.sql").read_text())
     check_budget_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_remote_wait(psql, env, support)
