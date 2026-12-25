@@ -8,6 +8,7 @@
 
 ### Added
 
+- Rebuild authorized input with `load_fallback_request` when switching providers, without transferring private provider state.
 - Before publishing, run `make check-registration`. It verifies that the installed Dream Standards rules flag both a self-dependency and an unshared public error for this package. Missing registration fails this separate check. Normal development uses `make check`.
 
 - Install migration 53 for ordered topic publication. Grant delivery writers access to the new source records before session binding.

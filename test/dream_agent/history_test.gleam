@@ -6,7 +6,7 @@ import dream_access.{
   NoAudience, OwnedRows, Principal, SharedAccess, StandingInFor, allow,
   authorize_audience, create_agent_ref, owner, permission, role, rules,
 }
-import dream_agent/anthropic.{ClearedThinking, ClearedTools}
+import dream_agent/anthropic.{ClearedThinking, ClearedTools, serialize_request}
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/failure.{InvalidProviderData, StateMismatch}
 import dream_agent/history.{
@@ -22,6 +22,7 @@ import dream_agent/message.{
   ToolUse, UserMessage, UserText, create_provider_data, get_provider_payload,
 }
 import dream_agent/outcome.{AmbiguousToolCalls, HistoryDenied, RunNotFound}
+import dream_agent/provider.{HighEffort, ModelRequest, ProviderState}
 import dream_errors.{type Error, Failed, Invalid, NotFound}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
@@ -34,6 +35,7 @@ import gleam/string.{contains, replace, split_once}
 import snippets/authorized_input.{authorized_input}
 import snippets/context_receipt.{read_edits, read_summary}
 import snippets/continue_summary.{continue_summary}
+import snippets/fallback_request.{fallback_request}
 
 type Operation {
   Read
@@ -41,6 +43,76 @@ type Operation {
 
 pub fn tests() -> TestSuite {
   describe("Journal input for the current audience", [
+    it(
+      "rebuild a fallback from portable shared evidence at the selected effort",
+      fn() {
+        // Arrange
+        let data =
+          create_provider_data(
+            provider: "other",
+            kind: "compaction",
+            payload: object([]),
+          )
+        let private = Sourced(origin("text"), PrivateItem(data))
+        let reasoning =
+          Sourced(origin("text"), Reflection("hidden reasoning", data))
+        let journal = [
+          Reply(origin("reply"), [private]),
+          Reply(origin("reply"), [
+            reasoning,
+            Sourced(origin("text"), Text("visible")),
+            private,
+          ]),
+          ..conversation()
+        ]
+        let stale = ProviderState("other", "lab", "old-id", [])
+        let destination =
+          ModelRequest(
+            ..request([UserMessage([UserText("stale")])]),
+            effort: HighEffort,
+            state: Some(stale),
+          )
+        let expected = [
+          AssistantMessage([AssistantText("visible")]),
+          ..messages(allowed_entries())
+        ]
+        // Act
+        let assert Ok(next) =
+          fallback_request(
+            journal,
+            read_for_audience,
+            audience([Some(reader())]),
+            destination,
+          )
+        let assert Ok(body) = serialize_request(next)
+        // Assert
+        #(next, contains(body, "\"effort\":\"high\""))
+        |> should
+        |> be_equal(#(
+          ModelRequest(..destination, messages: expected, state: None),
+          True,
+        ))
+        |> or_fail_with(
+          "Expected fresh shared messages, paired tools and destination effort",
+        )
+      },
+    ),
+    it("propagate a failed fallback read without reusing cached input", fn() {
+      // Arrange
+      let access = audience([Some(reader())])
+      // Act
+      let actual = fallback_request(Nil, unavailable, access, request([]))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(NotFound(
+          "Journal unavailable",
+          AgentError(None, None, RunNotFound),
+        )),
+      )
+      |> or_fail_with("Expected the journal failure")
+    }),
     it(
       "keep the complete signed block and usage after an authorized replay",
       fn() {

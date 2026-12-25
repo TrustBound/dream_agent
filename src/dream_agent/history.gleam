@@ -18,6 +18,7 @@ import dream_agent/message.{
   UserMessage,
 }
 import dream_agent/outcome.{AmbiguousToolCalls, HistoryDenied}
+import dream_agent/provider.{type ModelRequest, ModelRequest}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
 import gleam/json.{type Json}
@@ -138,6 +139,48 @@ pub fn load_history(
   let entries = filter_map(selection.entries, find_entry(_, scope))
   use _ <- try(try_each(entries, validate_entry))
   Ok(History(entries))
+}
+
+/// Reauthorize the full journal for a switch to another provider. Supply
+/// fresh destination settings including instructions, tools and cache scope.
+/// Replace messages and clear continuation state. Private reasoning and
+/// provider blocks cannot cross this boundary. Keep the originals in storage.
+/// This operation reads history without dispatching a request.
+///
+/// ### Rebuild input for a different provider <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/fallback_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AudienceAccess}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/history.{type Selection, load_fallback_request}
+/// import dream_agent/provider.{type ModelRequest}
+/// import dream_errors.{type Error}
+///
+/// pub fn fallback_request(
+///   journal: journal,
+///   read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+///   audience: AudienceAccess,
+///   destination: ModelRequest,
+/// ) -> Result(ModelRequest, Error(AgentError)) {
+///   load_fallback_request(journal, read, for: audience, destination: destination)
+/// }
+/// ```
+pub fn load_fallback_request(
+  journal: journal,
+  read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+  for audience: AudienceAccess,
+  destination destination: ModelRequest,
+) -> Result(ModelRequest, Error(AgentError)) {
+  use history <- try(load_history(journal, read, for: audience))
+  let transferable =
+    History(filter_map(get_entries(history), find_portable_entry))
+  Ok(
+    ModelRequest(
+      ..destination,
+      messages: get_messages(transferable),
+      state: None,
+    ),
+  )
 }
 
 /// Return the surviving sourced entries for subsequent context operations.
@@ -433,5 +476,20 @@ fn find_tool_result(part: Sourced(ReplyPart)) -> Result(ToolResult, Nil) {
     Exchange(id, name, _, outcome, parts) ->
       Ok(ToolResult(id, name, map(parts, get_value), outcome.value))
     _ -> Error(Nil)
+  }
+}
+
+fn find_portable_entry(entry: Entry) -> Result(Entry, Nil) {
+  case entry {
+    Input(..) -> Ok(entry)
+    Reply(origin, parts) ->
+      build_entry(origin, filter(parts, is_portable), Reply)
+  }
+}
+
+fn is_portable(part: Sourced(ReplyPart)) -> Bool {
+  case part.value {
+    Text(_) | Exchange(..) -> True
+    PrivateItem(_) | Reflection(..) -> False
   }
 }
