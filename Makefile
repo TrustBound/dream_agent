@@ -1,4 +1,4 @@
-.PHONY: check test check-snippets docs standards
+.PHONY: check-registration check test check-snippets docs standards
 
 check:
 	sh scripts/check.sh
@@ -14,3 +14,7 @@ docs:
 
 standards:
 	sh scripts/standards.sh
+
+# Run on the publication candidate after the upstream rules are installed.
+check-registration:
+	gleam run -m verify_registration
