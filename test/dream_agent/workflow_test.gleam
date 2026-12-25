@@ -97,6 +97,7 @@ import gleam/time/timestamp.{from_unix_seconds}
 import snippets/adapter.{adapter}
 import snippets/advance_publication.{advance_publication}
 import snippets/advance_stage.{advance_stage}
+import snippets/check_reports.{check_reports}
 import snippets/draw_agent.{draw_agent}
 import snippets/drive_agents.{drive_agents}
 import snippets/drive_research.{drive_research}
@@ -2781,6 +2782,114 @@ pub fn tests() -> TestSuite {
         )
       },
     ),
+    it("recover mixed assigned outcomes without scheduling either agent", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let flow = team(replay(checks([answer(RunId(nil), "first"), failed])))
+      // Act
+      let actual = check_reports(flow, checks_list(), "draft")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          BranchReport(RunId(nil), Ok("first")),
+          BranchReport(RunId(namespace_oid), Error(failure())),
+        ]),
+      )
+      |> or_fail_with("Keep the original order, child identities and failures")
+    }),
+    it(
+      "resume the unfinished assignment despite a recorded sibling failure",
+      fn() {
+        // Arrange
+        let failed = Recorded(RunId(nil), Available(Error(failure())))
+        let second = RunId(namespace_oid)
+        let events = new_subject()
+        let before = checks([failed, Started(second)])
+        let result = Ok(StoredOutput(check_pin(), encode("second")))
+        let after = checks([failed, Recorded(second, Available(result))])
+        let reply = Report(second, result)
+        let flow = team(script(before, after, events))
+        let call =
+          Continue(
+            step("checks"),
+            Assigned(1, check_pin()),
+            StoredInput(check_pin(), encode("draft")),
+            second,
+          )
+        let runner =
+          Runner(..flow.runner, run: fn(_, invocation) {
+            send(events, Ran(invocation))
+            Ok(reply)
+          })
+        // Act
+        let actual =
+          observe(
+            check_reports(Workflow(..flow, runner:), checks_list(), "draft"),
+            events,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(
+            Ok([
+              BranchReport(RunId(nil), Error(failure())),
+              BranchReport(second, Ok("second")),
+            ]),
+            [
+              Loaded(before.plan),
+              Ran(call),
+              Saved(call, reply),
+              Loaded(after.plan),
+            ],
+          ),
+        )
+        |> or_fail_with("Resume the original child only")
+      },
+    ),
+    it(
+      "reject a substituted report before scheduling a different assignment",
+      fn() {
+        // Arrange
+        let flow =
+          team(replay(checks([Unstarted, answer(RunId(nil), "wrong")])))
+        // Act
+        let actual = check_reports(flow, checks_list(), "draft")
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(invalid_registration()))
+        |> or_fail_with("Require a report from the pinned agent")
+      },
+    ),
+    it(
+      "reject a removed assigned result even when another report is available",
+      fn() {
+        // Arrange
+        let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+        let flow = team(replay(checks([Recorded(RunId(nil), Removed), failed])))
+        // Act
+        let actual = check_reports(flow, checks_list(), "draft")
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(WorkflowResultMissing("checks"))))
+        |> or_fail_with("Never silently treat missing evidence as a failure")
+      },
+    ),
+    it("refuse to reorder agents when collecting their reports", fn() {
+      // Arrange
+      let flow = team(replay(checks([Unstarted, Unstarted])))
+      // Act
+      let actual = check_reports(flow, reverse(checks_list()), "draft")
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("checks"))))
+      |> or_fail_with("Preserve the original assignment plan")
+    }),
     it("resume only the unfinished agent with the original pin and slot", fn() {
       // Arrange
       let previous = answer(RunId(nil), "first")

@@ -7703,3 +7703,25 @@ pub fn advance_publication(
 ```
 
 Use `run_publication_step` for a registered state. It checks the run identity and original parent contract before passing work to the trusted writer. The writer reconciles the stored plan and receipt, checks publisher and subscriber permissions, and commits the protected message and original stage result in one transaction. Return only the accepted message identity.
+
+### Recover each assigned outcome <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/workflow.{type BranchReport, type Workflow, run_agent_reports}
+import dream_errors.{type Error}
+
+pub fn check_reports(
+  flow: Workflow(services),
+  agents: List(
+    #(AgentBinding(services, input, output), Definition(input, output)),
+  ),
+  draft: input,
+) -> Result(List(BranchReport(output)), Error(AgentError)) {
+  run_agent_reports(flow, key: "checks", agents:, input: draft)
+}
+```
+
+Use `run_agent_reports` when the harness needs every assigned outcome. Keep a distinct journal key for each group and keep reports private. A recorded failure remains in position while unfinished siblings run. A substituted result, missing evidence or revoked access fails the operation. Use `run_required_agents` when a failure must stop the group.

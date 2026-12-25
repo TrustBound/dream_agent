@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Recover ordered private reports across different assigned agents and resume unfinished siblings after a recorded failure.
+
 - Add `add_publication` for typed pass-through stages. Handle `NeedPublication` in the harness and acknowledge only committed messages.
 
 - Register typed daily UTC schedules with explicit organization selection and a checked named topic.

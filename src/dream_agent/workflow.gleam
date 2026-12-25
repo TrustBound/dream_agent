@@ -1181,16 +1181,54 @@ pub fn run_required_agents(
   input value: input,
   stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
 ) -> Result(RequiredGroup(output), Error(AgentError)) {
-  let run = flow.parent.run
-  let step = StepKey(run.organization, run.id, run.pin, key)
-  let targets = map(agents, create_target)
-  use pins <- try(try_map(targets, require_target(_, flow.registry)))
-  use branches <- try(
-    strict_zip(index_map(pins, create_position), targets)
-    |> map_error(invalid_group(_, step)),
-  )
-  let plan = Plan(step, run.pin, map(branches, serialize_branch(_, value)))
+  use #(plan, targets) <- try(create_assignment(flow, key, agents, value))
   run_required_plan(flow, plan, targets, stop)
+}
+
+/// Collect private reports from distinct registered agents in assignment order.
+/// A recorded child failure is data. Check prior results before dispatching
+/// unfinished work. The harness owns the success rule and scheduling policy.
+/// Use run_required_agents when one failure must stop all siblings.
+///
+///
+/// ### Recover each assigned outcome <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{type BranchReport, type Workflow, run_agent_reports}
+/// import dream_errors.{type Error}
+///
+/// pub fn check_reports(
+///   flow: Workflow(services),
+///   agents: List(
+///     #(AgentBinding(services, input, output), Definition(input, output)),
+///   ),
+///   draft: input,
+/// ) -> Result(List(BranchReport(output)), Error(AgentError)) {
+///   run_agent_reports(flow, key: "checks", agents:, input: draft)
+/// }
+/// ```
+pub fn run_agent_reports(
+  flow: Workflow(services),
+  key key: String,
+  agents agents: List(
+    #(AgentBinding(services, input, output), Definition(input, output)),
+  ),
+  input value: input,
+) -> Result(List(BranchReport(output)), Error(AgentError)) {
+  use #(plan, targets) <- try(create_assignment(flow, key, agents, value))
+  use before <- try(load_progress(flow, plan))
+  use pending <- try(build_pending(flow, plan, before))
+  case pending.jobs {
+    [] -> deserialize_reports(before, plan, targets)
+    jobs -> {
+      use _checked <- try(build_required_result(before, plan, targets))
+      use joined <- try(run_remaining(flow, plan, before, jobs))
+      deserialize_reports(joined, plan, targets)
+    }
+  }
 }
 
 /// Run or recover one named review. Use a distinct journal key per round.
@@ -1353,6 +1391,44 @@ pub fn run_revision_step(
   use report <- try(run_single_branch(flow, plan, target))
   use draft <- try(report.result)
   Ok(Revision(Writer(..receipt.writer, run: report.child), draft))
+}
+
+fn create_assignment(
+  flow: Workflow(services),
+  key: String,
+  agents: List(
+    #(AgentBinding(services, input, output), Definition(input, output)),
+  ),
+  value: input,
+) -> Result(#(Plan, List(Target(services, input, output))), Error(AgentError)) {
+  let run = flow.parent.run
+  let step = StepKey(run.organization, run.id, run.pin, key)
+  let targets = map(agents, create_target)
+  use pins <- try(try_map(targets, require_target(_, flow.registry)))
+  use branches <- try(
+    strict_zip(index_map(pins, create_position), targets)
+    |> map_error(invalid_group(_, step)),
+  )
+  let plan = Plan(step, run.pin, map(branches, serialize_branch(_, value)))
+  Ok(#(plan, targets))
+}
+
+fn deserialize_reports(
+  states: List(Progress),
+  plan: Plan,
+  targets: List(Target(services, input, output)),
+) -> Result(List(BranchReport(output)), Error(AgentError)) {
+  use pairs <- try(
+    strict_zip(states, targets) |> map_error(invalid_group(_, plan.step)),
+  )
+  try_map(pairs, deserialize_assigned(_, plan.step))
+}
+
+fn deserialize_assigned(
+  pair: #(Progress, Target(services, input, output)),
+  step: StepKey,
+) -> Result(BranchReport(output), Error(AgentError)) {
+  deserialize_branch(pair.0, step, pair.1)
 }
 
 fn create_target(
