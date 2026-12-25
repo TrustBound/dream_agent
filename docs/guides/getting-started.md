@@ -7404,3 +7404,11 @@ pub fn prepare_completion(
 ```
 
 Use a verified completion from an authorized run. Match its original producing definition, including a retained historical version, and the current subscribed binding before decoding. Only the active recipient can accept a new delivery. Persist the authorized admission with the originating event.
+
+## Recover a snapshot without restoring removed content
+
+Apply migration 69 before reopening reads or starting workers. Keep the restored database isolated. For each organization, use an independent, current removal ledger. Call `agent_restore_removal` for each marker, including references absent from the snapshot. Keep the original removal time in the independent ledger. Replaying a deletion of restored bytes records the local deletion time.
+
+In the same scoped read that checks reader access, require `agent_content_available` for every private reference. This checks the body and all recorded sources. Withhold material with incomplete provenance. Invalidate affected external caches, indexes and provider state before serving. A confirmed removal maps to `Removed` for an authorized reader. For a required input use `MissingBody` so recovery reports `ContentRemoved`. An unexplained absence needs investigation.
+
+Compare each run with its independent ordered step history using `agent_check_restored_history`. Reconcile any gap before resuming. Keep known effects finished even when their receipt bodies were removed. Only call `agent_prune_checkpoint` for a disposable checkpoint derived directly from that run's journal after verifying reconstruction without it. The command rechecks the journal and source links in the deletion transaction. Retain the checkpoint on failure.
