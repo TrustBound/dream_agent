@@ -1404,6 +1404,32 @@ def check_park_race(psql, env, support):
     compete_for_work(psql, env, connection, first, second)
 
 
+def check_start_race(psql, env, support):
+    connection = support + """
+        SET ROLE agent_runtime;
+        SET dream_agent.scope='runtime';
+        BEGIN;
+        CREATE FUNCTION pg_temp.start_reserved(version integer) RETURNS agent_runs LANGUAGE sql AS $$
+          SELECT agent_start_reserved_run(
+            ROW(claimed_in,organization,worker,target_id,trigger_id,target_id,trigger_id,0,capacity_ref,true),
+            ROW(pg_current_xact_id(),organization,worker,target_id,trigger_id,target_id,trigger_id,1,capacity_ref,true),
+            pg_temp.id(version))
+          FROM agent_capacity_reservations WHERE capacity_ref=pg_temp.id(89112)
+        $$;
+    """
+    first = "SELECT (pg_temp.start_reserved(89115)).status='running';"
+    second = "SELECT pg_temp.reject('SELECT pg_temp.start_reserved(89116)','55000'); COMMIT;"
+    compete_for_work(psql, env, connection, first, second)
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + """
+        SELECT pg_temp.verify(EXISTS(SELECT FROM agent_wakeups w JOIN agent_runs r
+          ON (r.organization,r.id)=(w.organization,w.target_id)
+          WHERE w.trigger_id=pg_temp.id(89102) AND w.disposition='consumed' AND w.claimed_generation=1
+            AND r.status='running' AND r.run_version=pg_temp.id(89115)),'one committed transition');
+        ROLLBACK;
+    """)
+    print("Verified competing automatic starts after claim and transition rollback")
+
+
 def check_slot_race(psql, env, support):
     connection = support + """
         SET ROLE agent_runtime;
@@ -2217,6 +2243,7 @@ def check_schema(psql, env, restart):
     check_park_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_park_tree.sql").read_text())
     check_slot_race(psql, env, support)
+    check_start_race(psql, env, support)
     original_transaction = check_work_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_eligible_work.sql").read_text())
     subprocess.run([*psql, "-v", f"original_transaction={original_transaction}"],

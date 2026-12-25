@@ -12,6 +12,8 @@
 
 ### Added
 
+- Consume an automatic run start atomically with the reserved worker transition.
+
 - Transfer confirmed work by its persisted driver while preserving the slot and receipt on uncertain startup.
 
 - Reserve managed slots across workers and check current capacity when recovering a committed claim.
