@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Recheck the tool catalog when claiming an HTTP request and preserve calls already dispatched.
+
 - Verify driver parity while retaining manual control over dispatch.
 
 - Resume observations from the original version without processing pending inputs.

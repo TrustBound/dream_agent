@@ -12,6 +12,8 @@
 
 ### Added
 
+- Reject queued HTTP tool calls and listings invalidated before dispatch.
+
 - Compare local and managed tool requests and the manual and automatic pause snapshots.
 
 - Verify missed notifications across success, failure and cancellation with interleaved input sources.
