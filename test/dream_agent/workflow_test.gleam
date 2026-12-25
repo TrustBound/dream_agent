@@ -58,15 +58,16 @@ import dream_agent/turn.{
 }
 import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
-  type Invocation, type Plan, type Progress, type Report, type Snapshot,
-  type StepFact, type StepJournal, type StepKey, type StepPlan,
-  type StepSnapshot, type ToolAction, type Work, type Workflow, type Writer,
-  Begin, BranchReport, Continue, Delay, DraftAccepted, InvokeTool,
-  ObservedRandom, ObservedTime, Parallel, Plan, QuestionAnswered, QuestionFor,
-  QuestionOpen, ReadRandom, ReadTime, Recorded, Report, ReturnFeedback,
-  ReviewRound, Reviewing, Routed, Runner, Single, Snapshot, Stage, Started,
-  StepDone, StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot, TimerDue,
-  TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, Writer, run_step,
+  type FeedbackReceipt, type Invocation, type Plan, type Progress, type Report,
+  type ReviewRound, type Snapshot, type StepFact, type StepJournal, type StepKey,
+  type StepPlan, type StepSnapshot, type ToolAction, type Work, type Workflow,
+  type Writer, Begin, BranchReport, Continue, Delay, DraftAccepted,
+  FeedbackReceipt, InvokeTool, ObservedRandom, ObservedTime, Parallel, Plan,
+  QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom, ReadTime, Recorded,
+  Report, ReturnFeedback, ReviewRound, Reviewing, Routed, Runner, Single,
+  Snapshot, Stage, Started, StepDone, StepJournal, StepKey, StepPaused, StepPlan,
+  StepSnapshot, TimerDue, TimerElapsed, ToolAction, ToolEntry, Unstarted,
+  Workflow, Writer, run_step,
 }
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -95,6 +96,7 @@ import snippets/draw_agent.{draw_agent}
 import snippets/order_form.{order_form}
 import snippets/registered.{text_definition}
 import snippets/research_reports.{research_reports}
+import snippets/review_delivery.{review_delivery}
 import snippets/review_round.{review_round}
 import snippets/routed_stage.{routed_stage}
 import snippets/run_research.{run_research}
@@ -2135,6 +2137,158 @@ pub fn tests() -> TestSuite {
       |> be_equal(Error(invalid_registration()))
       |> or_fail_with("Expected the definition mismatch to fail the group")
     }),
+
+    it("skip feedback storage for an accepted draft", fn() {
+      // Arrange
+      let round = saved_review("answer")
+      // Act
+      let actual = review_delivery(round, forbidden_feedback)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(None))
+      |> or_fail_with("Expected no feedback transaction")
+    }),
+    it(
+      "pass the original rejection through the adapter and return its position",
+      fn() {
+        // Arrange
+        let round = saved_review("cite evidence")
+        let receipt = saved_feedback(round)
+        let sent = new_subject()
+        // Act
+        let result =
+          review_delivery(round, fn(submitted) {
+            send(sent, submitted)
+            Ok(receipt)
+          })
+        let actual = #(result, receive_forever(sent))
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(Ok(Some(receipt)), round))
+        |> or_fail_with("Expected the complete original round and position")
+      },
+    ),
+    it(
+      "preserve a lost feedback acknowledgement for explicit reconciliation",
+      fn() {
+        // Arrange
+        let round = saved_review("cite evidence")
+        // Act
+        let actual = review_delivery(round, fn(_) { Error(failure()) })
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(failure()))
+        |> or_fail_with("Expected the original transaction error")
+      },
+    ),
+
+    it("withhold feedback from storage for a substituted reviewer", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let altered = ReviewRound(..original, reviewer: RunId(max))
+      // Act
+      let actual = review_delivery(altered, forbidden_feedback)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged(original.step.key))))
+      |> or_fail_with(
+        "Expected rejection before storage for a substituted reviewer",
+      )
+    }),
+
+    it("withhold feedback from storage for a substituted writer session", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let altered =
+        ReviewRound(
+          ..original,
+          writer: Writer(..original.writer, session: SessionId(nil)),
+        )
+      // Act
+      let actual = review_delivery(altered, forbidden_feedback)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged(original.step.key))))
+      |> or_fail_with(
+        "Expected rejection before storage for a substituted writer session",
+      )
+    }),
+
+    it("withhold feedback from storage for a foreign parent organization", fn() {
+      // Arrange
+      let original = saved_review("cite evidence")
+      let altered =
+        ReviewRound(
+          ..original,
+          step: StepKey(..original.step, organization: "elsewhere"),
+        )
+      // Act
+      let actual = review_delivery(altered, forbidden_feedback)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged(original.step.key))))
+      |> or_fail_with(
+        "Expected rejection before storage for a foreign parent organization",
+      )
+    }),
+
+    it("reject a feedback receipt for another writer definition", fn() {
+      // Arrange
+      let round = saved_review("cite evidence")
+      let receipt = saved_feedback(round)
+      let altered =
+        FeedbackReceipt(
+          ..receipt,
+          writer: Writer(..receipt.writer, pin: child_pin()),
+        )
+      // Act
+      let actual = review_delivery(round, fn(_) { Ok(altered) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged(round.step.key))))
+      |> or_fail_with(
+        "Expected rejection of a receipt for another writer definition",
+      )
+    }),
+
+    it("reject a feedback receipt for another step", fn() {
+      // Arrange
+      let round = saved_review("cite evidence")
+      let receipt = saved_feedback(round)
+      let altered = FeedbackReceipt(..receipt, step: step("another"))
+      // Act
+      let actual = review_delivery(round, fn(_) { Ok(altered) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged(round.step.key))))
+      |> or_fail_with("Expected rejection of a receipt for another step")
+    }),
+
+    it("reject a feedback receipt for another delivery", fn() {
+      // Arrange
+      let round = saved_review("cite evidence")
+      let receipt = saved_feedback(round)
+      let altered =
+        FeedbackReceipt(
+          ..receipt,
+          key: InputKey(..receipt.key, session: SessionId(nil)),
+        )
+      // Act
+      let actual = review_delivery(round, fn(_) { Ok(altered) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged(round.step.key))))
+      |> or_fail_with("Expected rejection of a receipt for another delivery")
+    }),
     it("retain the reviewed draft and verdict after acceptance", fn() {
       // Arrange
       let plan = review_plan()
@@ -3465,4 +3619,23 @@ fn review_plan() -> Plan {
 
 fn is_accepted(verdict: String) -> Bool {
   verdict == "answer"
+}
+
+fn saved_review(verdict: String) -> ReviewRound(String, String) {
+  let flow =
+    replay(snapshot(review_plan(), [answer(RunId(namespace_oid), verdict)]))
+  let assert Ok(round) =
+    review_round(flow, binding(), definition(), writer(), "draft", is_accepted)
+  round
+}
+
+fn saved_feedback(round: ReviewRound(String, String)) -> FeedbackReceipt {
+  let assert ReturnFeedback(key) = round.action
+  FeedbackReceipt(round.step, round.writer, key, 2)
+}
+
+fn forbidden_feedback(
+  _round: ReviewRound(String, String),
+) -> Result(FeedbackReceipt, Error(AgentError)) {
+  panic as "Unexpected feedback transaction"
 }
