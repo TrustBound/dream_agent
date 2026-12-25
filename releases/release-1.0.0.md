@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Deduplicate action observations by organization, source and observation identity across attempts in migration 70.
+
 - Reapply content removals during recovery and check the independent journal before pruning a derived checkpoint in migration 69.
 
 - Prepare completion inputs with the original producer codec and the exact active subscribed binding.
