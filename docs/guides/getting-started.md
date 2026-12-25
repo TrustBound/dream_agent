@@ -7297,3 +7297,9 @@ Apply migration 66. Inside an authorized organization transaction, insert privat
 When the harness authorizes removal, delete the scoped body. PostgreSQL records a marker in `agent_content_removals` in the same transaction. A rolled back delete leaves no marker. Use both organization and reference in joins. A missing body without a verified marker is inconclusive. Never infer permission from the presence of a record.
 
 Event positions and source links survive. A source marker does not erase separate summaries, caches, provider state or external copies. Check source access and removal before reusing derived material. Restore current markers before serving recovered history.
+
+### Recheck recovered work before advancing
+
+After migration 67, pass the exact original admission and fresh transaction evidence to `agent_lock_claimed_work`. The trusted driver holds the live reservation and verifies current permissions and session eligibility. Bind the new check to this transaction and the generation returned by the original claim. The database locks the tree, run and matching claimed wake-up. A prior commit alone never confers authority.
+
+Read the stored driver from the locked run. For manual work, report readiness and leave the next step to the caller. For automatic work, retain the locks through the corresponding protected transition. Continue to check ownership at dispatch and completion. A failed recheck leaves the original receipt available for reconciliation.
