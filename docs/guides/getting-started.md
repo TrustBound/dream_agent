@@ -7503,3 +7503,24 @@ Apply migration 75 and update named-policy writers together. Resolve the registe
 For an approved named review use `agent_start_policy_attempt`. In the dispatch transaction independently check the acting principal and the original respondent. Validate the original evidence with the registered policy and the current authority source. A changed policy, substituted delegate, stale version or unavailable check means no dispatch. The review proof must cover every applicable requirement. Only the trusted adapter can establish that the evidence remains valid.
 
 Store the fresh authority reference in `agent_dispatch_reviews` alongside the original evidence. Keep the separate tool authorization in `agent_dispatch_approvals`. Grant the trusted writer access to both tables when installing the migration. Never use a role-only path to resume an unresolved policy.
+
+## Read an authorized collection of skills
+
+Bind a `SkillLoader` to a trusted snapshot. Its reader resolves the requested folder under current access and returns authorized `SKILL.md` documents with their own resource maps. Do not follow untrusted paths outside the authorized source. Its YAML decoder returns a mapping or a safe error. The library preserves field values and reports missing or non-text metadata.
+
+### Load an authorized skill catalogue <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_catalogue.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/skill.{type SkillEntry, type SkillLoader, load_skills}
+import dream_errors.{type Error}
+
+pub fn read_catalogue(
+  folder: String,
+  loader: SkillLoader(snapshot),
+) -> Result(List(SkillEntry), Error(AgentError)) {
+  load_skills(folder:, using: loader)
+}
+```
+
+Keep the source identity with every entry. Resolve repeated names before building a lookup table and validate content and metadata before publication. Recheck access before serving a skill. A header cannot grant access to an operation.
