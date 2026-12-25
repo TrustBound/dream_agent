@@ -12,8 +12,9 @@ import dream_agent/history.{
   type Selection, require_organization, run_fallback_attempt,
 }
 import dream_agent/identity.{type RunId}
+import dream_agent/limit.{type Shape, TurnLimit}
 import dream_agent/outcome.{
-  type Reason, AttemptConflict, ContentRemoved, ModelStepMismatch,
+  type Reason, AttemptConflict, ContentRemoved, LimitReached, ModelStepMismatch,
   ModelStepUnavailable, ModelTaskFailed, ModelTaskInterrupted,
 }
 import dream_agent/provider.{
@@ -26,8 +27,9 @@ import dream_agent/provider.{
 }
 import dream_agent/replay.{type Binding}
 import dream_agent/turn.{
-  type ModelWork, type State, type StepPosition, type StepRequest, NeedModel,
-  apply_reply, create_reply, get_plan, get_request_input, get_request_position,
+  type ModelWork, type State, type StepPosition, type StepRequest, ModelWork,
+  NeedModel, apply_reply, create_fallback_reply, create_reply,
+  get_completed_turns, get_plan, get_request_input, get_request_position,
 }
 import dream_errors.{type Error}
 import gleam/erlang/process.{type Pid, type Subject, send}
@@ -125,6 +127,22 @@ pub type FallbackStore(services, journal, turn, budget) {
     journal: journal,
     read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
     admission: Admission(turn, budget),
+  )
+}
+
+/// The authorized journal resolves the current attempt for this step.
+/// Recheck the pinned definition, source access and switch receipt on load.
+pub type ManagedEntry(turn, budget) {
+  /// Use the existing primary attempt journal before a switch.
+  Primary(entry: ModelEntry(turn, budget))
+  /// A committed switch links the original and the admitted replacement.
+  /// Load the actual authorized request sent. None means the destination
+  /// has no confirmed outcome and must be reconciled without resending.
+  Switched(
+    key: ModelKey,
+    original: ModelAttempt,
+    destination: ModelAttempt,
+    outcome: Option(AttemptOutcome(budget)),
   )
 }
 
@@ -315,6 +333,99 @@ pub fn run_fallback(
   }
 }
 
+/// Advance a managed step using its resolved per-agent turn allowance.
+/// Count completed tool batches in the restored state. A recorded switch
+/// or primary attempt is recoverable even when no new turn can start.
+/// Recheck authority, budget and current ownership at admission and commit.
+///
+/// ### Recover a managed model step under its resolved controls <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_step.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/driver.{
+///   type ManagedEntry, type ModelKey, type ModelProgress, type ModelScope,
+///   type RequestSettings, run_managed_step,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/limit.{type Shape}
+/// import dream_agent/turn.{type State}
+/// import dream_errors.{type Error}
+///
+/// pub fn managed_step(
+///   state: State(services, output),
+///   load: fn(ModelKey) -> Result(ManagedEntry(turn, budget), Error(AgentError)),
+///   scope: ModelScope,
+///   settings: RequestSettings,
+///   shape: Shape,
+/// ) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+///   run_managed_step(state, load, scope:, settings:, shape:)
+/// }
+/// ```
+pub fn run_managed_step(
+  state: State(services, output),
+  load: fn(ModelKey) -> Result(ManagedEntry(turn, budget), Error(AgentError)),
+  scope scope: ModelScope,
+  settings settings: RequestSettings,
+  shape shape: Shape,
+) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+  use pending <- try(require_model(state, scope, settings))
+  use entry <- try(load(pending.key))
+  case entry {
+    Primary(primary) -> {
+      use Nil <- try(require_turn(primary, pending, shape))
+      route_entry(pending, primary)
+    }
+    Switched(key, original, destination, outcome) -> {
+      use Nil <- try(validate_record(pending, key, original))
+      use _ <- try(validate_destination(Some(destination), original.id, scope))
+      use Nil <- try(require_portable_request(pending, destination.request))
+      recover_switch(pending, destination, outcome)
+    }
+  }
+}
+
+/// Run a managed step in the same monitored worker as a model task.
+/// Keep the stop handle private to this invocation. A lost worker must
+/// recover through the journal before dispatch can continue.
+///
+/// ### Run a managed step in a monitored worker <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_task.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/driver.{
+///   type ManagedEntry, type ModelKey, type ModelProgress, type ModelScope,
+///   type ModelTask, type RequestSettings, run_managed_task,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/limit.{type Shape}
+/// import dream_agent/turn.{type State}
+/// import dream_errors.{type Error}
+/// import gleam/erlang/process.{type Subject}
+///
+/// pub fn managed_task(
+///   state: State(services, output),
+///   load: fn(ModelKey) -> Result(ManagedEntry(turn, budget), Error(AgentError)),
+///   started: Subject(ModelTask),
+///   scope: ModelScope,
+///   settings: RequestSettings,
+///   shape: Shape,
+/// ) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+///   run_managed_task(state, load, started, scope:, settings:, shape:)
+/// }
+/// ```
+pub fn run_managed_task(
+  state: State(services, output),
+  load: fn(ModelKey) -> Result(ManagedEntry(turn, budget), Error(AgentError)),
+  started: Subject(ModelTask),
+  scope scope: ModelScope,
+  settings settings: RequestSettings,
+  shape shape: Shape,
+) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+  let work = #(state, load, scope, settings, shape)
+  handle_result(
+    run_worker(work, run_controlled_step, started, handle_started),
+    scope,
+  )
+}
+
 fn require_model(
   state: State(services, output),
   scope: ModelScope,
@@ -392,6 +503,73 @@ fn validate_destination(
       Error(create_problem(scope, AttemptConflict))
     _ -> Ok(destination)
   }
+}
+
+fn require_turn(entry, pending: Pending(services, output), shape: Shape) {
+  case entry {
+    Vacant(..) ->
+      check_allowance(
+        pending.key.scope,
+        get_completed_turns(pending.step),
+        shape.turns,
+      )
+    _ -> Ok(Nil)
+  }
+}
+
+fn check_allowance(scope, completed, turns) {
+  case completed >= turns {
+    True -> Error(create_problem(scope, LimitReached(TurnLimit(turns))))
+    False -> Ok(Nil)
+  }
+}
+
+fn require_portable_request(
+  pending: Pending(services, output),
+  request: ModelRequest,
+) {
+  case #(request.state, request.output) == #(None, pending.request.output) {
+    True -> Ok(Nil)
+    False -> Error(create_problem(pending.key.scope, ModelStepMismatch))
+  }
+}
+
+fn recover_switch(
+  pending: Pending(services, output),
+  destination: ModelAttempt,
+  outcome,
+) {
+  case outcome {
+    None -> Ok(Reconcile(destination.id))
+    Some(ModelReceived(_, receipt)) ->
+      apply_recovered_receipt(pending, destination, receipt)
+    Some(failed) -> Ok(Stopped(destination.id, failed))
+  }
+}
+
+fn run_controlled_step(work) {
+  let #(state, load, scope, settings, shape) = work
+  run_managed_step(state, load, scope:, settings:, shape:)
+}
+
+fn apply_recovered_receipt(
+  pending: Pending(services, output),
+  destination: ModelAttempt,
+  receipt,
+) {
+  let request = destination.request
+  use Nil <- try(validate_receipt(pending.key, request, receipt))
+  let work =
+    ModelWork(
+      request.model,
+      request.instructions,
+      request.tools,
+      request.messages,
+      request.output,
+    )
+  let reply = create_fallback_reply(pending.step, work, receipt.response)
+  use next <- try(apply_reply(pending.state, reply))
+  Ok(Advanced(destination.id, next))
 }
 
 fn build_request(

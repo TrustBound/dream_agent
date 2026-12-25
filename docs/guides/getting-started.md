@@ -1555,6 +1555,60 @@ Use `run_fallback` for an authorized, recorded failure. The harness loads the or
 
 The driver resolves the chosen provider from the supplied registry and rebuilds the request under the current audience. At admission verify the source failure, prior exposure, previous switches, live ownership, permissions and destination under lock using `agent_start_fallback`. Keep the destination ID even if settlement fails. The driver schedules no retry.
 
+Use `run_managed_step` with the resolved shape and the original request settings. Load `Primary` for a normal step. Once a switch commits, load `Switched` with both attempts from the authorized journal. Recheck all sources and the original switch receipt before returning the actual destination input. A missing destination outcome yields `Reconcile` without another provider call.
+
+A switched tool response continues with the destination model, declarations and authorized messages. The original typed output reader still validates the final result. Supply the destination settings for subsequent steps. Replay each completed tool batch to rebuild the agent's turn count. New work checks that count before acquiring a provider turn. Recheck the live allowance under lock at admission. An existing attempt can still be reconciled.
+
+### Recover a managed model step under its resolved controls <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_step.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/driver.{
+  type ManagedEntry, type ModelKey, type ModelProgress, type ModelScope,
+  type RequestSettings, run_managed_step,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/limit.{type Shape}
+import dream_agent/turn.{type State}
+import dream_errors.{type Error}
+
+pub fn managed_step(
+  state: State(services, output),
+  load: fn(ModelKey) -> Result(ManagedEntry(turn, budget), Error(AgentError)),
+  scope: ModelScope,
+  settings: RequestSettings,
+  shape: Shape,
+) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+  run_managed_step(state, load, scope:, settings:, shape:)
+}
+```
+
+Use `run_managed_task` to run the same transition in a monitored worker. Scope its stop handle to the current run version.
+
+### Run a managed step in a monitored worker <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/managed_task.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/driver.{
+  type ManagedEntry, type ModelKey, type ModelProgress, type ModelScope,
+  type ModelTask, type RequestSettings, run_managed_task,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/limit.{type Shape}
+import dream_agent/turn.{type State}
+import dream_errors.{type Error}
+import gleam/erlang/process.{type Subject}
+
+pub fn managed_task(
+  state: State(services, output),
+  load: fn(ModelKey) -> Result(ManagedEntry(turn, budget), Error(AgentError)),
+  started: Subject(ModelTask),
+  scope: ModelScope,
+  settings: RequestSettings,
+  shape: Shape,
+) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+  run_managed_task(state, load, started, scope:, settings:, shape:)
+}
+```
+
 ### Select a fallback for a recorded failure <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/selected_fallback.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

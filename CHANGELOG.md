@@ -10,6 +10,8 @@
 
 ### Added
 
+- Recover switched model steps and enforce the resolved turn allowance before new dispatch.
+
 - Select a registered fallback from a recorded model failure through harness policy.
 
 - Register optional workflows with the existing agent registry and recover pinned callbacks.
