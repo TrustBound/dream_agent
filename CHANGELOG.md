@@ -12,6 +12,8 @@
 
 ### Added
 
+- Register application review policies by identity and version. Check the current authority version and organization before interpreting evidence.
+
 - Require an explicit revision policy for changed action details in migration 73.
 
 - Verify reviewer revocation under a competing authority lock and both earlier-view policies after escalation.

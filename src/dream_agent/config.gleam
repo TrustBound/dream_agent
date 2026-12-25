@@ -1,7 +1,7 @@
 //// Assemble and validate a harness-scoped registry without opening connections.
 //// Register trusted definitions and adapters only. Lookups convey no authority.
 
-import dream_access.{type AgentRef}
+import dream_access.{type AgentRef, type ReviewPolicyRef}
 import dream_agent/agent.{
   type Agent, type AgentBinding, add_link, get_agent, get_agent_ref,
   get_compactions, get_name as get_agent_name, get_path, get_structure,
@@ -9,7 +9,9 @@ import dream_agent/agent.{
 }
 import dream_agent/compaction.{validate_compactions}
 import dream_agent/error.{type AgentError}
-import dream_agent/failure.{DuplicateAgentName, DuplicateProvider}
+import dream_agent/failure.{
+  DuplicateAgentName, DuplicateProvider, DuplicateReviewPolicy,
+}
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/stages.{
@@ -28,6 +30,10 @@ import dream_agent/outcome.{
 import dream_agent/protection.{type Secrets, add_text, create_secrets}
 import dream_agent/provider.{
   type Model, type Provider, add_header_secrets, get_name,
+}
+import dream_agent/review.{
+  type AuthorityVersion, type ReviewCheck, type ReviewContext, type ReviewPolicy,
+  apply_policy, get_reference,
 }
 import dream_agent/tool.{type Tool}
 import dream_agent/topic.{
@@ -130,6 +136,7 @@ pub opaque type Config(services) {
     providers: List(Provider),
     offline: Bool,
     candidates: List(Candidate(services)),
+    reviews: List(ReviewPolicy(services)),
     teams: List(Team(services)),
     secrets: Secrets,
     defaults: Controls,
@@ -151,6 +158,7 @@ pub opaque type Registry(services) {
   Registry(
     providers: Dict(String, Provider),
     active: Dict(AgentRef, Pin),
+    reviews: Dict(ReviewPolicyRef, ReviewPolicy(services)),
     subscribers: Dict(MessageSource, List(Pin)),
     teams: Dict(Pin, List(TeamPlan)),
     definitions: Dict(Pin, Entry(services)),
@@ -315,7 +323,7 @@ pub fn add_stage(
 /// }
 /// ```
 pub fn create_config() -> Config(services) {
-  Config([], False, [], [], create_secrets(), create_controls())
+  Config([], False, [], [], [], create_secrets(), create_controls())
 }
 
 /// Start with the offline guard enabled. Add local fixtures with add_provider.
@@ -710,6 +718,7 @@ pub fn get_teams(lead: Pin, registry: Registry(services)) -> List(TeamPlan) {
 pub fn validate_config(
   config: Config(services),
 ) -> Result(Registry(services), Error(AgentError)) {
+  use reviews <- try(try_fold(config.reviews, new(), add_check))
   use providers <- try(try_fold(get_providers(config), new(), add_adapter))
   let index =
     Index(
@@ -717,6 +726,7 @@ pub fn validate_config(
       Registry(
         providers,
         new(),
+        reviews,
         new(),
         new(),
         new(),
@@ -1309,6 +1319,109 @@ pub fn require_controls(
 
 // Children and candidates are both accumulated in reverse insertion order.
 // Put children ahead of pending siblings in the order the harness added them.
+/// Add the exact version of a trusted review policy. Duplicate registrations
+/// fail configuration validation.
+///
+/// ### Register a policy and check its current version <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_policy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type ReviewPolicyRef}
+/// import dream_agent/config.{
+///   type Config, type Registry, add_review_policy, run_review_policy,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/review.{
+///   type AuthorityVersion, type ReviewCheck, type ReviewContext,
+///   create_review_policy,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn register(
+///   config: Config(services),
+///   reference: ReviewPolicyRef,
+///   check: fn(ReviewContext, services) -> Result(ReviewCheck, Error(AgentError)),
+/// ) -> Config(services) {
+///   config |> add_review_policy(create_review_policy(reference, check:))
+/// }
+///
+/// pub fn evaluate(
+///   registry: Registry(services),
+///   requirement: ReviewPolicyRef,
+///   context: ReviewContext,
+///   current: AuthorityVersion,
+///   services: services,
+/// ) -> Result(ReviewCheck, Error(AgentError)) {
+///   run_review_policy(
+///     requirement,
+///     context,
+///     current:,
+///     using: registry,
+///     with: services,
+///   )
+/// }
+/// ```
+pub fn add_review_policy(
+  config: Config(services),
+  policy: ReviewPolicy(services),
+) -> Config(services) {
+  Config(..config, reviews: [policy, ..config.reviews])
+}
+
+/// Resolve the requirement from the rule and check the authority version
+/// while holding the same scope through commit. Never accept a policy or
+/// authority version supplied by an incoming answer.
+///
+/// ### Register a policy and check its current version <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_policy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type ReviewPolicyRef}
+/// import dream_agent/config.{
+///   type Config, type Registry, add_review_policy, run_review_policy,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/review.{
+///   type AuthorityVersion, type ReviewCheck, type ReviewContext,
+///   create_review_policy,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn register(
+///   config: Config(services),
+///   reference: ReviewPolicyRef,
+///   check: fn(ReviewContext, services) -> Result(ReviewCheck, Error(AgentError)),
+/// ) -> Config(services) {
+///   config |> add_review_policy(create_review_policy(reference, check:))
+/// }
+///
+/// pub fn evaluate(
+///   registry: Registry(services),
+///   requirement: ReviewPolicyRef,
+///   context: ReviewContext,
+///   current: AuthorityVersion,
+///   services: services,
+/// ) -> Result(ReviewCheck, Error(AgentError)) {
+///   run_review_policy(
+///     requirement,
+///     context,
+///     current:,
+///     using: registry,
+///     with: services,
+///   )
+/// }
+/// ```
+pub fn run_review_policy(
+  reference: ReviewPolicyRef,
+  context: ReviewContext,
+  current current: AuthorityVersion,
+  using registry: Registry(services),
+  with services: services,
+) -> Result(ReviewCheck, Error(AgentError)) {
+  case get(registry.reviews, reference) {
+    Error(Nil) -> Error(create_error(DefinitionUnavailable))
+    Ok(policy) -> apply_policy(policy, context, current, services)
+  }
+}
+
 fn walk_registrations(
   pending: List(Registration(services)),
   candidates: List(Candidate(services)),
@@ -1392,6 +1505,17 @@ fn get_providers(config: Config(services)) -> List(Provider) {
   case config.offline {
     True -> map(registered, provider.set_offline)
     False -> registered
+  }
+}
+
+fn add_check(
+  checks: Dict(ReviewPolicyRef, ReviewPolicy(services)),
+  policy: ReviewPolicy(services),
+) -> Result(Dict(ReviewPolicyRef, ReviewPolicy(services)), Error(AgentError)) {
+  let reference = get_reference(policy)
+  case has_key(checks, reference) {
+    True -> Error(create_error(ConfigInvalid(DuplicateReviewPolicy(reference))))
+    False -> Ok(insert(checks, reference, policy))
   }
 }
 

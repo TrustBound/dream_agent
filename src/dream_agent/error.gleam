@@ -9,18 +9,18 @@ import dream_agent/failure.{
   ConnectionLost, CorrelationChanged, CredentialChanged,
   CredentialConnectionChanged, CredentialLoadCrashed, CredentialSendCrashed,
   DestinationNotWritten, DiscoveryConflict, DuplicateAgentName,
-  DuplicateProvider, DuplicateReviewSchedule, ExposedProbe, FolderNotRead,
-  FutureMigration, GrantBindingChanged, GrantScopesChanged, HiddenProbe,
-  InactivePolicy, InterfaceUnavailable, InvalidAuthorizationQuery,
-  InvalidAuthorizationResponse, InvalidChallenge, InvalidCopyCommand,
-  InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
-  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidIssuerLocation,
-  InvalidPacket, InvalidPublicationWindow, InvalidReadCapacity,
-  InvalidRecentCount, InvalidRegistryShutdown, InvalidRemoteValue,
-  InvalidRequest, InvalidResourceLocation, InvalidRestartCount,
-  InvalidRestartPeriod, InvalidTokenMeasurement, InvalidTokenResponse,
-  InvalidTokenThreshold, InvalidWarmDuration, MissingBrowserState,
-  MissingExecution, MissingFrontmatter, MissingRemoteReply,
+  DuplicateProvider, DuplicateReviewPolicy, DuplicateReviewSchedule,
+  ExposedProbe, FolderNotRead, FutureMigration, GrantBindingChanged,
+  GrantScopesChanged, HiddenProbe, InactivePolicy, InterfaceUnavailable,
+  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidChallenge,
+  InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
+  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
+  InvalidIssuerLocation, InvalidPacket, InvalidPublicationWindow,
+  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
+  InvalidRemoteValue, InvalidRequest, InvalidResourceLocation,
+  InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
+  InvalidTokenResponse, InvalidTokenThreshold, InvalidWarmDuration,
+  MissingBrowserState, MissingExecution, MissingFrontmatter, MissingRemoteReply,
   MissingSkillDescription, MissingSkillName, NonTextSkillDescription,
   NonTextSkillName, OperationDenied, OperationFailed, Overloaded,
   PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
@@ -252,6 +252,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Conflict("Duplicate provider name", error)
     StoredInputInvalid(_) -> Invalid("Invalid stored input", error)
     StoredOutputInvalid(_) -> Invalid("Invalid stored output", error)
+    ConfigInvalid(DuplicateReviewPolicy(_)) ->
+      Conflict("Duplicate review policy", error)
     ConfigInvalid(DuplicateReviewSchedule(_)) ->
       Conflict("Duplicate review schedule", error)
     ConfigInvalid(InvalidTokenThreshold(_)) ->
