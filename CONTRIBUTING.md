@@ -4,7 +4,7 @@ Read [AGENTS.md](AGENTS.md) and [STANDARDS.md](STANDARDS.md) before changing cod
 
 ## Checks
 
-On Linux run `python3 scripts/check-bubblewrap.py` with bubblewrap, a C compiler and static libc installed. CI runs this check as an ordinary user. It mounts a synthetic workspace and a fixed probe, keeps settings read-only and checks the writable directory after both a normal exit and a deliberate failure. An unavailable host fails the check. This verifies host behavior only. The managed backend still needs a supervised process and cancellation handling.
+On Linux run `python3 scripts/check-bubblewrap.py` with bubblewrap, a C compiler and static libc installed. CI runs this check as an ordinary user. It mounts a synthetic workspace and a fixed probe, keeps settings read-only and checks the writable directory after both a normal exit and a deliberate failure. The probe checks that no host network interface is visible. Before the failing exit a child locks the output file. The check observes both the launcher and the PID namespace process through a Linux process descriptor, then reacquires that lock before closing the control pipe or deleting the workspace. An unavailable host fails the check. This verifies host behavior only. The managed backend still needs a supervised process and cancellation handling.
 
 On macOS run `escript scripts/check-seatbelt.escript` to verify the host before working on the Seatbelt backend. The fixture copies synthetic files through an Erlang port, checks denied reads and writes and removes its workspace. It requires Apple’s private loader profile and sandbox-exec. An unsupported host fails this explicit check. Linux CI does not verify macOS isolation. This fixture does not run application commands.
 
