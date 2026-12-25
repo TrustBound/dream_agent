@@ -7616,3 +7616,43 @@ pub fn start_host(
 ```
 
 The trusted host port identifies the execution system and enforces the requested workspace, writable paths and controls. Linux requires bubblewrap and macOS requires Seatbelt. Return an error if the backend is unavailable. Report the effective profile from the running job so the session can reject substitutions. The port must stop descendants and release the workspace on teardown.
+
+### Register daily messages <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/daily_schedule.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{type Config, add_schedule, create_config}
+import dream_agent/error.{type AgentError}
+import dream_agent/schedule.{
+  daily_at, every_organization, one_organization, schedule,
+}
+import dream_agent/topic.{type Topic}
+import dream_errors.{type Error}
+import gleam/time/timestamp.{type Timestamp}
+
+pub fn build_digest(
+  channel: Topic(message),
+  digest: fn(Timestamp) -> message,
+  load: fn(services) -> Result(List(String), Error(AgentError)),
+  tenant: String,
+) -> Config(services) {
+  let daily =
+    schedule(
+      name: "digest",
+      to: channel,
+      message: digest,
+      for: every_organization(load),
+    )
+    |> daily_at(hour: 8, minute: 0)
+  let local =
+    schedule(
+      name: "evening",
+      to: channel,
+      message: digest,
+      for: one_organization(tenant),
+    )
+    |> daily_at(hour: 21, minute: 0)
+  create_config() |> add_schedule(daily) |> add_schedule(local)
+}
+```
+
+Use a named topic and select the organizations explicitly. Only a timed schedule can enter the registry. The final UTC time is checked by `validate_config`. Read `get_schedules` from the trusted dispatcher. Load current organizations for each tick and keep lookup failures distinct from empty results. Build with the stored planned time and message identity. Check current start authority when committing the tick. Registration starts no timers.

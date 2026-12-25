@@ -65,6 +65,7 @@ import dream_agent/review_test
 import dream_agent/rule_test
 import dream_agent/runtime_test
 import dream_agent/sandbox_test
+import dream_agent/schedule_test
 import dream_agent/schema_test.{reading}
 import dream_agent/scripted_loop_test
 import dream_agent/sharing_test
@@ -161,6 +162,7 @@ pub fn main() {
     sharing_test.tests(),
     skill_test.tests(),
     suspension_test.tests(),
+    schedule_test.tests(),
     timer_test.tests(),
     tool_test.tests(),
     disclosure_test.tests(),

@@ -188,6 +188,8 @@ pub type ConfigFault {
   InvalidTokenMeasurement(value: Int)
   /// No model or executable stage has been supplied.
   MissingExecution
+  /// The schedule must select a valid UTC time and a named topic.
+  ScheduleInvalid(name: String)
   /// Active display names must select a unique route.
   DuplicateAgentName(name: String)
   /// Two adapters have the same routing name.

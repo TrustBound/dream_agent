@@ -35,6 +35,8 @@ import dream_agent/review.{
   type AuthorityVersion, type ReviewCheck, type ReviewContext, type ReviewPolicy,
   apply_policy, get_reference,
 }
+import dream_agent/schedule.{type Schedule, type SchedulePlan, validate_schedule}
+
 import dream_agent/tool.{type Tool}
 import dream_agent/topic.{
   type MessageSource, type PayloadCodec, type Publication, type Source,
@@ -51,7 +53,7 @@ import gleam/list.{
   try_fold, try_map, unique,
 }
 import gleam/option.{type Option, None, Some, or}
-import gleam/result.{map_error, try}
+import gleam/result.{all, map_error, try}
 import gleam/set.{type Set, contains}
 
 /// A target bound by the exhaustive function for a declared classifier choice.
@@ -138,6 +140,7 @@ pub opaque type Config(services) {
     candidates: List(Candidate(services)),
     reviews: List(ReviewPolicy(services)),
     teams: List(Team(services)),
+    schedules: List(Result(SchedulePlan(services), Error(AgentError))),
     secrets: Secrets,
     defaults: Controls,
   )
@@ -161,6 +164,7 @@ pub opaque type Registry(services) {
     reviews: Dict(ReviewPolicyRef, ReviewPolicy(services)),
     subscribers: Dict(MessageSource, List(Pin)),
     teams: Dict(Pin, List(TeamPlan)),
+    schedules: List(SchedulePlan(services)),
     definitions: Dict(Pin, Entry(services)),
     secrets: Secrets,
     defaults: Controls,
@@ -323,7 +327,7 @@ pub fn add_stage(
 /// }
 /// ```
 pub fn create_config() -> Config(services) {
-  Config([], False, [], [], [], create_secrets(), create_controls())
+  Config([], False, [], [], [], [], create_secrets(), create_controls())
 }
 
 /// Start with the offline guard enabled. Add local fixtures with add_provider.
@@ -718,6 +722,7 @@ pub fn get_teams(lead: Pin, registry: Registry(services)) -> List(TeamPlan) {
 pub fn validate_config(
   config: Config(services),
 ) -> Result(Registry(services), Error(AgentError)) {
+  use schedules <- try(all(reverse(config.schedules)))
   use reviews <- try(try_fold(config.reviews, new(), add_check))
   use providers <- try(try_fold(get_providers(config), new(), add_adapter))
   let index =
@@ -729,6 +734,7 @@ pub fn validate_config(
         reviews,
         new(),
         new(),
+        schedules,
         new(),
         config.secrets,
         config.defaults,
@@ -741,6 +747,72 @@ pub fn validate_config(
     require_targets,
   ))
   build_teams(config, registry)
+}
+
+/// Register a timed message without invoking application code.
+///
+/// ### Register daily messages <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/daily_schedule.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{type Config, add_schedule, create_config}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/schedule.{
+///   daily_at, every_organization, one_organization, schedule,
+/// }
+/// import dream_agent/topic.{type Topic}
+/// import dream_errors.{type Error}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn build_digest(
+///   channel: Topic(message),
+///   digest: fn(Timestamp) -> message,
+///   load: fn(services) -> Result(List(String), Error(AgentError)),
+///   tenant: String,
+/// ) -> Config(services) {
+///   let daily =
+///     schedule(
+///       name: "digest",
+///       to: channel,
+///       message: digest,
+///       for: every_organization(load),
+///     )
+///     |> daily_at(hour: 8, minute: 0)
+///   let local =
+///     schedule(
+///       name: "evening",
+///       to: channel,
+///       message: digest,
+///       for: one_organization(tenant),
+///     )
+///     |> daily_at(hour: 21, minute: 0)
+///   create_config() |> add_schedule(daily) |> add_schedule(local)
+/// }
+/// ```
+pub fn add_schedule(
+  config: Config(services),
+  schedule: Schedule(services, message),
+) -> Config(services) {
+  Config(..config, schedules: [validate_schedule(schedule), ..config.schedules])
+}
+
+/// Read scheduled jobs in declaration order for the trusted dispatcher.
+///
+/// ### Inspect registered schedules <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_schedules.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{type Config, get_schedules, validate_config}
+/// import gleam/list.{map}
+/// import gleam/result
+///
+/// pub fn get_names(config: Config(services)) {
+///   use registry <- result.map(validate_config(config))
+///   map(get_schedules(registry), fn(plan) { plan.name })
+/// }
+/// ```
+pub fn get_schedules(
+  registry: Registry(services),
+) -> List(SchedulePlan(services)) {
+  registry.schedules
 }
 
 /// Select the version for new work by the current stable reference.
