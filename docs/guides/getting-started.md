@@ -1974,6 +1974,34 @@ The model supplies the task. Resolve the parent and current actor through truste
 
 Admit the child under the same tree and controls, rechecking tools, instructions and audience. Use its own identity and journal for later actions. A mismatched branch, child, pin or inherited session order prevents execution. Preserve the original evidence. Return checked final text or a model-safe failure. A failure after the fork commits does not erase the branch.
 
+Use a trusted timer configured by the harness. Supply a fresh transaction
+and an observation time on each tick. Export only the applied measurements
+after commit. Keep authorization errors and review requests private.
+Unregister the source during shutdown before stopping the runtime.
+
+### Register and release a measurement source <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/metric_source.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/runtime.{
+  type MetricSource, type MetricTimer, type Runtime, start_metrics, stop_metrics,
+}
+
+pub fn register_source(
+  runtime: Runtime(services),
+  timer: MetricTimer(transaction, handle, problem),
+  operator: Principal,
+) -> Result(MetricSource(handle, problem), problem) {
+  start_metrics(runtime, timer, by: operator)
+}
+
+pub fn release_source(
+  source: MetricSource(handle, problem),
+) -> Result(Nil, problem) {
+  stop_metrics(source)
+}
+```
+
 ### Read private worker measurements <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/live_snapshot.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
