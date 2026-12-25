@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Verify driver parity while retaining manual control over dispatch.
+
 - Resume observations from the original version without processing pending inputs.
 
 - Check the winning receipt and disposition together after capacity returns.

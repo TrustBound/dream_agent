@@ -518,6 +518,62 @@ pub fn tests() -> TestSuite {
         "Expected the operation to preserve the execution coordinates across reconstruction",
       )
     }),
+    it(
+      "preserve tool work across local, explicit and worker-driven steps",
+      fn() {
+        // Arrange
+        let response =
+          create_tool_reply(
+            name: "calc",
+            arguments: int(42),
+            call_id: "p",
+            message_id: "request",
+            usage: receipt().response.usage,
+          )
+        let entry =
+          Primary(Settled(
+            key(),
+            attempt(),
+            ModelReceived([], ModelReceipt(..receipt(), response:)),
+          ))
+        let state = initial()
+        let assert Ok(NeedModel(request)) = get_plan(state)
+        let assert Ok(local) =
+          apply_reply(state, create_reply(request, result: Ok(response)))
+        // Act
+        let assert Ok(Advanced(manual_id, manual)) =
+          managed_step(
+            initial(),
+            fn(_) { Ok(entry) },
+            key().scope,
+            settings(),
+            shape(1),
+          )
+        let assert Ok(Advanced(worker_id, worker)) =
+          managed_task(
+            initial(),
+            fn(_) { Ok(entry) },
+            new_subject(),
+            key().scope,
+            settings(),
+            shape(1),
+          )
+        let actual = #(
+          #(manual_id, tool_trace(manual)),
+          #(worker_id, tool_trace(worker)),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          #(attempt_id(), tool_trace(local)),
+          #(attempt_id(), tool_trace(local)),
+        ))
+        |> or_fail_with(
+          "Every driver should expose the same next tool call at the same position",
+        )
+      },
+    ),
     it("advance only one transition when the response requests a tool", fn() {
       // Arrange
       let response =
@@ -1181,4 +1237,9 @@ fn gate_probe() -> ModelEntry(Nil, String) {
       fn(_, _, _) { panic as "Unexpected settlement" },
     )
   Vacant(attempt_id(), model, admission, new_subject())
+}
+
+fn tool_trace(state) {
+  let assert Ok(NeedTools(batch)) = get_plan(state)
+  #(step_position(batch), get_request_input(batch))
 }

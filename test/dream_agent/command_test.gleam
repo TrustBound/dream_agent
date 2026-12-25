@@ -2396,6 +2396,29 @@ pub fn tests() -> TestSuite {
         "Expected the operation to return the automatic ID after acceptance",
       )
     }),
+    it("preserve the same committed pause across both public drivers", fn() {
+      // Arrange
+      let store =
+        RunStore(..commands(manual()), advance: fn(snapshot, expected, person) {
+          observe(snapshot, expected, OnPauseOrFinish, person)
+        })
+      // Act
+      let assert Ok(explicit) = manual_run(request(), store, by: caller())
+      let assert Ok(driven) =
+        pause_run(request(), commands(automatic()), by: caller())
+      let actual = #(
+        explicit.driver,
+        driven.driver,
+        Run(..explicit, driver: driven.driver),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Manual, Automatic, driven))
+      |> or_fail_with(
+        "The caller keeps the selected driver across the same committed transition",
+      )
+    }),
     it("observe the first pause through the convenience call", fn() {
       // Act
       let actual = pause_run(request(), commands(automatic()), by: caller())
