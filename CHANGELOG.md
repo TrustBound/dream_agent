@@ -8,6 +8,7 @@
 
 ### Added
 
+- Install migration 48 to preserve the active session speaker during handoff and resolve it under current caller authority.
 - Install migration 47 and update dispatch writers together. Supply the original worker and generation on new dispatches and recheck ownership after child admission.
 - Install migration 46 to complete a run under the current tree claim and roll back stale journal work.
 - Install migration 45 to record acceptance and processing positions independently for each session.
