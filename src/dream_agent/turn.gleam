@@ -10,6 +10,7 @@ import dream_agent/agent.{
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
+import dream_agent/failure.{type SchemaFault, InvalidCorrectionCount}
 import dream_agent/guardrail.{InputText, OutputText}
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract}
@@ -23,7 +24,8 @@ import dream_agent/message.{
   AssistantText, ToolResultMessage, ToolUse, UserMessage, UserText,
 }
 import dream_agent/outcome.{
-  type ReplyMismatch, IncompatibleAnswer, InvalidStepReply, InvalidToolResults,
+  type Outcome, type ReplyMismatch, AnswerInvalid, ConfigInvalid,
+  IncompatibleAnswer, InvalidStepReply, InvalidToolResults, OutputInvalid,
   WrongBranch, WrongExecution, WrongStep,
 }
 import dream_agent/provider.{
@@ -31,7 +33,7 @@ import dream_agent/provider.{
   EndOfTurn, StableInstructions, ToolUseRequested,
 }
 import dream_agent/schema.{type Schema, parse_input, schema_to_json}
-import dream_errors.{type Error}
+import dream_errors.{type Error, Invalid}
 import gleam/dict.{type Dict, from_list, get}
 import gleam/erlang/reference.{type Reference, new}
 import gleam/function.{identity}
@@ -41,6 +43,25 @@ import gleam/list.{append, filter_map, length, map, try_map, unique}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map as map_result, try}
 import gleam/string.{concat}
+
+/// A private turn with an explicit allowance for schema corrections.
+pub opaque type CheckedTurn(services, output) {
+  /// Carry the same policy through tool observations and corrected answers.
+  CheckedTurn(
+    state: State(services, output),
+    remaining: Int,
+    rejected: Int,
+    feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+  )
+}
+
+/// An updated turn or a terminal failure with private diagnostics.
+pub type CheckedStep(services, output) {
+  /// Inspect the next plan, including any successfully typed output.
+  NextTurn(turn: CheckedTurn(services, output))
+  /// Persist only the outcome in public execution status.
+  InvalidOutput(outcome: Outcome, fault: SchemaFault)
+}
 
 /// An immutable local snapshot. The caller owns execution and persistence.
 pub opaque type State(services, output) {
@@ -492,6 +513,154 @@ pub fn get_child(
         ),
       )
     _ -> Error(create_mismatch(WrongStep))
+  }
+}
+
+/// Count additional model answers. Zero still validates the initial reply.
+/// Feedback must be pure and return only text cleared for model input.
+///
+/// ### Check a reply with an explicit correction count <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/failure.{type SchemaFault}
+/// import dream_agent/turn.{
+///   type CheckedStep, type Plan, type Reply, type State, apply_checked_reply,
+///   create_checked_turn, get_checked_plan,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn check_answer(
+///   state: State(services, output),
+///   corrections: Int,
+///   feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+///   answer: fn(Plan(output)) -> Reply,
+/// ) -> Result(CheckedStep(services, output), Error(AgentError)) {
+///   use turn <- try(create_checked_turn(state, corrections:, feedback:))
+///   use plan <- try(get_checked_plan(turn))
+///   apply_checked_reply(turn, answer(plan))
+/// }
+/// ```
+pub fn create_checked_turn(
+  state: State(services, output),
+  corrections count: Int,
+  feedback feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+) -> Result(CheckedTurn(services, output), Error(AgentError)) {
+  case count < 0 {
+    True ->
+      Error(
+        agent_error_to_dream_error(AgentError(
+          None,
+          None,
+          ConfigInvalid(InvalidCorrectionCount(count)),
+        )),
+      )
+    False -> Ok(CheckedTurn(state, count, 0, feedback))
+  }
+}
+
+/// Inspect the current plan without consuming a correction.
+///
+/// ### Check a reply with an explicit correction count <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/failure.{type SchemaFault}
+/// import dream_agent/turn.{
+///   type CheckedStep, type Plan, type Reply, type State, apply_checked_reply,
+///   create_checked_turn, get_checked_plan,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn check_answer(
+///   state: State(services, output),
+///   corrections: Int,
+///   feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+///   answer: fn(Plan(output)) -> Reply,
+/// ) -> Result(CheckedStep(services, output), Error(AgentError)) {
+///   use turn <- try(create_checked_turn(state, corrections:, feedback:))
+///   use plan <- try(get_checked_plan(turn))
+///   apply_checked_reply(turn, answer(plan))
+/// }
+/// ```
+pub fn get_checked_plan(
+  turn: CheckedTurn(services, output),
+) -> Result(Plan(output), Error(AgentError)) {
+  get_plan(turn.state)
+}
+
+/// Apply a reply once. Only a schema fault in a returned model answer can
+/// request another model call. The harness still authorizes every request.
+///
+/// ### Check a reply with an explicit correction count <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/failure.{type SchemaFault}
+/// import dream_agent/turn.{
+///   type CheckedStep, type Plan, type Reply, type State, apply_checked_reply,
+///   create_checked_turn, get_checked_plan,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn check_answer(
+///   state: State(services, output),
+///   corrections: Int,
+///   feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+///   answer: fn(Plan(output)) -> Reply,
+/// ) -> Result(CheckedStep(services, output), Error(AgentError)) {
+///   use turn <- try(create_checked_turn(state, corrections:, feedback:))
+///   use plan <- try(get_checked_plan(turn))
+///   apply_checked_reply(turn, answer(plan))
+/// }
+/// ```
+pub fn apply_checked_reply(
+  turn: CheckedTurn(services, output),
+  reply: Reply,
+) -> Result(CheckedStep(services, output), Error(AgentError)) {
+  case apply_reply(turn.state, reply) {
+    Ok(next) -> Ok(NextTurn(CheckedTurn(..turn, state: next)))
+    Error(problem) -> validate_correction(turn, reply, problem)
+  }
+}
+
+fn validate_correction(
+  turn: CheckedTurn(services, output),
+  reply: Reply,
+  problem: Error(AgentError),
+) -> Result(CheckedStep(services, output), Error(AgentError)) {
+  case turn.state, reply.result, problem {
+    Pending(model),
+      Ok(ModelAnswer(_)),
+      Invalid(_, AgentError(_, _, AnswerInvalid(fault)))
+    -> build_correction(turn, model, fault)
+    _, _, _ -> Error(problem)
+  }
+}
+
+fn build_correction(
+  turn: CheckedTurn(services, output),
+  model: Turn(output),
+  fault: SchemaFault,
+) -> Result(CheckedStep(services, output), Error(AgentError)) {
+  let attempts = turn.rejected + 1
+  case turn.remaining {
+    0 -> Ok(InvalidOutput(OutputInvalid(attempts), fault))
+    remaining -> {
+      use hint <- try(turn.feedback(fault))
+      let next = create_successor(model, UserMessage([UserText(hint)]), [])
+      Ok(NextTurn(
+        CheckedTurn(
+          ..turn,
+          state: next,
+          remaining: remaining - 1,
+          rejected: attempts,
+        ),
+      ))
+    }
   }
 }
 

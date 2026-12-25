@@ -1,12 +1,15 @@
 //// Inspect work and submit values without a runtime or live integration.
 
 import dream_agent/agent.{
-  add_tool, agent, input, instructions, model, parse_output,
+  type Agent, add_tool, agent, input, instructions, model, output, parse_output,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/failure.{MissingExecution, Overloaded}
+import dream_agent/failure.{
+  type SchemaFault as Fault, Field, Index, InvalidCorrectionCount,
+  MissingExecution, MissingField, Overloaded, SchemaFault,
+}
 import dream_agent/message.{
   type ToolResult, AssistantMessage, AssistantText, Cancelled, Denied, Failed,
   OutcomeUnknown, ProviderItem, Reasoning, ResultText, Succeeded, ToolResult,
@@ -14,19 +17,24 @@ import dream_agent/message.{
 }
 import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
-  type ReplyMismatch, ConfigInvalid, IncompatibleAnswer, InvalidStepReply,
-  InvalidToolResults, ProviderFailed, WrongBranch, WrongExecution, WrongStep,
+  type ReplyMismatch, AnswerInvalid, ConfigInvalid, IncompatibleAnswer,
+  InvalidStepReply, InvalidToolResults, OutputInvalid, ProviderFailed,
+  WrongBranch, WrongExecution, WrongStep,
 }
 import dream_agent/provider.{
   type ModelResponse, ContextFull, Model, ModelOptions, ModelRefused,
   ModelResponse, OutputTokensReached, PausedByProvider, StableInstructions,
   ToolDefinition, ToolUseRequested,
 }
-import dream_agent/schema.{schema_to_json, string_schema}
+import dream_agent/schema.{
+  type Schema, build_schema, field, integer_schema, list_schema, schema_to_json,
+  string_schema,
+}
 import dream_agent/turn.{
-  type ModelWork, type Reply, type State, ModelWork, NeedModel, NeedTools,
-  Produced, ToolBatch, ToolBatchResult, ToolProposal, apply_reply, create_reply,
-  create_state, get_plan, get_request_input,
+  type ModelWork, type Plan, type Reply, type State, InvalidOutput, ModelWork,
+  NeedModel, NeedTools, NextTurn, Produced, ToolBatch, ToolBatchResult,
+  ToolProposal, apply_checked_reply, apply_reply, create_checked_turn,
+  create_reply, create_state, get_checked_plan, get_plan, get_request_input,
 }
 import dream_agent/usage.{Usage}
 import dream_errors.{type Error, Invalid}
@@ -38,6 +46,7 @@ import gleam/option.{None, Some}
 import snippets/advance.{advance}
 import snippets/assistant.{assistant}
 import snippets/calculator.{calculator}
+import snippets/check_answer.{check_answer}
 import snippets/echo_tool.{echo_tool}
 import snippets/first_plan.{first_plan}
 import snippets/inspect_work.{inspect_work}
@@ -398,6 +407,205 @@ pub fn tests() -> TestSuite {
         "Expected the operation to keep a provider refusal out of the output",
       )
     }),
+    it("keep the exact nested field path on an invalid output draft", fn() {
+      // Arrange
+      let definition = structured_example()
+      let state = create_state(definition, input: "amount", reference: "typed")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let reply = model_answer(request, text_answer("{\"items\":[{}]}"))
+
+      // Act
+      let assert Error(Invalid(_, AgentError(_, _, AnswerInvalid(fault)))) =
+        apply_reply(state, reply)
+
+      // Assert
+      fault
+      |> should
+      |> be_equal(SchemaFault(
+        [Field("items"), Index(0), Field("amount")],
+        MissingField,
+      ))
+      |> or_fail_with("Expected the missing amount in the first item")
+    }),
+    it("retain a malformed document as a private diagnostic", fn() {
+      // Arrange
+      let definition = structured_example()
+      let state = create_state(definition, input: "amount", reference: "typed")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let assert Error(expected) = parse_output(definition, "{")
+
+      // Act
+      let actual = apply_reply(state, model_answer(request, text_answer("{")))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(expected))
+      |> or_fail_with("Expected the schema reader's original JSON fault")
+    }),
+    it("use the same nested schema for the request and checked reply", fn() {
+      // Arrange
+      let state =
+        create_state(structured_example(), input: "amount", reference: "typed")
+      let assert Ok(NeedModel(request)) = get_plan(state)
+      let assert Some(sent) = get_request_input(request).output
+      let assert Ok(expected) = schema_to_json(item_totals())
+      let reply =
+        model_answer(request, text_answer("{\"items\":[{\"amount\":42}]}"))
+
+      // Act
+      let actual = advance(state, reply)
+
+      // Assert
+      #(to_string(sent), actual)
+      |> should
+      |> be_equal(#(to_string(expected), Ok(Produced([42]))))
+      |> or_fail_with(
+        "Expected an integer list checked with the requested schema",
+      )
+    }),
+    it("reject negative corrections before planning a call", fn() {
+      // Arrange
+      let state = totals_state()
+
+      // Act
+      let assert Error(Invalid(_, cause)) =
+        create_checked_turn(state, corrections: -1, feedback: private_hint)
+
+      // Assert
+      cause.reason
+      |> should
+      |> be_equal(ConfigInvalid(InvalidCorrectionCount(-1)))
+      |> or_fail_with("Expected a typed configuration error")
+    }),
+    it("stop on the first malformed draft with zero corrections", fn() {
+      // Arrange
+      let state = totals_state()
+      let assert Ok(turn) =
+        create_checked_turn(state, corrections: 0, feedback: private_hint)
+      let assert Ok(NeedModel(request)) = get_checked_plan(turn)
+      let assert Error(Invalid(_, AgentError(_, _, AnswerInvalid(expected)))) =
+        parse_output(structured_example(), "{")
+
+      // Act
+      let assert Ok(InvalidOutput(outcome, fault)) =
+        apply_checked_reply(turn, model_answer(request, text_answer("{")))
+
+      // Assert
+      #(outcome, fault)
+      |> should
+      |> be_equal(#(OutputInvalid(1), expected))
+      |> or_fail_with("Expected the initial answer and its private diagnostic")
+    }),
+    it(
+      "send only approved feedback and leave the invalid draft out of the plan",
+      fn() {
+        // Arrange
+        let state = totals_state()
+
+        // Act
+        let assert Ok(NextTurn(next)) =
+          check_answer(state, 1, private_hint, missing_amount)
+        let assert Ok(NeedModel(request)) = get_checked_plan(next)
+
+        // Assert
+        get_request_input(request).messages
+        |> should
+        |> be_equal([
+          UserMessage([UserText("amount")]),
+          UserMessage([UserText("Supply the first amount")]),
+        ])
+        |> or_fail_with("Expected safe feedback without a draft")
+      },
+    ),
+    it("produce a checked value on the last permitted correction", fn() {
+      // Arrange
+      let assert Ok(NextTurn(next)) =
+        check_answer(totals_state(), 1, private_hint, missing_amount)
+      let assert Ok(NeedModel(request)) = get_checked_plan(next)
+      let reply =
+        model_answer(request, text_answer("{\"items\":[{\"amount\":42}]}"))
+
+      // Act
+      let assert Ok(NextTurn(done)) = apply_checked_reply(next, reply)
+
+      // Assert
+      get_checked_plan(done)
+      |> should
+      |> be_equal(Ok(Produced([42])))
+      |> or_fail_with(
+        "Expected the original schema to validate the corrected answer",
+      )
+    }),
+    it(
+      "stop after the configured corrections and count the original answer",
+      fn() {
+        // Arrange
+        let assert Ok(NextTurn(next)) =
+          check_answer(totals_state(), 1, private_hint, missing_amount)
+        let assert Ok(plan) = get_checked_plan(next)
+
+        // Act
+        let assert Ok(InvalidOutput(outcome, _)) =
+          apply_checked_reply(next, missing_amount(plan))
+
+        // Assert
+        outcome
+        |> should
+        |> be_equal(OutputInvalid(2))
+        |> or_fail_with("Expected one initial answer and one correction")
+      },
+    ),
+    it("preserve a feedback refusal without sending a draft", fn() {
+      // Arrange
+      let assert Ok(turn) =
+        create_checked_turn(
+          totals_state(),
+          corrections: 1,
+          feedback: private_hint,
+        )
+      let assert Ok(NeedModel(request)) = get_checked_plan(turn)
+
+      // Act
+      let actual =
+        apply_checked_reply(turn, model_answer(request, text_answer("{")))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(IncompatibleAnswer)))
+      |> or_fail_with("Expected the feedback error to stop correction")
+    }),
+    it(
+      "preserve a provider failure even if its cause resembles a schema fault",
+      fn() {
+        // Arrange
+        let assert Ok(turn) =
+          create_checked_turn(
+            totals_state(),
+            corrections: 1,
+            feedback: private_hint,
+          )
+        let assert Ok(NeedModel(request)) = get_checked_plan(turn)
+        let assert Error(problem) =
+          parse_output(structured_example(), "{\"items\":[{}]}")
+
+        // Act
+        let actual =
+          apply_checked_reply(
+            turn,
+            create_reply(request, result: Error(problem)),
+          )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem))
+        |> or_fail_with(
+          "Expected only a returned model answer to request correction",
+        )
+      },
+    ),
     it("read the final value using the typed output schema", fn() {
       // Arrange
       let definition = calculator(scripted_model())
@@ -1057,4 +1265,38 @@ fn first_result() -> ToolResult {
 
 fn second_result() -> ToolResult {
   ToolResult("b", "greet", [ResultText("Not available")], Failed)
+}
+
+fn structured_example() -> Agent(Nil, String, List(Int)) {
+  agent(name: "totals")
+  |> model(scripted_model())
+  |> input(fn(value) { value })
+  |> output(item_totals())
+}
+
+fn item_totals() -> Schema(List(Int)) {
+  use values <- field("items", list_schema(item_amount()), "Items")
+  build_schema(values)
+}
+
+fn item_amount() -> Schema(Int) {
+  use amount <- field("amount", integer_schema(), "Amount")
+  build_schema(amount)
+}
+
+fn private_hint(fault: Fault) -> Result(String, Error(AgentError)) {
+  case fault {
+    SchemaFault([Field("items"), Index(0), Field("amount")], MissingField) ->
+      Ok("Supply the first amount")
+    _ -> Error(mismatch(IncompatibleAnswer))
+  }
+}
+
+fn missing_amount(plan: Plan(List(Int))) -> Reply {
+  let assert NeedModel(request) = plan
+  model_answer(request, text_answer("{\"items\":[{}]}"))
+}
+
+fn totals_state() -> State(Nil, List(Int)) {
+  create_state(structured_example(), input: "amount", reference: "typed")
 }

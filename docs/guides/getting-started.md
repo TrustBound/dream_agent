@@ -864,6 +864,36 @@ pub fn advance(
 
 Inspect the provider stop reason in the harness. A complete turn combines the assistant text in order and passes it to the agent’s output reader. A tool request exposes the proposals in order, with the available declarations. Keep reasoning and provider-specific data out of the final value. Refusals, paused or incomplete generations and inconsistent stop reasons cannot produce a final value. Handle them in the harness. Submitting one as a complete answer returns `IncompatibleAnswer`. A provider error supplied through `create_reply` retains its original typed cause. A local request key changes on every transition, including separate branches from one state.
 
+For structured model output, the same schema describes the request and reads the answer. To enable correction, create a checked turn before dispatch and supply an explicit count of additional answers. Zero validates only the initial answer. A negative count fails before planning. Keep the returned turn across calls so that tools and repeated inspections do not replenish the allowance.
+
+### Check a reply with an explicit correction count <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/failure.{type SchemaFault}
+import dream_agent/turn.{
+  type CheckedStep, type Plan, type Reply, type State, apply_checked_reply,
+  create_checked_turn, get_checked_plan,
+}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn check_answer(
+  state: State(services, output),
+  corrections: Int,
+  feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+  answer: fn(Plan(output)) -> Reply,
+) -> Result(CheckedStep(services, output), Error(AgentError)) {
+  use turn <- try(create_checked_turn(state, corrections:, feedback:))
+  use plan <- try(get_checked_plan(turn))
+  apply_checked_reply(turn, answer(plan))
+}
+```
+
+Use `get_checked_plan` after each `NextTurn`. Recheck access, budgets, input safety and cancellation for every model call. Supply a pure feedback function that selects safe guidance from the field path and fault. Treat unknown field names and parser diagnostics as untrusted. The correction plan keeps the original schema and adds only the returned guidance. It excludes the invalid draft. Return an error to withhold feedback.
+
+On `InvalidOutput`, persist the `OutputInvalid` outcome with the number of answers including the initial one. Keep the fault private. Publish only the authorized execution summary. A transport failure, guardrail refusal or mismatched reply stays an error. Plain `apply_reply` retains its original validation behavior.
+
 Answer every proposal exactly once with its call ID and tool name. Include refusals, failures, cancellations and unknown outcomes as individual results. The transition checks the complete set before building a new model request. It restores proposal order and retains the assistant message that requested the batch. A missing, duplicate or foreign result returns `InvalidToolResults` and leaves the batch pending. The harness still owns authorization, dispatch and any external reconciliation.
 
 A harness can prepare a standalone stage or a suspended question. Resolve the stage operation and schema together from your versioned registry. The state retains that schema in memory. Check the result against the request's definition version, step key and schema by calling `apply_reply`. A different version or key returns `IncompatibleAnswer`. Invalid data retains the typed schema fault. Rebuilding a state creates a new local identity. For input, derive the displayed schema and reader from the same typed definition. A successful answer supplies data only. Check permission separately before invoking a tool.
