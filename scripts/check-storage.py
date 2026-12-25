@@ -1071,6 +1071,43 @@ def check_input_race(psql, env, support):
                      f"SELECT pg_temp.verify({last}=3,'allocate after the committed predecessor');")
 
 
+def check_completion_race(psql, env, support):
+    connection = support + (ROOT / "test/sql/batch_support.sql").read_text() + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        CREATE TEMP TABLE buffered AS SELECT
+          pg_temp.batch_finish('red',36000,1,1,36100,36004) AS model,
+          ROW('red',pg_temp.id(36000),pg_temp.id(3031),1,2,pg_temp.id(36005),
+              '{}','{}','{}','{}')::agent_batch_finish AS terminal;
+    """
+    # The original connection buffers before takeover, then waits on
+    # the uncommitted replacement and must see generation two on release.
+    first = """
+        BEGIN;
+        UPDATE agent_run_trees SET lease_until=clock_timestamp() WHERE root_run_id=pg_temp.id(36000);
+        SELECT (agent_claim_tree('red',pg_temp.id(36000),pg_temp.id(3031),9007199254740993)).generation=2;
+    """
+    second = """
+        SELECT pg_temp.reject($q$SELECT agent_flush_journal('{}',ARRAY[(SELECT model FROM buffered)])$q$,'55000');
+        SELECT pg_temp.reject($q$SELECT agent_complete_run((SELECT terminal FROM buffered),
+          pg_temp.id(36002),pg_temp.id(36006))$q$,'55000');
+    """
+    options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with subprocess.Popen(psql, **options) as waiting, subprocess.Popen(psql, **options) as holder:
+        try:
+            pid = int(read_session(waiting, connection + "SELECT pg_backend_pid() FROM buffered;"))
+            if read_session(holder, connection + first) != "t":
+                raise SystemExit("The replacement failed to claim the buffered tree")
+            waiting.stdin.write(second)
+            waiting.stdin.close()
+            wait_for_blocked_session(holder, waiting, pid)
+            holder.stdin.write("COMMIT;\n")
+        finally:
+            holder.stdin.close()
+        if holder.wait() or waiting.wait():
+            raise SystemExit("The buffered worker failed to observe ownership transfer")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1140,6 +1177,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_claim_tree.sql").read_text())
     check_input_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_input_positions.sql").read_text())
+    check_completion_race(psql, env, support)
+    execute(support + (ROOT / "test/sql/batch_support.sql").read_text() + (ROOT / "test/sql/reload_complete_run.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
