@@ -7100,3 +7100,27 @@ pub fn wait_for_work(
   run_idle_worker(runtime, worker, committed, driver)
 }
 ```
+
+Check [on-demand compaction support](https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand) for the selected model before sending a separate summary request. Use the same system and tools. Supply the output token setting and response delivery explicitly. Anthropic rejects a reply format on this operation. Choose `RejectSchema` to report an incompatible request or `OmitSchemaForSummary` to leave the format out of this call alone. Normal turns keep the original format. Correlate the complete response with this exact authorized history before calling `parse_compaction`. For streamed delivery the harness assembles the response. Keep the original history if no signed summary arrives.
+
+### Prepare an on-demand summary <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/request_summary.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/anthropic.{
+  type CompactionRequest, type SummaryDelivery, type SummarySchema,
+  serialize_compaction,
+}
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/history.{type History}
+import dream_agent/message.{type Message}
+import dream_agent/provider.{type ModelRequest}
+
+pub fn request_summary(
+  view: History,
+  prepare: fn(List(Message)) -> ModelRequest,
+  delivery: SummaryDelivery,
+  schema: SummarySchema,
+) -> Result(CompactionRequest, ProviderFailure) {
+  serialize_compaction(view, prepare, delivery:, schema:)
+}
+```

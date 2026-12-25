@@ -2,7 +2,8 @@
 //// performs no network operation and grants no authority to invoke a tool.
 
 import dream_agent/failure.{
-  type ProviderFailure, InvalidProviderData, StateMismatch,
+  type ProviderFailure, InvalidProviderData, InvalidRequest, StateMismatch,
+  UnsupportedOutput,
 }
 import dream_agent/history.{
   type Entry, type History, type Source, Derived, PrivateItem, Reply, Sourced,
@@ -10,7 +11,7 @@ import dream_agent/history.{
 }
 import dream_agent/internal/anthropic/binding.{Direct, get_provider_name}
 import dream_agent/internal/anthropic/request.{
-  serialize_body, serialize_followup,
+  serialize_body, serialize_followup, serialize_summary,
 }
 import dream_agent/internal/anthropic/response.{
   type State, apply_event, create_state,
@@ -21,15 +22,15 @@ import dream_agent/message.{
 }
 import dream_agent/provider.{
   type EventStream, type Model, type ModelEvent, type ModelRequest,
-  type ModelResponse, Model, ModelOptions, apply_chunk, create_event_stream,
-  get_stream_result,
+  type ModelResponse, Model, ModelOptions, ModelRequest, apply_chunk,
+  create_event_stream, get_stream_result,
 }
 import gleam/dynamic/decode.{
   type Decoder, failure, field, int, list, string, success, then,
 }
 import gleam/erlang/process.{type Subject}
 import gleam/json.{type Json, object, parse, to_string}
-import gleam/option.{type Option, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result.{map, map_error, try}
 
 /// One provider observation. A context edit changes no local history or usage.
@@ -45,6 +46,29 @@ pub type ContextEdit {
 pub type CompactionReceipt {
   /// The response ID never grants access to a summary.
   CompactionReceipt(id: String, entry: Entry, usage: Json)
+}
+
+/// Anthropic rejects structured reply formats on summary calls.
+pub type SummarySchema {
+  /// Return UnsupportedOutput if the prepared turn includes a format.
+  RejectSchema
+  /// Omit the format from this summary only. Keep other settings intact.
+  OmitSchemaForSummary
+}
+
+/// Select how the caller will receive the separate summary.
+pub type SummaryDelivery {
+  /// Pass the complete response to parse_compaction.
+  BufferedSummary
+  /// The caller assembles the provider events into the complete response.
+  StreamedSummary
+}
+
+/// Private request for the direct Messages API. Store source provenance
+/// separately. Never use the request body as a public progress message.
+pub type CompactionRequest {
+  /// The beta header accompanies the request and its subsequent continuations.
+  CompactionRequest(header: #(String, String), body: String)
 }
 
 /// A private streaming body with its required beta header.
@@ -344,6 +368,84 @@ pub fn serialize_continuation(
       use body <- try(serialize_followup(request, block))
       Ok(Continuation(#("anthropic-beta", "compact-2026-09-04"), body))
     }
+  }
+}
+
+/// Prepare a separate summary using the current authorized view. Preserve
+/// the model, tools, instructions, effort and caller-supplied token setting.
+/// Verify model support before dispatch. Bind the reply to this exact view.
+///
+/// ### Prepare an on-demand summary <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/request_summary.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/anthropic.{
+///   type CompactionRequest, type SummaryDelivery, type SummarySchema,
+///   serialize_compaction,
+/// }
+/// import dream_agent/failure.{type ProviderFailure}
+/// import dream_agent/history.{type History}
+/// import dream_agent/message.{type Message}
+/// import dream_agent/provider.{type ModelRequest}
+///
+/// pub fn request_summary(
+///   view: History,
+///   prepare: fn(List(Message)) -> ModelRequest,
+///   delivery: SummaryDelivery,
+///   schema: SummarySchema,
+/// ) -> Result(CompactionRequest, ProviderFailure) {
+///   serialize_compaction(view, prepare, delivery:, schema:)
+/// }
+/// ```
+pub fn serialize_compaction(
+  history: History,
+  prepare: fn(List(Message)) -> ModelRequest,
+  delivery delivery: SummaryDelivery,
+  schema schema: SummarySchema,
+) -> Result(CompactionRequest, ProviderFailure) {
+  use #(previous, messages) <- try(load_summary_input(history))
+  let request = prepare(messages)
+  case request.messages == messages {
+    False -> Error(StateMismatch)
+    True -> build_summary_request(request, previous, delivery, schema)
+  }
+}
+
+fn load_summary_input(
+  history: History,
+) -> Result(#(List(Json), List(Message)), ProviderFailure) {
+  let entries = get_entries(history)
+  let messages = get_messages(history)
+  case entries {
+    [Reply(Derived(_, _), [Sourced(_, PrivateItem(_))]), ..] -> {
+      use #(block, rest) <- try(load_summary(entries, messages))
+      Ok(#([block], rest))
+    }
+    _ -> Ok(#([], messages))
+  }
+}
+
+fn build_summary_request(
+  request: ModelRequest,
+  previous: List(Json),
+  delivery: SummaryDelivery,
+  schema: SummarySchema,
+) -> Result(CompactionRequest, ProviderFailure) {
+  use prepared <- try(apply_summary_schema(request, schema))
+  use body <- try(serialize_summary(
+    prepared,
+    delivery == StreamedSummary,
+    previous,
+  ))
+  Ok(CompactionRequest(#("anthropic-beta", "compact-2026-09-04"), body))
+}
+
+fn apply_summary_schema(
+  request: ModelRequest,
+  schema: SummarySchema,
+) -> Result(ModelRequest, ProviderFailure) {
+  case request.output, schema {
+    Some(_), RejectSchema -> Error(InvalidRequest(UnsupportedOutput))
+    _, _ -> Ok(ModelRequest(..request, output: None))
   }
 }
 

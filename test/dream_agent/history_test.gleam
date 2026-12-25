@@ -6,9 +6,14 @@ import dream_access.{
   NoAudience, OwnedRows, Principal, SharedAccess, StandingInFor, allow,
   authorize_audience, create_agent_ref, owner, permission, role, rules,
 }
-import dream_agent/anthropic.{ClearedThinking, ClearedTools, serialize_request}
+import dream_agent/anthropic.{
+  BufferedSummary, ClearedThinking, ClearedTools, OmitSchemaForSummary,
+  RejectSchema, StreamedSummary, serialize_request,
+}
 import dream_agent/error.{type AgentError, AgentError}
-import dream_agent/failure.{InvalidProviderData, StateMismatch}
+import dream_agent/failure.{
+  InvalidProviderData, InvalidRequest, StateMismatch, UnsupportedOutput,
+}
 import dream_agent/history.{
   type Entry, type History, type Origin, type ReplyPart, type Selection,
   type Source, type Sourced, Derived, Exchange, Input, Original, PrivateItem,
@@ -36,6 +41,7 @@ import snippets/authorized_input.{authorized_input}
 import snippets/context_receipt.{read_edits, read_summary}
 import snippets/continue_summary.{continue_summary}
 import snippets/fallback_request.{fallback_request}
+import snippets/request_summary.{request_summary}
 
 type Operation {
   Read
@@ -43,6 +49,145 @@ type Operation {
 
 pub fn tests() -> TestSuite {
   describe("Journal input for the current audience", [
+    it("reject structured output before preparing the summary wire body", fn() {
+      // Arrange
+      let assert Ok(view) = shared_history()
+      let turn =
+        ModelRequest(..request(get_messages(view)), output: Some(object([])))
+      // Act
+      let actual =
+        request_summary(view, fn(_) { turn }, BufferedSummary, RejectSchema)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedOutput)))
+      |> or_fail_with("Expected an explicit incompatibility")
+    }),
+    it("omit only the summary format while preserving normal output", fn() {
+      // Arrange
+      let assert Ok(view) = shared_history()
+      let turn =
+        ModelRequest(..request(get_messages(view)), output: Some(object([])))
+      let assert Ok(normal) = serialize_request(turn)
+      // Act
+      let assert Ok(wire) =
+        request_summary(
+          view,
+          fn(_) { turn },
+          BufferedSummary,
+          OmitSchemaForSummary,
+        )
+      // Assert
+      #(
+        contains(normal, "json_schema"),
+        contains(wire.body, "json_schema"),
+        contains(wire.body, "medium"),
+      )
+      |> should
+      |> be_equal(#(True, False, True))
+      |> or_fail_with("Expected only the summary to omit the schema")
+    }),
+    it("compact the signed block and newer messages without older inputs", fn() {
+      // Arrange
+      let assert Ok(original) = shared_history()
+      let journal = source("summary")
+      let assert Ok(receipt) = read_summary(saved_summary(), original, journal)
+      let view =
+        continuation_view(receipt.entry, [journal, ..get_sources(original)])
+      // Act
+      let assert Ok(wire) =
+        request_summary(view, request, BufferedSummary, RejectSchema)
+      let assert Ok(#(prefix, suffix)) =
+        split_once(wire.body, "\"signature\":\"proof\"")
+      // Assert
+      #(
+        contains(prefix, "Question"),
+        contains(suffix, "follow up"),
+        contains(wire.body, "summarize"),
+      )
+      |> should
+      |> be_equal(#(False, True, True))
+      |> or_fail_with(
+        "Expected a reauthorized signed block before later history",
+      )
+    }),
+    it("request a buffered summary of exactly the authorized transcript", fn() {
+      // Arrange
+      let assert Ok(original) = shared_history()
+      let assert Ok(turn) = serialize_request(request(get_messages(original)))
+      let expected =
+        replace(
+          turn,
+          "\"stream\":true",
+          "\"stream\":false,\"compaction\":{\"type\":\"summarize\"}",
+        )
+      // Act
+      let assert Ok(wire) =
+        request_summary(original, request, BufferedSummary, RejectSchema)
+      // Assert
+      #(wire.header, wire.body, contains(wire.body, "summarize"))
+      |> should
+      |> be_equal(#(#("anthropic-beta", "compact-2026-09-04"), expected, True))
+      |> or_fail_with("Expected only the separate summary parameters to differ")
+    }),
+    it(
+      "preserve streamed summary delivery and exclude private routing data",
+      fn() {
+        // Arrange
+        let assert Ok(original) = shared_history()
+        // Act
+        let assert Ok(wire) =
+          request_summary(original, request, StreamedSummary, RejectSchema)
+        // Assert
+        #(
+          contains(wire.body, "\"stream\":true"),
+          contains(wire.body, "private-scope"),
+          contains(wire.body, "Question"),
+        )
+        |> should
+        |> be_equal(#(True, False, True))
+        |> or_fail_with(
+          "Expected an explicitly streamed summary without the private cache key",
+        )
+      },
+    ),
+    it("reject substituted messages before summarizing", fn() {
+      // Arrange
+      let assert Ok(original) = shared_history()
+      // Act
+      let actual =
+        request_summary(
+          original,
+          fn(_) { request([]) },
+          BufferedSummary,
+          RejectSchema,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(StateMismatch))
+      |> or_fail_with("Expected the exact projected messages")
+    }),
+    it("reject inherited provider state on a summary request", fn() {
+      // Arrange
+      let assert Ok(original) = shared_history()
+      let stale = ProviderState("other", "lab", "old-id", [])
+      // Act
+      let actual =
+        request_summary(
+          original,
+          fn(messages) { ModelRequest(..request(messages), state: Some(stale)) },
+          BufferedSummary,
+          RejectSchema,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(StateMismatch))
+      |> or_fail_with(
+        "Expected inherited state to remain outside the summary request",
+      )
+    }),
     it(
       "rebuild a fallback from portable shared evidence at the selected effort",
       fn() {
