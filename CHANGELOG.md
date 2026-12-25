@@ -78,6 +78,8 @@
 
 - Use `run_claim` to reserve capacity through commit and recover uncertain work claims without reusing a live reservation.
 
+- Install migration 61 to recover an exact work receipt after a lost acknowledgement.
+
 - Use `run_revision_step` to recover a writer draft from admitted feedback. Handle the new `Revising` position in workflow adapters.
 
 - Install migration 55 to start a writer revision once from admitted feedback. Grant trusted writers select and insert on `agent_writer_revisions`.

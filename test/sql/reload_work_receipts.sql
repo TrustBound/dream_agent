@@ -1,12 +1,32 @@
 BEGIN;
 SET LOCAL ROLE fixture_writer;
 SELECT agent_use_organization('blue');
+CREATE FUNCTION pg_temp.original_claim(transaction_id xid8) RETURNS agent_work_admission
+LANGUAGE sql AS $$
+  SELECT ROW(transaction_id,'red',pg_temp.id(40030),pg_temp.id(40000),pg_temp.id(40010),
+    pg_temp.id(40000),pg_temp.id(40002),0,pg_temp.id(40040),true)::agent_work_admission
+$$;
+SELECT pg_temp.verify(NOT EXISTS(SELECT FROM agent_load_work_receipt(
+  pg_temp.original_claim(:'original_transaction'::xid8))), 'hide exact receipt across organizations');
 SELECT pg_temp.verify(NOT EXISTS(SELECT FROM agent_work_receipts),'hide another tenant’s work receipts');
 COMMIT;
 
 BEGIN;
 SET LOCAL ROLE fixture_writer;
 SELECT agent_use_organization('red');
+SELECT pg_temp.verify((SELECT count(*)=1 AND bool_and(claimed_generation=1)
+  FROM agent_load_work_receipt(pg_temp.original_claim(:'original_transaction'::xid8))),
+  'recover only the original generation after takeover');
+WITH changed(patch) AS (VALUES
+  (jsonb_build_object('organization','blue')), (jsonb_build_object('worker',pg_temp.id(40031))),
+  (jsonb_build_object('capacity_ref',pg_temp.id(40041))), (jsonb_build_object('checked_in',pg_current_xact_id())),
+  (jsonb_build_object('trigger_id',pg_temp.id(40011))), (jsonb_build_object('target_id',pg_temp.id(40001))),
+  (jsonb_build_object('tree_id',pg_temp.id(40001))), (jsonb_build_object('run_version',pg_temp.id(40003))),
+  (jsonb_build_object('observed_generation',1)), (jsonb_build_object('eligible',false))
+)
+SELECT pg_temp.verify(NOT EXISTS(SELECT FROM changed CROSS JOIN LATERAL agent_load_work_receipt(
+  jsonb_populate_record(pg_temp.original_claim(:'original_transaction'::xid8),patch))),
+  'reject every mismatched admission field independently');
 SELECT pg_temp.verify((SELECT count(*)=2 FROM agent_work_receipts
   WHERE trigger_id=pg_temp.id(40010) AND target_id=pg_temp.id(40000))
   AND NOT EXISTS(SELECT FROM agent_work_receipts WHERE trigger_id=pg_temp.id(40011)),
