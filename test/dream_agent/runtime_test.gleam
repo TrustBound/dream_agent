@@ -38,13 +38,14 @@ import dream_agent/outcome.{
 import dream_agent/protection.{add_text, create_secrets}
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/runtime.{
-  type Activity, type DrainStore, type Isolation, type LiveAccess,
-  type RegistryShutdown, type RestartPolicy, type Runtime, type RuntimeConfig,
-  type RuntimeName, ApplyingFunction, CallingModel, DrainAuthority, DrainReceipt,
-  DrainStore, Idle, IgnoreTimer, Isolated, KeepWarmFor, LiveAccess, LiveMetrics,
-  MetricTimer, ParkImmediately, ParkWorker, RegistryShutdown, RestartPolicy,
-  RunningTool, RuntimeConfig, StayWarm, TraceModel, TraceTool, Unsafe,
-  WaitingFor, WaitingWorker, run_with_activity,
+  type Activity, type DrainStore, type IdleDriver, type Isolation,
+  type LiveAccess, type RegistryShutdown, type RestartPolicy, type Runtime,
+  type RuntimeConfig, type RuntimeName, type WaitingWorker, ApplyingFunction,
+  CallingModel, DrainAuthority, DrainReceipt, DrainStore, Idle, IdleDriver,
+  IgnoreTimer, Isolated, KeepWarmFor, LiveAccess, LiveMetrics, MetricTimer,
+  ParkImmediately, ParkWorker, Reactivated, RegistryShutdown, RestartPolicy,
+  RunningTool, RuntimeConfig, StayWarm, StillWaiting, TraceModel, TraceTool,
+  Unsafe, WaitingFor, WaitingWorker, WorkerReplaced, run_with_activity,
 }
 import dream_agent/trace.{
   type SpanDescription, AgentRun, CheckedContent, Exporter, ModelCall,
@@ -68,7 +69,7 @@ import gleam/erlang/process.{
 }
 import gleam/erlang/reference.{type Reference}
 import gleam/option.{type Option, None, Some}
-import gleam/time/duration.{nanoseconds, seconds}
+import gleam/time/duration.{type Duration, nanoseconds, seconds}
 import gleam/time/timestamp.{add as advance, system_time}
 
 import dream_agent/subagent.{TreeClaim}
@@ -93,6 +94,7 @@ import snippets/registered.{text_definition}
 import snippets/runtime_preflight.{runtime_preflight}
 import snippets/runtime_snapshot.{runtime_snapshot}
 import snippets/stop_selected.{stop_selected}
+import snippets/warm_worker.{wait_for_work}
 
 import snippets/traced_activity.{traced_activity}
 
@@ -105,8 +107,200 @@ type ActivityEvent {
 type Selection =
   Result(Pin, Error(AgentError))
 
+type WarmEvent {
+  Armed(Duration)
+  Resumed(String)
+  Parked(WaitingWorker)
+  FailedWait(Error(AgentError))
+  Returned
+}
+
 pub fn tests() -> TestSuite {
   describe("Managed runtime", [
+    it("hibernate and reactivate with only refreshed committed state", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let events = new_subject()
+      let driver =
+        IdleDriver(
+          ..warm_driver(events),
+          override: warm_override,
+          refresh: refresh_worker,
+        )
+
+      // Act
+      let pid =
+        spawn_unlinked(fn() {
+          wait_for_work(runtime, waiting_child(), "saved", driver)
+        })
+      let first = receive_forever(events)
+      let asleep = wake_hibernating(pid)
+      let actual = #(first, asleep, receive_forever(events))
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Armed(seconds(4)), True, Resumed("refreshed")))
+      |> or_fail_with("Expected a real hibernation and authorized reactivation")
+    }),
+    it("park at the original deadline after hibernation", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let events = new_subject()
+      let clocks = new_subject()
+
+      // Act
+      let pid =
+        spawn_unlinked(fn() {
+          let clock = new_subject()
+          send(clocks, clock)
+          let driver =
+            IdleDriver(
+              ..warm_driver(events),
+              override: warm_override,
+              elapsed: fn() { receive_forever(clock) },
+            )
+          wait_for_work(runtime, waiting_child(), "saved", driver)
+        })
+      let clock = receive_forever(clocks)
+      send(clock, seconds(3))
+      let first = receive_forever(events)
+      let asleep = wake_hibernating(pid)
+      send(clock, seconds(7))
+      let actual = #(first, asleep, receive_forever(events))
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Armed(seconds(4)), True, Parked(waiting_child())))
+      |> or_fail_with("Expected a fenced park after the remaining time elapsed")
+    }),
+    it("use the runtime parking policy when no override is present", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let events = new_subject()
+      let base = warm_driver(events)
+      let driver = base
+
+      // Act
+      wait_for_work(runtime, waiting_child(), "saved", driver)
+      send(events, Returned)
+      let actual = receive_forever(events)
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Parked(waiting_child()))
+      |> or_fail_with(
+        "Expected to use the runtime parking policy when no override is present",
+      )
+    }),
+    it("discard stale worker registrations", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let events = new_subject()
+      let base = warm_driver(events)
+      let driver =
+        IdleDriver(..base, refresh: fn(worker, state) {
+          Ok(StillWaiting(WaitingWorker(..worker, instance: max), state))
+        })
+
+      // Act
+      wait_for_work(runtime, waiting_child(), "saved", driver)
+      send(events, Returned)
+      let actual = receive_forever(events)
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Returned)
+      |> or_fail_with("Expected to discard stale worker registrations")
+    }),
+    it("discard the session after losing ownership", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let events = new_subject()
+      let base = warm_driver(events)
+      let driver = IdleDriver(..base, refresh: fn(_, _) { Ok(WorkerReplaced) })
+
+      // Act
+      wait_for_work(runtime, waiting_child(), "saved", driver)
+      send(events, Returned)
+      let actual = receive_forever(events)
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Returned)
+      |> or_fail_with("Expected to discard the session after losing ownership")
+    }),
+    it("surface refresh errors before scheduling", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let events = new_subject()
+      let base = warm_driver(events)
+      let driver =
+        IdleDriver(..base, refresh: fn(_, _) { Error(problem(OwnershipLost)) })
+
+      // Act
+      wait_for_work(runtime, waiting_child(), "saved", driver)
+      send(events, Returned)
+      let actual = receive_forever(events)
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(FailedWait(problem(OwnershipLost)))
+      |> or_fail_with("Expected to surface refresh errors before scheduling")
+    }),
+    it("surface a lost park transaction", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let events = new_subject()
+      let base = warm_driver(events)
+      let driver =
+        IdleDriver(..base, park: fn(_) { Error(problem(OwnershipLost)) })
+
+      // Act
+      wait_for_work(runtime, waiting_child(), "saved", driver)
+      send(events, Returned)
+      let actual = receive_forever(events)
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(FailedWait(problem(OwnershipLost)))
+      |> or_fail_with("Expected to surface a lost park transaction")
+    }),
+    it("reject an invalid per-agent override", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let events = new_subject()
+      let base = warm_driver(events)
+      let driver =
+        IdleDriver(..base, override: fn(_) { Some(KeepWarmFor(seconds(0))) })
+
+      // Act
+      wait_for_work(runtime, waiting_child(), "saved", driver)
+      send(events, Returned)
+      let actual = receive_forever(events)
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        FailedWait(problem(ConfigInvalid(InvalidWarmDuration(seconds(0))))),
+      )
+      |> or_fail_with("Expected to reject an invalid per-agent override")
+    }),
     it("close intake on the audited runtime instance", fn() {
       // Arrange
       let runtime = live_runtime()
@@ -2379,4 +2573,49 @@ fn unavailable_store(
   access: LiveAccess(ManagedAuthority),
 ) -> DrainStore(Nil, ManagedAuthority) {
   DrainStore(access, fn(_, _, _) { panic as "Unexpected intake change" })
+}
+
+fn waiting_child() -> WaitingWorker {
+  WaitingWorker(
+    "lab",
+    RunId(max),
+    RunVersion(nil),
+    TreeClaim(RunId(nil), max, 1),
+    nil,
+  )
+}
+
+fn warm_override(agent) {
+  case agent == create_agent_ref(nil) {
+    True -> Some(KeepWarmFor(seconds(7)))
+    False -> None
+  }
+}
+
+fn warm_driver(events: Subject(WarmEvent)) -> IdleDriver(String) {
+  IdleDriver(
+    create_agent_ref(nil),
+    fn(_) { None },
+    fn() { seconds(3) },
+    fn(worker, state) { Ok(StillWaiting(worker, state)) },
+    fn(_, remaining) { send(events, Armed(remaining)) },
+    await_release,
+    fn(state) { send(events, Resumed(state)) },
+    fn(worker) {
+      send(events, Parked(worker))
+      Ok(Nil)
+    },
+    fn(reason) { send(events, FailedWait(reason)) },
+  )
+}
+
+@external(erlang, "dream_agent_runtime_fixture", "wake_hibernating")
+fn wake_hibernating(pid: Pid) -> Bool
+
+fn refresh_worker(worker, state) {
+  case state {
+    "saved" -> Ok(StillWaiting(worker, "retained"))
+    "retained" -> Ok(Reactivated("refreshed"))
+    _ -> Error(problem(OwnershipLost))
+  }
 }

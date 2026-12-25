@@ -37,6 +37,8 @@ SET LOCAL ROLE agent_runtime;
 SELECT agent_use_runtime_scope();
 SELECT pg_temp.verify(NOT agent_park_process('red',pg_temp.id(39000),pg_temp.id(39080),1,
   pg_temp.id(39002),pg_temp.id(39005)), 'a warm waiting helper still owns its process');
+SELECT pg_temp.verify((agent_renew_tree('red',pg_temp.id(39000),pg_temp.id(39080),1,9007199254740993)).generation=1,
+  'the hibernating child keeps the original generation renewable after its lead parks');
 SELECT pg_temp.reject($q$SELECT agent_park_process('red',pg_temp.id(39010),pg_temp.id(39080),1,
   pg_temp.id(39012),pg_temp.id(39015))$q$,'55000');
 SELECT pg_temp.verify(agent_park_process('red',pg_temp.id(39010),pg_temp.id(39080),1,

@@ -1,5 +1,5 @@
 -module(dream_agent_runtime_fixture).
--export([rescue/1, read_with_link/1, report_version/2, release_owner/2, await_release/0, restart_registry/1, stop_host/1,
+-export([wake_hibernating/1, rescue/1, read_with_link/1, report_version/2, release_owner/2, await_release/0, restart_registry/1, stop_host/1,
          registry_shutdown/1, schema_reader/1, read_version/1,
          restart_under_stale_schema/2]).
 
@@ -66,4 +66,12 @@ rescue(Work) ->
         Value -> {ok, Value}
     catch
         error:Reason -> {error, Reason}
+    end.
+
+%% The test observes the actual BEAM state before sending the wake signal.
+wake_hibernating(Pid) ->
+    case process_info(Pid, current_function) of
+        {current_function, {erlang, hibernate, 3}} -> Pid ! release, true;
+        undefined -> false;
+        _ -> erlang:yield(), wake_hibernating(Pid)
     end.
