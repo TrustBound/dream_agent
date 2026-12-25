@@ -304,6 +304,10 @@ pub fn tests() -> TestSuite {
             "52_wait_history.sql",
             "20240301000050-dream_agent_52_wait_history.sql",
           ),
+          Copy(
+            "53_delivery_order.sql",
+            "20240301000051-dream_agent_53_delivery_order.sql",
+          ),
         ]),
       )
       |> or_fail_with(
@@ -364,6 +368,7 @@ pub fn tests() -> TestSuite {
           "20240101000050-dream_agent_50_older.sql",
           "20240101000051-dream_agent_51_older.sql",
           "20240101000052-dream_agent_52_older.sql",
+          "20240101000053-dream_agent_53_older.sql",
           "20240101000000-dream_agent_1_earlier.sql",
           "20240101000001-dream_agent_2_old_name.sql",
           "20240101000002-dream_agent_3_other.sql",
@@ -599,6 +604,10 @@ pub fn tests() -> TestSuite {
             "52_wait_history.sql",
             "20240301000048-dream_agent_52_wait_history.sql",
           ),
+          Copy(
+            "53_delivery_order.sql",
+            "20240301000049-dream_agent_53_delivery_order.sql",
+          ),
         ]),
       )
       |> or_fail_with(
@@ -833,6 +842,10 @@ pub fn tests() -> TestSuite {
             "52_wait_history.sql",
             "20240301000050-dream_agent_52_wait_history.sql",
           ),
+          Copy(
+            "53_delivery_order.sql",
+            "20240301000051-dream_agent_53_delivery_order.sql",
+          ),
         ]),
       )
       |> or_fail_with(
@@ -1046,6 +1059,8 @@ pub fn tests() -> TestSuite {
         write(folder <> "/20240101000051-dream_agent_51_other.sql", "old")
       let assert Ok(Nil) =
         write(folder <> "/20240101000052-dream_agent_52_other.sql", "old")
+      let assert Ok(Nil) =
+        write(folder <> "/20240101000053-dream_agent_53_other.sql", "old")
 
       // Act
       let actual = command_copy(folder)

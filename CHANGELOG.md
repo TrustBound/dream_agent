@@ -8,6 +8,7 @@
 
 ### Added
 
+- Install migration 53 for ordered topic publication. Grant delivery writers access to the new source records before session binding.
 - Install migration 52 and grant history writes and reads to recover the first requested committed transition across hosts.
 - Reconstruct an interrupted tool batch with `create_interrupted_reply` while retaining uncertainty about dispatched actions. Check caller liveness before starting another queued tool.
 - Install migration 51 to admit shared cost reservations together and retain reported overshoot across workers.
