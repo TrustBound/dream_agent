@@ -732,6 +732,31 @@ def check_competing_answers(psql, env, support):
     print("Verified competing answers, role revocation and one durable wake-up")
 
 
+def check_live_reviewer(psql, env, support):
+    setup = """
+        SET ROLE fixture_migrator;
+        CREATE TABLE fixture_reviewers(organization text,reviewer text,roles text[],
+          PRIMARY KEY(organization,reviewer));
+        INSERT INTO fixture_reviewers VALUES ('red','sam',ARRAY['manager']),('red','lee',ARRAY['manager']);
+        GRANT SELECT,UPDATE ON fixture_reviewers TO fixture_writer;
+    """
+    subprocess.run(psql, input=setup, text=True, env=env, check=True)
+    connection = support + (ROOT / "test/sql/authority_fixture.sql").read_text() + """
+        BEGIN ISOLATION LEVEL READ COMMITTED;
+        SET LOCAL ROLE fixture_writer;
+        SET LOCAL dream_agent.organization='red';
+    """
+    withdraw = """
+        UPDATE fixture_reviewers SET roles=ARRAY['reviewer']
+          WHERE organization='red' AND reviewer='sam' RETURNING true;
+    """
+    checks = (ROOT / "test/sql/authority_checks.sql").read_text()
+    compete_for_work(psql, env, connection, withdraw, checks)
+    subprocess.run(psql, input="SET ROLE fixture_migrator; DROP TABLE fixture_reviewers;",
+                   text=True, env=env, check=True)
+    print("Verified atomic reviewer revocation and both policies after escalation")
+
+
 def check_timer_races(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -1893,6 +1918,7 @@ def check_schema(psql, env):
     check_competing_park(psql, env, support)
     check_helper_admission(psql, env, support)
     check_wakeup_listener(psql, env, support)
+    check_live_reviewer(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_timers.sql").read_text())
     check_timer_races(psql, env, support)
     check_lease_renewal(psql, env, support)

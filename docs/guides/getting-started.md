@@ -7432,3 +7432,9 @@ Apply migration 72. In one transaction save the scoped goal version with its own
 Authenticate the evaluator and check the scope and provenance of each evidence reference. Evidence can come from an authorized external source. Save a new assessment, its contributing run links and its requirement results in one transaction. Store the basis separately from the evidence for the whole goal and each requirement. A later assessment gets its own identity. Preserve the earlier judgment for historical reads.
 
 An unchecked requirement remains `NotAssessed`. A checked requirement with inconclusive evidence is `Unknown`. The evaluator supplies the overall judgment independently of execution status.
+
+## Serialize approval with role changes
+
+Use `agent_lock_decision` in the answer transaction. Resolve the authenticated reviewer and lock the current authority source through the save. Check permission to answer and approve the exact action. Bind the proof to this transaction, respondent, submitted answer and effective version. A role copied from the displayed screen cannot establish current authority.
+
+Supply `allow` when the current version must be confirmed. Use `allow_prior_view` only when policy accepts an older recorded view of the unchanged revision. Neither choice overrides a lost role, changed assignment, modified action or denial. Commit refusal history before returning a refusal to the caller. See the competing PostgreSQL transactions in `scripts/check-storage.py` and the example authority source in `test/sql/authority_fixture.sql`.

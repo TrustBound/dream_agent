@@ -12,6 +12,8 @@
 
 ### Added
 
+- Verify reviewer revocation under a competing authority lock and both earlier-view policies after escalation.
+
 - Preserve goal versions, run contributions, evaluator attribution and independent requirement results in migration 72.
 
 - Resolve approval details from immutable decision snapshots and reviewed versions in migration 71.
