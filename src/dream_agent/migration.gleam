@@ -33,7 +33,7 @@ type Existing {
 }
 
 /// The exact version required by this build.
-pub const schema_version = 79
+pub const schema_version = 80
 
 const files = [
   #(1, "sessions_runs_steps.sql"),
@@ -115,6 +115,7 @@ const files = [
   #(77, "positive_tree_capacity.sql"),
   #(78, "delivery_binding.sql"),
   #(79, "tree_depth.sql"),
+  #(80, "delivery_tree.sql"),
 ]
 
 /// Validate the single value read from agent_schema_version before starting

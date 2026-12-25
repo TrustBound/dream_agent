@@ -7791,7 +7791,7 @@ Tree capacity must be positive. Omit the override to inherit the configured coun
 
 Use migration 78 for ordered topic deliveries. In a protected runtime transaction resolve and lock the subscriber's subject mapping or allocate a fresh session for a message without a subject. Bind the pending delivery to that session. Verify the active subscription, actor, definition and current permissions through commit. Supply those checked facts to `agent_start_delivery`. The database checks the exact delivery and session. It cannot authenticate an assertion from an untrusted caller.
 
-A busy session or an earlier unprocessed input in the applicable order leaves the wake ready and returns SQL NULL. On success the original wake records its binding. A separate ready wake names the new root run. A lost acknowledgement can be reconciled with the same delivery and session under current authorization. The original run ID is returned even when the proposed run ID changes. Claim the runnable wake separately through `agent_claim_eligible_work` with current capacity and authority. A binding is never permission to perform a tool effect.
+A busy session or an earlier unprocessed input in the applicable order leaves the wake ready and returns SQL NULL. On success the original wake records its binding. A separate ready wake names the subscriber run. A lost acknowledgement can be reconciled with the same delivery and session under current authorization. The original run ID is returned even when the proposed run ID changes. Claim the runnable wake separately through `agent_claim_eligible_work` with current capacity and authority. A binding is never permission to perform a tool effect.
 
 ## Checking the macOS host
 
@@ -7817,3 +7817,5 @@ pub fn workspace_tools(
   [create_shell_tool(access), ..create_file_tools(access)]
 }
 ```
+
+Migration 80 distinguishes external publications from messages caused by a run. Only an external publication starts a fresh root. For a run origin use `agent_start_delivery(request, claim)` with the current publishing tree generation. The runtime needs read access to the publication organization, ID, status and causal run. Verify the publisher and subscriber under current policy. The publisher can already be finished. Its subscriber inherits the original tree, actor, depth plus one and budget references. Check the recorded wake disposition after SQL NULL. A temporary capacity conflict leaves it ready. A depth refusal records `depth_limit` on the wake and processing history and creates no child.
