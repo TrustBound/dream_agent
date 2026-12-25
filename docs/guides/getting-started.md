@@ -4880,6 +4880,35 @@ pub fn run_research(
 
 Supply a scheduler that calls the provided worker for each item and joins its completions. It selects when to start each job under application scheduling and admission policy. A child failure is a typed `Report`. Save it like a success. Each worker commits its own result before returning. A runner or storage error outside a report carries no proof of completion. Reconcile the journal before acting again. The step reads back the committed outcomes under current authority, in input order. A finished position never goes back to the runner.
 
+Use `run_parallel_reports` when the harness needs every child outcome. Pass the same key, definition and ordered inputs to recover an existing group. The outer result covers the entire authorized read, including decoding. Each inner result belongs to its child. Keep these reports private. The harness decides how to combine successes and failures. This helper joins scheduled work and does not cancel siblings on a failure.
+
+### Recover every branch outcome <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/research_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/workflow.{
+  type BranchReport, type Workflow, run_parallel_reports,
+}
+import dream_errors.{type Error}
+
+pub fn research_reports(
+  flow: Workflow(services),
+  researcher: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+  questions: List(input),
+) -> Result(List(BranchReport(output)), Error(AgentError)) {
+  run_parallel_reports(
+    flow,
+    key: "research",
+    agent: researcher,
+    definition:,
+    inputs: questions,
+  )
+}
+```
+
 ### Derive separate group and child journal keys <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_keys.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

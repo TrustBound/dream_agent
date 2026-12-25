@@ -8,6 +8,8 @@
 
 ### Added
 
+- Recover ordered child identities, successes and failures with `run_parallel_reports`.
+
 - Check charges for fully cached and mixed OpenAI Responses input without counting cached tokens twice.
 
 - Verify Anthropic cache charges across partial stream updates, including omitted counters and explicit zero.

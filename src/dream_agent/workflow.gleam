@@ -194,6 +194,12 @@ pub type Report {
   Report(child: RunId, result: Result(StoredOutput, Error(AgentError)))
 }
 
+/// A committed child result for the authorized harness, in input order.
+pub type BranchReport(output) {
+  /// Preserve the child identity even for repeated inputs and failures.
+  BranchReport(child: RunId, result: Result(output, Error(AgentError)))
+}
+
 /// An admitted unit of scheduling. The scheduler receives the function
 /// that drives and commits each worker before it returns.
 pub opaque type Work {
@@ -671,6 +677,55 @@ pub fn run_parallel_steps(
     index_map(values, create_argument),
   ))
   run_plan(flow, plan, target)
+}
+
+/// Run or recover the same group as run_parallel_steps. Return each
+/// committed child outcome to the harness. A failed journal read, lost
+/// permission, missing result or invalid output fails the entire read.
+/// The caller chooses how to combine the reports. Keep them private.
+///
+/// ### Recover every branch outcome <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/research_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{
+///   type BranchReport, type Workflow, run_parallel_reports,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn research_reports(
+///   flow: Workflow(services),
+///   researcher: AgentBinding(services, input, output),
+///   definition: Definition(input, output),
+///   questions: List(input),
+/// ) -> Result(List(BranchReport(output)), Error(AgentError)) {
+///   run_parallel_reports(
+///     flow,
+///     key: "research",
+///     agent: researcher,
+///     definition:,
+///     inputs: questions,
+///   )
+/// }
+/// ```
+pub fn run_parallel_reports(
+  flow: Workflow(services),
+  key key: String,
+  agent binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+  inputs values: List(input),
+) -> Result(List(BranchReport(output)), Error(AgentError)) {
+  let target = Target(binding, definition)
+  use plan <- try(create_plan(
+    flow,
+    key,
+    target,
+    index_map(values, create_argument),
+  ))
+  use progress <- try(run_group(flow, plan))
+  try_map(progress, deserialize_branch(_, plan.step, target))
 }
 
 fn create_stage_position(routing: Routing, key: String) -> Position {
@@ -1174,4 +1229,31 @@ fn workflow_error(step: StepKey, cause: WorkflowFailure) -> Error(AgentError) {
     None,
     WorkflowFailed(cause),
   ))
+}
+
+fn deserialize_branch(
+  progress: Progress,
+  step: StepKey,
+  target: Target(services, input, output),
+) -> Result(BranchReport(output), Error(AgentError)) {
+  case progress {
+    Recorded(child, Available(Error(cause))) ->
+      Ok(BranchReport(child, Error(cause)))
+    Recorded(child, Available(Ok(stored))) ->
+      deserialize_success(child, stored, target)
+    _ -> Error(workflow_error(step, WorkflowIncomplete(step.key)))
+  }
+}
+
+fn deserialize_success(
+  child: RunId,
+  stored: StoredOutput,
+  target: Target(services, input, output),
+) -> Result(BranchReport(output), Error(AgentError)) {
+  use value <- try(deserialize_output(
+    stored,
+    target.binding,
+    definition: target.definition,
+  ))
+  Ok(BranchReport(child, Ok(value)))
 }
