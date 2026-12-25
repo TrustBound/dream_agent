@@ -33,20 +33,21 @@ import dream_agent/outcome.{
   type Reason, Automatic, Completed, ConfigInvalid, Finished, IsolationFailed,
   OwnershipLost, ProviderTurn, RunFinished, Running, RuntimeNotFound,
   RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, StandInChanged,
-  TextOutput, WaitingForTask,
+  StandInUnavailable, TextOutput, WaitingForTask,
 }
 import dream_agent/protection.{add_text, create_secrets}
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/runtime.{
   type Activity, type DrainStore, type IdleDriver, type Isolation,
   type LiveAccess, type RegistryShutdown, type RestartPolicy, type Runtime,
-  type RuntimeConfig, type RuntimeName, type StandInChange, type WaitingWorker,
-  ApplyingFunction, CallingModel, DrainAuthority, DrainReceipt, DrainStore, Idle,
-  IdleDriver, IgnoreTimer, Isolated, IssueStandIn, KeepWarmFor, LiveAccess,
-  LiveMetrics, MetricTimer, ParkImmediately, ParkWorker, Reactivated,
-  RegistryShutdown, RestartPolicy, RunningTool, RuntimeConfig, StandInWriter,
-  StayWarm, StillWaiting, TraceModel, TraceTool, Unsafe, WaitingFor,
-  WaitingWorker, WithdrawStandIn, WorkerReplaced, run_with_activity,
+  type RuntimeConfig, type RuntimeName, type StandIn, type StandInChange,
+  type WaitingWorker, ApplyingFunction, CallingModel, DrainAuthority,
+  DrainReceipt, DrainStore, Idle, IdleDriver, IgnoreTimer, Isolated,
+  IssueStandIn, KeepWarmFor, LiveAccess, LiveMetrics, MetricTimer,
+  ParkImmediately, ParkWorker, Reactivated, RegistryShutdown, RestartPolicy,
+  RunningTool, RuntimeConfig, StandIn, StandInReader, StandInWriter, StayWarm,
+  StillWaiting, TraceModel, TraceTool, Unsafe, WaitingFor, WaitingWorker,
+  WithdrawStandIn, WorkerReplaced, run_with_activity,
 }
 import dream_agent/trace.{
   type SpanDescription, AgentRun, CheckedContent, Exporter, ModelCall,
@@ -84,6 +85,7 @@ import snippets/close_intake.{close_intake}
 import snippets/hosted_runtime.{hosted_runtime}
 import snippets/idle_policy.{idle_policy}
 import snippets/live_snapshot.{sample_workers}
+import snippets/live_stand_in.{check_consent}
 import snippets/local_runtime.{local_runtime}
 import snippets/locate_runtime.{locate_runtime}
 import snippets/metric_source.{register_source, release_source}
@@ -120,6 +122,241 @@ type WarmEvent {
 
 pub fn tests() -> TestSuite {
   describe("Managed runtime", [
+    it(
+      "return the current owner and original expiry on a live consent read",
+      fn() {
+        // Arrange
+        let saved = active_consent()
+        let reader =
+          StandInReader(Ok(Some(saved)), grant_key().grant, read_consent)
+
+        // Act
+        let actual = check_consent(binding(), reader, operator("lab"))
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(saved))
+        |> or_fail_with(
+          "Expected to return the current owner and original expiry",
+        )
+      },
+    ),
+
+    it("refuse an expired grant on a live consent read", fn() {
+      // Arrange
+      let saved = active_consent()
+      let reader =
+        StandInReader(
+          Ok(Some(
+            StandIn(..saved, checked_at: advance(saved.expires_at, seconds(1))),
+          )),
+          grant_key().grant,
+          read_consent,
+        )
+
+      // Act
+      let actual = check_consent(binding(), reader, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInUnavailable)))
+      |> or_fail_with("Expected to refuse an expired grant")
+    }),
+
+    it("refuse the expiry instant on a live consent read", fn() {
+      // Arrange
+      let saved = active_consent()
+      let reader =
+        StandInReader(
+          Ok(Some(StandIn(..saved, checked_at: saved.expires_at))),
+          grant_key().grant,
+          read_consent,
+        )
+
+      // Act
+      let actual = check_consent(binding(), reader, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInUnavailable)))
+      |> or_fail_with("Expected to refuse the expiry instant")
+    }),
+
+    it("refuse a withdrawn grant on a live consent read", fn() {
+      // Arrange
+      let saved = active_consent()
+      let reader =
+        StandInReader(
+          Ok(Some(StandIn(..saved, withdrawn_at: Some(saved.issued_at)))),
+          grant_key().grant,
+          read_consent,
+        )
+
+      // Act
+      let actual = check_consent(binding(), reader, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInUnavailable)))
+      |> or_fail_with("Expected to refuse a withdrawn grant")
+    }),
+
+    it("refuse another grant ID on a live consent read", fn() {
+      // Arrange
+      let saved = active_consent()
+      let reader =
+        StandInReader(
+          Ok(Some(
+            StandIn(
+              ..saved,
+              key: StandInKey(..saved.key, grant: GrantId("other")),
+            ),
+          )),
+          grant_key().grant,
+          read_consent,
+        )
+
+      // Act
+      let actual = check_consent(binding(), reader, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInUnavailable)))
+      |> or_fail_with("Expected to refuse another grant ID")
+    }),
+
+    it("refuse a foreign tenant on a live consent read", fn() {
+      // Arrange
+      let saved = active_consent()
+      let reader =
+        StandInReader(
+          Ok(Some(
+            StandIn(
+              ..saved,
+              key: StandInKey(..saved.key, organization: "other"),
+            ),
+          )),
+          grant_key().grant,
+          read_consent,
+        )
+
+      // Act
+      let actual = check_consent(binding(), reader, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInUnavailable)))
+      |> or_fail_with("Expected to refuse a foreign tenant")
+    }),
+
+    it("refuse another managed agent on a live consent read", fn() {
+      // Arrange
+      let saved = active_consent()
+      let reader =
+        StandInReader(
+          Ok(Some(
+            StandIn(
+              ..saved,
+              key: StandInKey(..saved.key, agent: create_agent_ref(max)),
+            ),
+          )),
+          grant_key().grant,
+          read_consent,
+        )
+
+      // Act
+      let actual = check_consent(binding(), reader, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInUnavailable)))
+      |> or_fail_with("Expected to refuse another managed agent")
+    }),
+
+    it("refuse a different principal on a live consent read", fn() {
+      // Arrange
+      let saved = active_consent()
+      let reader =
+        StandInReader(
+          Ok(Some(
+            StandIn(..saved, owner: Principal(..saved.owner, id: "other")),
+          )),
+          grant_key().grant,
+          read_consent,
+        )
+
+      // Act
+      let actual = check_consent(binding(), reader, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInUnavailable)))
+      |> or_fail_with("Expected to refuse a different principal")
+    }),
+
+    it("refuse a foreign principal on a live consent read", fn() {
+      // Arrange
+      let saved = active_consent()
+      let reader =
+        StandInReader(
+          Ok(Some(StandIn(..saved, owner: operator("other")))),
+          grant_key().grant,
+          read_consent,
+        )
+
+      // Act
+      let actual = check_consent(binding(), reader, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInUnavailable)))
+      |> or_fail_with("Expected to refuse a foreign principal")
+    }),
+
+    it("protect an absent or forbidden grant on a live consent read", fn() {
+      // Arrange
+
+      let reader = StandInReader(Ok(None), grant_key().grant, read_consent)
+
+      // Act
+      let actual = check_consent(binding(), reader, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInUnavailable)))
+      |> or_fail_with("Expected to protect an absent or forbidden grant")
+    }),
+
+    it("preserve the store failure on a live consent read", fn() {
+      // Arrange
+
+      let reader =
+        StandInReader(
+          Error(problem(OwnershipLost)),
+          grant_key().grant,
+          read_consent,
+        )
+
+      // Act
+      let actual = check_consent(binding(), reader, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with("Expected to preserve the store failure")
+    }),
+
     it("match the recorded grant when identifying a delegate", fn() {
       // Arrange
       let key = grant_key()
@@ -2902,4 +3139,26 @@ fn record_consent(
     True -> store.1
     False -> Error(problem(OwnershipLost))
   }
+}
+
+fn active_consent() -> StandIn {
+  let now = system_time()
+  StandIn(
+    grant_key(),
+    Principal("alex", "lab", ["current"]),
+    now,
+    advance(now, seconds(1)),
+    None,
+    now,
+  )
+}
+
+fn read_consent(
+  record: Result(Option(StandIn), Error(AgentError)),
+  person: Principal,
+  key: StandInKey,
+) -> Result(Option(StandIn), Error(AgentError)) {
+  let assert True = person == operator("lab")
+  let assert True = key == grant_key()
+  record
 }

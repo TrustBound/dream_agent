@@ -53,9 +53,9 @@ import dream_agent/outcome.{
   RepeatedRateHeader, RuleBindingChanged, RuleNotFound, RuleScopeMismatch,
   RunChanged, RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
   RuntimeStopFailed, SandboxFailed, SchemaOutOfDate, StandInChanged,
-  StoredInputInvalid, StoredOutputInvalid, SubscriberUnavailable, TeamChanged,
-  ToolBindingMismatch, ToolRunnerFailed, TrippedGuardrail, UnknownAgent,
-  UnknownProvider, WorkflowFailed,
+  StandInUnavailable, StoredInputInvalid, StoredOutputInvalid,
+  SubscriberUnavailable, TeamChanged, ToolBindingMismatch, ToolRunnerFailed,
+  TrippedGuardrail, UnknownAgent, UnknownProvider, WorkflowFailed,
 }
 import dream_errors.{
   type Error, Conflict, Failed, Invalid, NotFound, Unavailable, get_cause,
@@ -286,6 +286,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     RuntimeStartFailed(_) -> Failed("Cannot start the runtime", error)
     RuntimeStopFailed(_) -> Failed("Cannot stop the runtime", error)
     CrashThresholdReached(_) -> Failed("Run crash threshold reached", error)
+    StandInUnavailable -> Failed("Stand-in unavailable", error)
     StandInChanged -> Conflict("Stand-in grant changed", error)
     OwnershipLost -> Conflict("Run ownership changed", error)
     AnswerRefused(_) -> Failed("Decision answer refused", error)

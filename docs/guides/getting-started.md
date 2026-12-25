@@ -7303,3 +7303,23 @@ Event positions and source links survive. A source marker does not erase separat
 After migration 67, pass the exact original admission and fresh transaction evidence to `agent_lock_claimed_work`. The trusted driver holds the live reservation and verifies current permissions and session eligibility. Bind the new check to this transaction and the generation returned by the original claim. The database locks the tree, run and matching claimed wake-up. A prior commit alone never confers authority.
 
 Read the stored driver from the locked run. For manual work, report readiness and leave the next step to the caller. For automatic work, retain the locks through the corresponding protected transition. Continue to check ownership at dispatch and completion. A failed recheck leaves the original receipt available for reconciliation.
+
+### Check current delegated consent <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/live_stand_in.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{type StandIn, type StandInReader, load_stand_in}
+import dream_errors.{type Error}
+
+pub fn check_consent(
+  binding: AgentBinding(services, input, output),
+  reader: StandInReader(connection),
+  owner: Principal,
+) -> Result(StandIn, Error(AgentError)) {
+  load_stand_in(binding, reader, by: owner)
+}
+```
+
+Bind the trusted reader to the original grant ID. Authenticate the caller, check permission and resolve the current owner in the same scoped transaction. Read the database time after locking the grant. Return no record for absent or forbidden reads. Preserve storage failures as errors. The returned snapshot cannot replace the live consent check at dispatch.

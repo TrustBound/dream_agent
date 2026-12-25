@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Load live stand-in consent under the current owner identity. Withhold absent, inaccessible, expired, withdrawn and mismatched grants.
+
 - Recheck the committed work receipt under the current reservation, worker generation, run version and wake-up lock before dispatch.
 
 - Separate private bytes from scoped permanent identities and source links. Record explicit content removal atomically with migration 66.

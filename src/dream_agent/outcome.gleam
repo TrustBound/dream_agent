@@ -235,6 +235,8 @@ pub type Reason {
   OwnershipLost
   /// The delegated owner, grant or committed change differs.
   StandInChanged
+  /// No live grant is visible to this caller.
+  StandInUnavailable
   /// No supervisor is registered for this name on this node.
   RuntimeNotFound
   /// Keep the original OTP failure for diagnostics.
