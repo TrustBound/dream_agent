@@ -58,19 +58,19 @@ import dream_agent/turn.{
 }
 import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
-  type FeedbackReceipt, type Invocation, type Plan, type Progress, type Report,
-  type ReviewRecord, type ReviewRound, type Snapshot, type StepFact,
-  type StepJournal, type StepKey, type StepPlan, type StepSnapshot,
-  type ToolAction, type Work, type Workflow, type Writer, AcceptedDraft,
-  AwaitingRevision, Begin, BranchReport, Continue, Delay, DraftAccepted,
-  FeedbackPending, FeedbackReceipt, InvokeTool, ObservedRandom, ObservedTime,
-  Parallel, Plan, QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom,
-  ReadTime, Recorded, Report, RequiredComplete, RequiredFailed, RequiredPending,
-  ReturnFeedback, ReviewRecord, ReviewRound, Reviewing, Revising, Revision,
-  Routed, Runner, Single, Snapshot, Stage, Started, StepDone, StepJournal,
-  StepKey, StepPaused, StepPlan, StepSnapshot, TimerDue, TimerElapsed,
-  ToolAction, ToolEntry, Unstarted, Workflow, Writer, run_review_step, run_step,
-  run_workflow, workflow,
+  type FeedbackReceipt, type GroupStop, type Invocation, type Plan,
+  type Progress, type Report, type ReviewRecord, type ReviewRound, type Snapshot,
+  type StepFact, type StepJournal, type StepKey, type StepPlan,
+  type StepSnapshot, type ToolAction, type Work, type Workflow, type Writer,
+  AcceptedDraft, AwaitingRevision, Begin, BranchReport, Continue, Delay,
+  DraftAccepted, FeedbackPending, FeedbackReceipt, GroupStop, InvokeTool,
+  ObservedRandom, ObservedTime, Parallel, Plan, QuestionAnswered, QuestionFor,
+  QuestionOpen, ReadRandom, ReadTime, Recorded, Report, RequiredComplete,
+  RequiredFailed, RequiredPending, ReturnFeedback, ReviewRecord, ReviewRound,
+  Reviewing, Revising, Revision, Routed, Runner, Single, Snapshot, Stage,
+  Started, StepDone, StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot,
+  TimerDue, TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, Writer,
+  run_review_step, run_step, run_workflow, workflow,
 }
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -109,6 +109,7 @@ import snippets/routed_stage.{routed_stage}
 import snippets/run_research.{run_research}
 import snippets/run_review.{run_review}
 import snippets/stage_reference.{stage_reference}
+import snippets/stop_research.{stop_research}
 import snippets/workflow_observations.{ask_owner, follow_up, observed_at, sample}
 import snippets/workflow_position.{journal_position}
 import snippets/workflow_receipt.{check_write}
@@ -127,6 +128,7 @@ type Fact {
   Admitted(Parent, StepPlan)
   Dispatched(Parent, Invocation)
   Committed(Parent, Invocation, Report)
+  Stopped(Parent, GroupStop)
   Loaded(Plan)
   Ran(Invocation)
   Saved(Invocation, Report)
@@ -2354,6 +2356,199 @@ pub fn tests() -> TestSuite {
         )
       },
     ),
+    it("stop only the running siblings of a recorded failure", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let stored = history([failed, Started(RunId(nil))])
+      let events = new_subject()
+      let flow = script(stored, stored, events)
+      let request = GroupStop(stored.plan, [RunId(namespace_oid)], [RunId(nil)])
+      let stop = fn(parent, change) {
+        send(events, Stopped(parent, change))
+        Ok(Nil)
+      }
+      // Act
+      let actual =
+        observe(
+          stop_research(flow, binding(), definition(), ["same", "same"], stop),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Ok(RequiredFailed([#(RunId(namespace_oid), failure())], [RunId(nil)])),
+          [Loaded(stored.plan), Stopped(parent(), request)],
+        ),
+      )
+      |> or_fail_with(
+        "Expected recovery to stop only the running siblings of a recorded failure",
+      )
+    }),
+    it("close admission even with no active sibling", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let stored = history([failed, Unstarted])
+      let events = new_subject()
+      let flow = script(stored, stored, events)
+      let request = GroupStop(stored.plan, [RunId(namespace_oid)], [])
+      let stop = fn(parent, change) {
+        send(events, Stopped(parent, change))
+        Ok(Nil)
+      }
+      // Act
+      let actual =
+        observe(
+          stop_research(flow, binding(), definition(), ["same", "same"], stop),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(RequiredFailed([#(RunId(namespace_oid), failure())], [])), [
+          Loaded(stored.plan),
+          Stopped(parent(), request),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected recovery to close admission even with no active sibling",
+      )
+    }),
+    it("preserve a successful sibling when closing admission", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let stored = history([failed, answer(RunId(nil), "done")])
+      let events = new_subject()
+      let flow = script(stored, stored, events)
+      let request = GroupStop(stored.plan, [RunId(namespace_oid)], [])
+      let stop = fn(parent, change) {
+        send(events, Stopped(parent, change))
+        Ok(Nil)
+      }
+      // Act
+      let actual =
+        observe(
+          stop_research(flow, binding(), definition(), ["same", "same"], stop),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(RequiredFailed([#(RunId(namespace_oid), failure())], [])), [
+          Loaded(stored.plan),
+          Stopped(parent(), request),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected recovery to preserve a successful sibling when closing admission",
+      )
+    }),
+    it("leave pending work alone", fn() {
+      // Arrange
+      let row = history([Unstarted, Started(RunId(nil))])
+      // Act
+      let actual =
+        stop_research(
+          replay(row),
+          binding(),
+          definition(),
+          ["same", "same"],
+          unexpected_stop,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RequiredPending))
+      |> or_fail_with("Expected recovery to leave pending work alone")
+    }),
+    it("leave a completed group alone", fn() {
+      // Arrange
+      let row =
+        history([answer(RunId(nil), "a"), answer(RunId(namespace_oid), "b")])
+      // Act
+      let actual =
+        stop_research(
+          replay(row),
+          binding(),
+          definition(),
+          ["same", "same"],
+          unexpected_stop,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RequiredComplete(["a", "b"])))
+      |> or_fail_with("Expected recovery to leave a completed group alone")
+    }),
+    it("avoid a cancellation after losing read permission", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let row = Snapshot(..history([failed, Unstarted]), access: AccessDenied)
+      // Act
+      let actual =
+        stop_research(
+          replay(row),
+          binding(),
+          definition(),
+          ["same", "same"],
+          unexpected_stop,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowUnavailable("research", AccessDenied))))
+      |> or_fail_with(
+        "Expected recovery to avoid a cancellation after losing read permission",
+      )
+    }),
+    it(
+      "reject overlapping failed and active identities before cancellation",
+      fn() {
+        // Arrange
+        let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+        let row = history([failed, Started(RunId(namespace_oid))])
+        // Act
+        let actual =
+          stop_research(
+            replay(row),
+            binding(),
+            definition(),
+            ["same", "same"],
+            unexpected_stop,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(WorkflowChanged("research"))))
+        |> or_fail_with(
+          "Expected recovery to reject overlapping failed and active identities before cancellation",
+        )
+      },
+    ),
+    it("return a denied cancellation without reporting success", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let row = history([failed, Started(RunId(nil))])
+      // Act
+      let actual =
+        stop_research(
+          replay(row),
+          binding(),
+          definition(),
+          ["same", "same"],
+          fn(_, _) { Error(failure()) },
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure()))
+      |> or_fail_with(
+        "Expected recovery to return a denied cancellation without reporting success",
+      )
+    }),
     it("cancel only active siblings of a failed required child", fn() {
       // Arrange
       let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
@@ -5005,4 +5200,8 @@ fn checked_workflow(
 ) -> Result(String, Error(AgentError)) {
   let assert True = flow.parent == parent()
   Ok(text)
+}
+
+fn unexpected_stop(_: Parent, _: GroupStop) -> Reply {
+  panic as "Unexpected cancellation"
 }

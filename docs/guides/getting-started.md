@@ -5614,6 +5614,40 @@ pub fn required_research(
 }
 ```
 
+### Stop siblings after a required failure <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stop_research.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/subagent.{type Parent}
+import dream_agent/workflow.{
+  type GroupStop, type RequiredGroup, type Workflow, stop_failed_group,
+}
+import dream_errors.{type Error}
+
+pub fn stop_research(
+  flow: Workflow(services),
+  researcher: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+  questions: List(input),
+  stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  stop_failed_group(
+    flow,
+    key: "research",
+    agent: researcher,
+    definition:,
+    inputs: questions,
+    stop:,
+  )
+}
+```
+
+Use `stop_failed_group` on recovery or after a required failure. It reloads the pinned plan and checks every result before asking the harness to close admission. A failed group with no active siblings still needs a fence against unstarted work. Pending and successful groups never call the writer.
+
+The trusted writer must lock the current parent and tree, verify the generation, authority, exact plan and recorded failures, and reconcile the active children before committing. Reject a changed snapshot. Stop admission and record cancellation requests together. Deduplicate by the durable group and child identities on replay. Use the same admission fence when saving the original failure. The returned status describes the earlier observation. It cannot prove that an external effect was undone. Keep the plan and failures private.
+
 ### Recover every branch outcome <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/research_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
