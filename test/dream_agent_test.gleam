@@ -59,6 +59,7 @@ import dream_agent/recorder_test
 import dream_agent/recovery_test
 import dream_agent/remote_sandbox_test
 import dream_agent/replay_test
+import dream_agent/review_test
 import dream_agent/rule_test
 import dream_agent/runtime_test
 import dream_agent/sandbox_test
@@ -104,6 +105,7 @@ pub fn main() {
     accounting_test.tests(),
     exposure_test.tests(),
     decision_test.tests(),
+    review_test.tests(),
     delegation_test.tests(),
     driver_test.tests(),
     egress_test.tests(),

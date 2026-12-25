@@ -7444,3 +7444,48 @@ Supply `allow` when the current version must be confirmed. Use `allow_prior_view
 Apply migration 73. Under current authority locks, resolve the exact approved decision and event, then compare the effective tool, its version, the target, validated arguments and business preconditions with the stored details. Assign a fresh revision and immutable details reference for an edit or hook rewrite. Reject unavailable details, failed assignments and reused revisions.
 
 Call `agent_check_approval_revision` with the verified binding. For a changed revision choose `fresh_review` to obtain a new decision on those details or `resubmit` to return the proposal for another submission. Neither route permits dispatch. An explicit approval of an edit belongs to the replacement revision. Preserve the old receipt. A `same_revision` result only confirms a match. Recheck live permission, applicable grants and the current lease at dispatch. The destination still enforces its own preconditions.
+
+## Resolve a review policy under live authority
+
+Register each version with `add_review_policy`. Resolve the required identity from the trusted rule. Lock the decision and the applicable authority facts before calling `run_review_policy`. The callback reads the supplied scoped snapshot and returns evidence or `ReviewPending`. Coordination and notifications stay in the harness.
+
+### Register a policy and check its current version <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_policy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type ReviewPolicyRef}
+import dream_agent/config.{
+  type Config, type Registry, add_review_policy, run_review_policy,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/review.{
+  type AuthorityVersion, type ReviewCheck, type ReviewContext,
+  create_review_policy,
+}
+import dream_errors.{type Error}
+
+pub fn register(
+  config: Config(services),
+  reference: ReviewPolicyRef,
+  check: fn(ReviewContext, services) -> Result(ReviewCheck, Error(AgentError)),
+) -> Config(services) {
+  config |> add_review_policy(create_review_policy(reference, check:))
+}
+
+pub fn evaluate(
+  registry: Registry(services),
+  requirement: ReviewPolicyRef,
+  context: ReviewContext,
+  current: AuthorityVersion,
+  services: services,
+) -> Result(ReviewCheck, Error(AgentError)) {
+  run_review_policy(
+    requirement,
+    context,
+    current:,
+    using: registry,
+    with: services,
+  )
+}
+```
+
+An unavailable policy, failed check or stale authority version cannot approve an action. Keep the wait open. Recheck the authoritative version atomically at save and dispatch. Verify that the evidence supports the required disposition and exact revision before writing anything.

@@ -194,6 +194,8 @@ pub type ConfigFault {
   DuplicateProvider(name: String)
   /// One scoped policy version names more than one review schedule.
   DuplicateReviewSchedule(reference: ReviewPolicyRef)
+  /// Two implementations share an exact policy identity and version.
+  DuplicateReviewPolicy(reference: ReviewPolicyRef)
   /// An object declares one property more than once.
   DuplicateField(name: String)
   /// Two choices have the same JSON string label.
