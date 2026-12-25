@@ -296,6 +296,14 @@ pub type RequiredGroup(output) {
   )
 }
 
+/// A request to close admission and stop only active siblings.
+/// Never trust this value as authority. Recheck the exact plan, failed
+/// children and current sibling states in the cancellation transaction.
+pub type GroupStop {
+  /// Keep private errors out of the request. The plan contains private inputs.
+  GroupStop(plan: Plan, failed: List(RunId), cancel: List(RunId))
+}
+
 type RequiredState(services, input, output) {
   RequiredState(
     step: StepKey,
@@ -979,11 +987,60 @@ pub fn load_required_group(
     target,
     index_map(values, create_argument),
   ))
-  use states <- try(load_progress(flow, plan))
-  use _validated <- try(build_pending(flow, plan, states))
-  let initial = RequiredState(plan.step, target, [], [], [], False)
-  use state <- try(try_fold(states, initial, add_required))
-  Ok(get_required_result(state))
+  load_required_result(flow, plan, target)
+}
+
+/// Recover a required failure under fresh read authority without starting
+/// another child. Invoke the trusted stop transaction even if only unstarted
+/// work remains. A successful result describes the observation before the
+/// write. The adapter must make repeated requests safe across restarts.
+///
+/// ### Stop siblings after a required failure <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stop_research.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{type Parent}
+/// import dream_agent/workflow.{
+///   type GroupStop, type RequiredGroup, type Workflow, stop_failed_group,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn stop_research(
+///   flow: Workflow(services),
+///   researcher: AgentBinding(services, input, output),
+///   definition: Definition(input, output),
+///   questions: List(input),
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(RequiredGroup(output), Error(AgentError)) {
+///   stop_failed_group(
+///     flow,
+///     key: "research",
+///     agent: researcher,
+///     definition:,
+///     inputs: questions,
+///     stop:,
+///   )
+/// }
+/// ```
+pub fn stop_failed_group(
+  flow: Workflow(services),
+  key key: String,
+  agent binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+  inputs values: List(input),
+  stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  let target = Target(binding, definition)
+  use plan <- try(create_plan(
+    flow,
+    key,
+    target,
+    index_map(values, create_argument),
+  ))
+  use status <- try(load_required_result(flow, plan, target))
+  apply_group_stop(status, flow.parent, plan, stop)
 }
 
 /// Run or recover one named review. Use a distinct journal key per round.
@@ -1146,6 +1203,38 @@ pub fn run_revision_step(
   use report <- try(run_single_branch(flow, plan, target))
   use draft <- try(report.result)
   Ok(Revision(Writer(..receipt.writer, run: report.child), draft))
+}
+
+fn load_required_result(
+  flow: Workflow(services),
+  plan: Plan,
+  target: Target(services, input, output),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  use states <- try(load_progress(flow, plan))
+  use _validated <- try(build_pending(flow, plan, states))
+  let initial = RequiredState(plan.step, target, [], [], [], False)
+  use state <- try(try_fold(states, initial, add_required))
+  Ok(get_required_result(state))
+}
+
+fn apply_group_stop(
+  status: RequiredGroup(output),
+  parent: Parent,
+  plan: Plan,
+  stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  case status {
+    RequiredFailed(failures, cancel) -> {
+      let request = GroupStop(plan, map(failures, get_failed_child), cancel)
+      use Nil <- try(stop(parent, request))
+      Ok(status)
+    }
+    _ -> Ok(status)
+  }
+}
+
+fn get_failed_child(failure: #(RunId, Error(AgentError))) -> RunId {
+  failure.0
 }
 
 fn add_required(
