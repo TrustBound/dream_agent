@@ -5,27 +5,33 @@ import dream_agent/action.{AttemptId}
 import dream_agent/anthropic_test.{request as model_input}
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/failure.{
-  type McpFailure, ConnectionLost, DiscoveryConflict, InvalidDocument,
-  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidPacket,
-  OperationDenied, PostFailed, PostInterrupted, RejectedPost, RemoteFailure,
-  RepeatedMember, ResponseUnreadable, ReusedRequest, StreamBroken,
-  UnmatchedResponse, WrongResponse,
+  type McpFailure, ConnectionLost, CredentialChanged,
+  CredentialConnectionChanged, CredentialLoadCrashed, CredentialSendCrashed,
+  DiscoveryConflict, InvalidDocument, InvalidEnvelope, InvalidEvent,
+  InvalidHttpResponse, InvalidPacket, OperationDenied, PostFailed,
+  PostInterrupted, RejectedPost, RemoteFailure, RepeatedMember,
+  ResponseUnreadable, ReusedRequest, StreamBroken, UnmatchedResponse,
+  WrongResponse,
 }
 import dream_agent/identity.{type RpcId, IntegerId, RunId, TextId}
 import dream_agent/limit.{Reservation}
 import dream_agent/mcp.{
   type Answer, type Discovery, type HttpResponse, type HttpTransport,
-  type Incoming, type Outbound, type Pending, type RootRequest, type Session,
-  type ToolCall, type Transport, Accept, Call, Cancel, Decline, Discovering,
-  Discovery, ElicitationModes, ElicitationRequested, HttpResponse, HttpTransport,
-  Inconclusive, Initializing, InvalidDiscovery, InvalidInitialization,
-  InvalidOffer, Legacy, LegacyHandshake, Matched, Modern, ModernRejected,
-  Notification, PeerRequest, Post, PostNotice, Primed, RootsRequested, Sampled,
-  Sampling, SamplingRequested, ToolCall, Undiscovered, VersionRequired, Withheld,
-  start_request,
+  type Incoming, type Outbound, type Pending, type Post, type RootRequest,
+  type Session, type ToolCall, type Transport, Accept, Call, Cancel,
+  CredentialTransport, Decline, Discovering, Discovery, ElicitationModes,
+  ElicitationRequested, HttpResponse, HttpTransport, Inconclusive, Initializing,
+  InvalidDiscovery, InvalidInitialization, InvalidOffer, Legacy, LegacyHandshake,
+  Matched, Modern, ModernRejected, Notification, PeerRequest, Post, PostNotice,
+  Primed, RootsRequested, Sampled, Sampling, SamplingRequested, ToolCall,
+  Undiscovered, VersionRequired, Withheld, start_request,
 }
 import dream_agent/message.{UserMessage, UserText}
 import dream_agent/mock_model.{Closed, Exchange, Received, create_text_reply}
+import dream_agent/oauth.{
+  type CredentialBinding, type Resource, ClientId, Credential, CredentialBinding,
+  CredentialId, Issuer, Resource,
+}
 import dream_agent/outcome.{McpFailed}
 import dream_agent/provider.{
   Admission, BudgetEntry, BudgetRefused, ModelAttempt, ModelReceived,
@@ -42,7 +48,7 @@ import dream_errors.{
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
-import dream_uuid.{nil}
+import dream_uuid.{namespace_url, nil}
 import gleam/dict.{from_list, new}
 import gleam/dynamic.{int, string}
 import gleam/dynamic/decode.{DecodeError, dynamic}
@@ -53,8 +59,10 @@ import gleam/erlang/process.{
 import gleam/json.{object, parse as parse_json, string as json_string}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{is_error}
+import gleam/set.{from_list as scope_set}
 import script_support.{load_script_events}
 import snippets/adapter.{capabilities}
+import snippets/credential_post.{post_with_grant}
 import snippets/finish_fixture.{finish_fixture}
 import snippets/mcp_discovery.{probe_server, read_protocol}
 import snippets/mcp_legacy.{answer_peer, expects_reply, initialize_peer}
@@ -66,8 +74,366 @@ import snippets/peer_callbacks.{sample_model, share_paths}
 import snippets/scenario.{scenario}
 import snippets/scripted_model.{scripted_model}
 
+type CredentialEvent {
+  Loaded(CredentialBinding)
+  Posted(Resource, String, Post)
+  Finished
+}
+
+type Source {
+  Stored(CredentialBinding)
+  Revoked
+  CrashRead
+  CrashSend
+}
+
 pub fn tests() -> TestSuite {
   describe("MCP connection", [
+    it("send with an exact grant and unchanged request document", fn() {
+      // Arrange
+      let source =
+        Stored(
+          CredentialBinding(
+            ..grant(),
+            scopes: scope_set(["write", "read", "read"]),
+          ),
+        )
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(Nil), Ok(new()), [Loaded(grant()), posted()]))
+      |> or_fail_with(
+        "Expected to send with an exact grant and unchanged request document",
+      )
+    }),
+    it("withhold a credential after a changed grant ID", fn() {
+      // Arrange
+      let source =
+        Stored(CredentialBinding(..grant(), id: CredentialId(namespace_url)))
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          [Loaded(grant())],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to withhold a credential after a changed grant ID",
+      )
+    }),
+    it("withhold a credential after a changed organization", fn() {
+      // Arrange
+      let source = Stored(CredentialBinding(..grant(), organization: "blue"))
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          [Loaded(grant())],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to withhold a credential after a changed organization",
+      )
+    }),
+    it("withhold a credential after a changed account", fn() {
+      // Arrange
+      let source = Stored(CredentialBinding(..grant(), account: "kim"))
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          [Loaded(grant())],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to withhold a credential after a changed account",
+      )
+    }),
+    it("withhold a credential after a changed issuer", fn() {
+      // Arrange
+      let source =
+        Stored(
+          CredentialBinding(
+            ..grant(),
+            issuer: Issuer("https://auth.test/other"),
+          ),
+        )
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          [Loaded(grant())],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to withhold a credential after a changed issuer",
+      )
+    }),
+    it("withhold a credential after a changed resource", fn() {
+      // Arrange
+      let source =
+        Stored(
+          CredentialBinding(
+            ..grant(),
+            resource: Resource("https://tools.test/other"),
+          ),
+        )
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          [Loaded(grant())],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to withhold a credential after a changed resource",
+      )
+    }),
+    it("withhold a credential after a changed client", fn() {
+      // Arrange
+      let source =
+        Stored(CredentialBinding(..grant(), client_id: ClientId("other")))
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          [Loaded(grant())],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to withhold a credential after a changed client",
+      )
+    }),
+    it("withhold a credential after a changed scope set", fn() {
+      // Arrange
+      let source =
+        Stored(CredentialBinding(..grant(), scopes: scope_set(["read"])))
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          [Loaded(grant())],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to withhold a credential after a changed scope set",
+      )
+    }),
+    it("withhold a credential after a changed scope case", fn() {
+      // Arrange
+      let source =
+        Stored(
+          CredentialBinding(..grant(), scopes: scope_set(["Read", "write"])),
+        )
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          Error(Invalid(
+            "Stored credential binding changed",
+            cause(CredentialChanged),
+          )),
+          [Loaded(grant())],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to withhold a credential after a changed scope case",
+      )
+    }),
+    it("preserve a credential store failure before a send", fn() {
+      // Arrange
+      let source = Revoked
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Unavailable("MCP connection closed", cause(ConnectionLost))),
+          Error(Unavailable("MCP connection closed", cause(ConnectionLost))),
+          [Loaded(grant())],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to preserve a credential store failure before a send",
+      )
+    }),
+    it("redact a credential load exception", fn() {
+      // Arrange
+      let source = CrashRead
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Failed(
+            "Credential loading crashed",
+            cause(CredentialLoadCrashed),
+          )),
+          Error(Failed(
+            "Credential loading crashed",
+            cause(CredentialLoadCrashed),
+          )),
+          [Loaded(grant())],
+        ),
+      )
+      |> or_fail_with("Expected to redact a credential load exception")
+    }),
+    it("redact a credential send exception", fn() {
+      // Arrange
+      let source = CrashSend
+      // Act
+      let actual = observe_send(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Failed(
+            "Credential transport crashed",
+            cause(CredentialSendCrashed),
+          )),
+          Error(Failed(
+            "Credential transport crashed",
+            cause(CredentialSendCrashed),
+          )),
+          [Loaded(grant()), posted()],
+        ),
+      )
+      |> or_fail_with("Expected to redact a credential send exception")
+    }),
+    it(
+      "refuse another connection with the same server name before lookup",
+      fn() {
+        // Arrange
+        let #(session, connection, wire) = open_transport("catalog")
+        let #(_, other, _) = open_transport("catalog")
+        let pending = start_ping(session, IntegerId(7))
+        let outbound = receive_forever(wire)
+        let events = new_subject()
+        let wrong = credential_transport(other, Stored(grant()), events)
+        let correct = credential_transport(connection, Stored(grant()), events)
+        // Act
+        let refused = post_with_grant(outbound, wrong)
+        let result = post_with_grant(outbound, correct)
+        send(events, Finished)
+        let actual = #(
+          refused,
+          result,
+          load_answer(pending),
+          get_events(events),
+        )
+        close_transport(other)
+        close_transport(connection)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(
+            Error(Invalid(
+              "Credential transport belongs to another connection",
+              cause(CredentialConnectionChanged),
+            )),
+            Ok(Nil),
+            Ok(new()),
+            [Loaded(grant()), posted()],
+          ),
+        )
+        |> or_fail_with(
+          "Expected only the bound connection to claim and send the request",
+        )
+      },
+    ),
+
     it("preserve negotiated metadata on tools/list", fn() {
       // Arrange
       let #(session, transport, wire) = open_modern()
@@ -4253,4 +4619,90 @@ fn authorize_lookup(
     "lookup", "York" -> Ok(Nil)
     _, _ -> Error(Invalid("Permission denied", cause(InvalidEnvelope)))
   }
+}
+
+fn grant() -> CredentialBinding {
+  CredentialBinding(
+    CredentialId(nil),
+    "red",
+    "lee",
+    Resource("https://tools.test/item"),
+    Issuer("https://auth.test"),
+    ClientId("client"),
+    scope_set(["read", "write"]),
+  )
+}
+
+fn get_credential(source: Source) {
+  case source {
+    Stored(binding) -> Ok(Credential(binding, "private handle"))
+    CrashRead -> panic as "private read details"
+    CrashSend -> Ok(Credential(grant(), "private handle"))
+    Revoked -> Error(ConnectionLost)
+  }
+}
+
+fn get_response(source: Source) {
+  case source {
+    CrashSend -> panic as "private send details"
+    _ ->
+      Ok(
+        HttpResponse(200, "application/json", [
+          Ok(<<"{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}":utf8>>),
+        ]),
+      )
+  }
+}
+
+fn credential_transport(
+  connection: Transport,
+  source: Source,
+  events: Subject(CredentialEvent),
+) {
+  CredentialTransport(
+    connection,
+    grant(),
+    fn(request) {
+      send(events, Loaded(request))
+      get_credential(source)
+    },
+    fn(resource, handle, post) {
+      send(events, Posted(resource, handle, post))
+      get_response(source)
+    },
+    load_chunk,
+    fn(_) { Nil },
+  )
+}
+
+fn get_events(events: Subject(CredentialEvent)) -> List(CredentialEvent) {
+  case receive_forever(events) {
+    Finished -> []
+    event -> [event, ..get_events(events)]
+  }
+}
+
+fn observe_send(source: Source) {
+  let #(session, connection, wire) = open_transport("catalog")
+  let pending = start_ping(session, IntegerId(7))
+  let outbound = receive_forever(wire)
+  let events = new_subject()
+  let transport = credential_transport(connection, source, events)
+  let result = post_with_grant(outbound, transport)
+  let answer = load_answer(pending)
+  close_transport(connection)
+  send(events, Finished)
+  #(result, answer, get_events(events))
+}
+
+fn posted() -> CredentialEvent {
+  Posted(
+    grant().resource,
+    "private handle",
+    Post(
+      "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}",
+      "application/json",
+      "application/json, text/event-stream",
+    ),
+  )
 }

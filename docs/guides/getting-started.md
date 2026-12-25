@@ -4924,6 +4924,27 @@ The backend must close stdin, release the child and confirm teardown in its clea
 
 Give the transport owner a separate adapter for each [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) exchange. The authenticated sender issues one POST with the supplied request document, Content-Type and Accept. The sender owns the endpoint, credentials, version and method headers. Keep these consistent with the document. Negotiation, legacy server requests and method-specific validation need their own handling.
 
+For a protected POST, bind `CredentialTransport` to the exact connection and intended grant. Authenticate the account, check live access and load the sealed credential for every claimed request. Verify its authenticated binding before returning a private handle. Dream Agent compares the complete binding, including the effective scope set, before passing that handle to the sender. A different connection cannot claim this request even under the same name.
+
+The sender attaches the credential only at the verified resource. Enforce destination policy on redirects. Never include tokens in the request document, stream state, events, errors or logs. The transport owns cleanup.
+
+### Send a request with a bound credential <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/credential_post.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/mcp.{
+  type CredentialTransport, type Outbound, run_authorized_post,
+}
+import dream_errors.{type Error}
+
+pub fn post_with_grant(
+  outbound: Outbound,
+  transport: CredentialTransport(handle, stream),
+) -> Result(Nil, Error(AgentError)) {
+  run_authorized_post(outbound, transport)
+}
+```
+
 ### Send an outgoing request through its own HTTP exchange <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_post.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

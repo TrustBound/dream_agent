@@ -10,6 +10,8 @@
 
 ### Added
 
+- Bind protected MCP POSTs to the exact connection and authenticated grant with `run_authorized_post`.
+
 - Load MCP sign-in metadata through trusted resource and authorization server readers with `dream_agent/oauth.load_sign_in`.
 
 - Verify a single MCP code exchange when independent workers handle the same browser return.
