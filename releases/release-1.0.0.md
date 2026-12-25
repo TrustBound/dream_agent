@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Bind masked credentials to an authorized host and keep private values out of proxy results.
+
 - Check the effective host and redirects of run-scoped sandbox proxy requests.
 
 - Race independently admitted model calls while preserving the first output and losing charge evidence.
