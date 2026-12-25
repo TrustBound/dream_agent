@@ -1686,6 +1686,32 @@ The model supplies the task. Resolve the parent and current actor through truste
 
 Admit the child under the same tree and controls, rechecking tools, instructions and audience. Use its own identity and journal for later actions. A mismatched branch, child, pin or inherited session order prevents execution. Preserve the original evidence. Return checked final text or a model-safe failure. A failure after the fork commits does not erase the branch.
 
+### Read private worker measurements <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/live_snapshot.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/authorization.{type ManagedResult}
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{
+  type LiveAccess, type LiveMetrics, type Runtime, get_live_metrics,
+}
+import dream_errors.{type Error}
+import gleam/time/timestamp.{type Timestamp}
+
+pub fn sample_workers(
+  runtime: Runtime(services),
+  access: LiveAccess(transaction),
+  operator: Principal,
+  now: Timestamp,
+) -> Result(ManagedResult(LiveMetrics), Error(AgentError)) {
+  get_live_metrics(runtime, access, by: operator, at: now)
+}
+```
+
+Supply the observation time from the clock used for the activity. Each observation rechecks operator authority for the selected runtime and organization. Release measurements only for an applied result after commit. A worker leaving its activity scope disappears from subsequent observations. An empty snapshot has no peaks. A run with several operations counts once under its registered agent.
+
+Export only the aggregates. Do not use paths, model names, tool arguments or run identifiers as labels. The memory and mailbox peaks are per worker. The wait is the longest observed time waiting for a provider turn, separate from time spent calling a model. The measurement reader has no background task or exporter dependency.
+
 <a id="prepare-an-anthropic-request"></a>
 
 ## Prepare an Anthropic request

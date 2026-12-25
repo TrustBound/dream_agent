@@ -40,8 +40,9 @@ import dream_agent/runtime.{
   type Activity, type DrainStore, type Isolation, type LiveAccess,
   type RegistryShutdown, type RestartPolicy, type Runtime, type RuntimeConfig,
   type RuntimeName, ApplyingFunction, CallingModel, DrainAuthority, DrainReceipt,
-  DrainStore, Idle, Isolated, LiveAccess, RegistryShutdown, RestartPolicy,
-  RunningTool, RuntimeConfig, Unsafe, WaitingFor, run_with_activity,
+  DrainStore, Idle, Isolated, LiveAccess, LiveMetrics, RegistryShutdown,
+  RestartPolicy, RunningTool, RuntimeConfig, Unsafe, WaitingFor,
+  run_with_activity,
 }
 import dream_agent/turn.{
   type Plan, NeedModel, Produced, apply_reply, create_reply, get_plan,
@@ -52,6 +53,7 @@ import dream_test/matchers.{be_equal, be_greater_than, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, nil}
+import gleam/dict.{from_list}
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{
   type Pid, type Subject, Killed, Normal, kill, monitor, new_selector,
@@ -59,7 +61,10 @@ import gleam/erlang/process.{
   selector_receive_forever, self, send, spawn_unlinked,
 }
 import gleam/erlang/reference.{type Reference}
-import gleam/option.{None}
+import gleam/option.{None, Some}
+import gleam/time/duration.{seconds}
+import gleam/time/timestamp.{add as advance, system_time}
+
 import gleam/otp/actor.{InitExited, InitFailed}
 import gleam/otp/static_supervisor.{
   OneForOne, add, new, restart_tolerance, start,
@@ -68,6 +73,7 @@ import gleam/otp/supervision.{Temporary, Transient}
 import snippets/adapter.{adapter}
 import snippets/close_intake.{close_intake}
 import snippets/hosted_runtime.{hosted_runtime}
+import snippets/live_snapshot.{sample_workers}
 import snippets/local_runtime.{local_runtime}
 import snippets/locate_runtime.{locate_runtime}
 import snippets/named_definition.{named_definition}
@@ -876,6 +882,94 @@ pub fn tests() -> TestSuite {
         "Expected the operation to recheck the installed schema for a hosted restart",
       )
     }),
+    it(
+      "measure a provider wait at a controlled instant and remove a retired worker",
+      fn() {
+        // Arrange
+        let runtime = live_runtime()
+        let #(pid, stop) = active_worker(runtime)
+        let assert Ok(Applied([row])) = inspect_workers(runtime, "lab")
+        let now = advance(row.since, seconds(7))
+        // Act
+        let assert Ok(Applied(live)) =
+          sample_workers(runtime, access("lab"), operator("lab"), now)
+        let other =
+          sample_workers(runtime, access("other"), operator("other"), now)
+        let assert Normal = stop_worker(pid, stop)
+        let retired =
+          sample_workers(runtime, access("lab"), operator("lab"), now)
+        let actual = #(live, other, retired)
+        // Assert
+        let empty = Ok(Applied(LiveMetrics(from_list([]), None, None, None)))
+        actual
+        |> should
+        |> be_equal(#(
+          LiveMetrics(
+            from_list([#(create_agent_ref(nil), 1)]),
+            Some(row.memory_bytes),
+            Some(row.waiting_messages),
+            Some(seconds(7)),
+          ),
+          empty,
+          empty,
+        ))
+        |> or_fail_with(
+          "Expected one scoped worker, its actual mailbox and memory, and no stale series",
+        )
+      },
+    ),
+    it("combine active operations without counting the same run twice", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let #(pid, stop) = active_worker(runtime)
+      let assert Ok(Applied([first])) = inspect_workers(runtime, "lab")
+      let #(second, done) = active_worker(runtime)
+      let now = advance(first.since, seconds(9))
+      // Act
+      let assert Ok(Applied(metrics)) =
+        sample_workers(runtime, access("lab"), operator("lab"), now)
+      let assert Normal = stop_worker(pid, stop)
+      let assert Normal = stop_worker(second, done)
+      // Assert
+      #(metrics.runs, metrics.longest_provider_wait)
+      |> should
+      |> be_equal(#(from_list([#(create_agent_ref(nil), 1)]), Some(seconds(9))))
+      |> or_fail_with(
+        "Expected only one live run regardless of concurrent activity",
+      )
+    }),
+    it(
+      "aggregate distinct runs under their binding without arbitrary labels",
+      fn() {
+        // Arrange
+        let runtime = live_runtime()
+        let #(pid, stop) = active_worker(runtime)
+        let run = Run(..live_run("lab"), id: RunId(max))
+        // Act
+        let assert Ok(Ok(Applied(metrics))) =
+          run_with_activity(
+            run,
+            runtime,
+            path: "private",
+            doing: RunningTool("sensitive", "input"),
+            during: fn() {
+              sample_workers(
+                runtime,
+                access("lab"),
+                operator("lab"),
+                system_time(),
+              )
+            },
+          )
+        let assert Normal = stop_worker(pid, stop)
+        // Assert
+        metrics.runs
+        |> should
+        |> be_equal(from_list([#(create_agent_ref(nil), 2)]))
+        |> or_fail_with("Expected opaque registration labels only")
+      },
+    ),
+
     it("report a waiting worker and remove its row before it parks", fn() {
       // Arrange
       let runtime = live_runtime()
