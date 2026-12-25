@@ -170,6 +170,8 @@ pub type ConfigFault {
   InvalidCrashThreshold(value: Int)
   /// OTP requires a nonnegative restart intensity.
   InvalidRestartCount(value: Int)
+  /// The requested minimum is outside the assigned group's positive range.
+  InvalidSuccessCount(count: Int, agents: Int)
   /// The built-in batch runner requires positive read capacity.
   InvalidReadCapacity(value: Int)
   /// The restart period in seconds must be positive.

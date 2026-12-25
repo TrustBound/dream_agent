@@ -7733,3 +7733,38 @@ Inspect the original container and every mounted workspace after closing the job
 ### Exercise Linux cancellation
 
 The Linux CI probe confirms a descendant holds a workspace lock, cancels the isolated namespace through its pinned process descriptor and verifies the lock becomes available while the control pipe stays open. This tests the fixed fixture on the real host. Keep the same teardown guarantee when binding a trusted job adapter.
+
+### Require an explicit success policy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/partial_agents.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/subagent.{type Parent}
+import dream_agent/workflow.{
+  type GroupStop, type RequiredGroup, type SuccessPolicy, type Workflow,
+  run_partial_agents,
+}
+import dream_errors.{type Error}
+
+pub fn partial_agents(
+  flow: Workflow(services),
+  agents: List(
+    #(AgentBinding(services, input, output), Definition(input, output)),
+  ),
+  draft: input,
+  policy: SuccessPolicy,
+  stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  run_partial_agents(
+    flow,
+    key: "checks",
+    agents:,
+    input: draft,
+    require: policy,
+    stop:,
+  )
+}
+```
+
+Choose `AtLeast(count)` for a positive minimum within the group or `BestEffort` when all branches may fail. Store the complete plan including each partial position. A changed policy must fail recovery at the original key. Join unfinished siblings even when the minimum has been reached. Preserve failures privately and return successful results in assignment order. The driver asks the trusted stop writer to close an impossible group before scheduling or on return. During live work the scheduler must also check feasibility at each failure and fence new admissions under the tree lock.

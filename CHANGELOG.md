@@ -12,6 +12,8 @@
 
 ### Added
 
+- Require an explicit AtLeast or BestEffort policy for partial agent groups and recheck it on recovery.
+
 - Check Linux bubblewrap cancellation with a blocked descendant holding an actual workspace lock.
 
 - Check the recorded container and mount inventory after interruption, connection loss and unconfirmed teardown.

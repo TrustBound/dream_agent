@@ -20,7 +20,7 @@ import dream_agent/error.{
 }
 import dream_agent/execution.{type InputKey, type Run, InputKey, InputSource}
 import dream_agent/failure.{
-  type WorkflowFailure, WorkflowChanged, WorkflowIncomplete,
+  type WorkflowFailure, InvalidSuccessCount, WorkflowChanged, WorkflowIncomplete,
   WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/guardrail.{InputText, OutputText}
@@ -31,8 +31,8 @@ import dream_agent/internal/provider/problem.{create_error}
 
 import dream_agent/message.{type ToolResult}
 import dream_agent/outcome.{
-  type Wait, DefinitionUnavailable, RunChanged, Running, WaitingForDecision,
-  WaitingForTimer, WorkflowFailed,
+  type Wait, ConfigInvalid, DefinitionUnavailable, RunChanged, Running,
+  WaitingForDecision, WaitingForTimer, WorkflowFailed,
 }
 import dream_agent/question.{
   type Answer, type Question, FormQuestion, build_question_request,
@@ -154,6 +154,14 @@ pub type StepResult(value) {
   StepPaused(on: Wait)
 }
 
+/// Choose whether a group must produce successful outputs.
+pub type SuccessPolicy {
+  /// Require a positive number of successes within the assigned group.
+  AtLeast(count: Int)
+  /// Accept an empty output list even if every branch failed.
+  BestEffort
+}
+
 /// Keep the single call distinct from a parallel group with one input.
 pub type Position {
   /// A sequential invocation.
@@ -166,6 +174,8 @@ pub type Position {
   Parallel(index: Int)
   /// One registered agent in an ordered group sharing the same typed input.
   Assigned(index: Int, pin: Pin)
+  /// Preserve the explicit success requirement across recovery.
+  Partial(index: Int, pin: Pin, require: SuccessPolicy)
   /// A review of one exact preceding stage.
   Reviewing(writer: Writer)
   /// Continue in the original writer session with the admitted verdict.
@@ -291,11 +301,11 @@ pub type BranchReport(output) {
   BranchReport(child: RunId, result: Result(output, Error(AgentError)))
 }
 
-/// An authorized snapshot of a group in which every branch must succeed.
+/// An authorized snapshot under the registered group success requirement.
 pub type RequiredGroup(output) {
-  /// At least one branch has no terminal report and no failure is recorded.
+  /// Work remains and the success requirement is still possible.
   RequiredPending
-  /// Every child succeeded. Outputs follow input order.
+  /// The requirement was met. Successful outputs follow input order.
   RequiredComplete(outputs: List(output))
   /// All recorded failures and the remaining active children in input order.
   RequiredFailed(
@@ -668,7 +678,7 @@ pub fn plan_to_key(plan: Plan) -> String {
 pub fn invocation_to_key(call: Invocation) -> String {
   let position = case call.position {
     Single | Stage | Routed(..) | Reviewing(_) | Revising(_) -> null()
-    Parallel(index) | Assigned(index, _) -> int(index)
+    Parallel(index) | Assigned(index, _) | Partial(index, _, _) -> int(index)
   }
   preprocessed_array([
     step_to_json(call.step, is_positional(call.position)),
@@ -1181,7 +1191,7 @@ pub fn run_required_agents(
   input value: input,
   stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
 ) -> Result(RequiredGroup(output), Error(AgentError)) {
-  use #(plan, targets) <- try(create_assignment(flow, key, agents, value))
+  use #(plan, targets) <- try(create_assignment(flow, key, agents, value, None))
   run_required_plan(flow, plan, targets, stop)
 }
 
@@ -1218,7 +1228,7 @@ pub fn run_agent_reports(
   ),
   input value: input,
 ) -> Result(List(BranchReport(output)), Error(AgentError)) {
-  use #(plan, targets) <- try(create_assignment(flow, key, agents, value))
+  use #(plan, targets) <- try(create_assignment(flow, key, agents, value, None))
   use before <- try(load_progress(flow, plan))
   use pending <- try(build_pending(flow, plan, before))
   case pending.jobs {
@@ -1229,6 +1239,65 @@ pub fn run_agent_reports(
       deserialize_reports(joined, plan, targets)
     }
   }
+}
+
+/// Join all branch outcomes while success remains possible. Leave failed
+/// reports in the private journal and return successful outputs in order.
+/// On recovery or return from scheduling, stop impossible groups under lock.
+/// A live scheduler must also fence admissions when a failure commits.
+///
+///
+/// ### Require an explicit success policy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/partial_agents.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{type Parent}
+/// import dream_agent/workflow.{
+///   type GroupStop, type RequiredGroup, type SuccessPolicy, type Workflow,
+///   run_partial_agents,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn partial_agents(
+///   flow: Workflow(services),
+///   agents: List(
+///     #(AgentBinding(services, input, output), Definition(input, output)),
+///   ),
+///   draft: input,
+///   policy: SuccessPolicy,
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(RequiredGroup(output), Error(AgentError)) {
+///   run_partial_agents(
+///     flow,
+///     key: "checks",
+///     agents:,
+///     input: draft,
+///     require: policy,
+///     stop:,
+///   )
+/// }
+/// ```
+pub fn run_partial_agents(
+  flow: Workflow(services),
+  key key: String,
+  agents agents: List(
+    #(AgentBinding(services, input, output), Definition(input, output)),
+  ),
+  input value: input,
+  require policy: SuccessPolicy,
+  stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  use Nil <- try(validate_success(policy, length(agents)))
+  use #(plan, targets) <- try(create_assignment(
+    flow,
+    key,
+    agents,
+    value,
+    Some(policy),
+  ))
+  run_required_plan(flow, plan, targets, stop)
 }
 
 /// Run or recover one named review. Use a distinct journal key per round.
@@ -1393,6 +1462,17 @@ pub fn run_revision_step(
   Ok(Revision(Writer(..receipt.writer, run: report.child), draft))
 }
 
+fn validate_success(
+  policy: SuccessPolicy,
+  size: Int,
+) -> Result(Nil, Error(AgentError)) {
+  case policy {
+    AtLeast(count) if count <= 0 || count > size ->
+      Error(create_error(ConfigInvalid(InvalidSuccessCount(count, size))))
+    _ -> Ok(Nil)
+  }
+}
+
 fn create_assignment(
   flow: Workflow(services),
   key: String,
@@ -1400,13 +1480,17 @@ fn create_assignment(
     #(AgentBinding(services, input, output), Definition(input, output)),
   ),
   value: input,
+  policy: Option(SuccessPolicy),
 ) -> Result(#(Plan, List(Target(services, input, output))), Error(AgentError)) {
   let run = flow.parent.run
   let step = StepKey(run.organization, run.id, run.pin, key)
   let targets = map(agents, create_target)
   use pins <- try(try_map(targets, require_target(_, flow.registry)))
   use branches <- try(
-    strict_zip(index_map(pins, create_position), targets)
+    strict_zip(
+      index_map(pins, fn(pin, index) { create_position(pin, index, policy) }),
+      targets,
+    )
     |> map_error(invalid_group(_, step)),
   )
   let plan = Plan(step, run.pin, map(branches, serialize_branch(_, value)))
@@ -1451,8 +1535,15 @@ fn require_target(
   Ok(child)
 }
 
-fn create_position(pin: Pin, index: Int) -> Position {
-  Assigned(index, pin)
+fn create_position(
+  pin: Pin,
+  index: Int,
+  policy: Option(SuccessPolicy),
+) -> Position {
+  case policy {
+    None -> Assigned(index, pin)
+    Some(rule) -> Partial(index, pin, rule)
+  }
 }
 
 fn serialize_branch(
@@ -1519,7 +1610,7 @@ fn build_required_result(
     strict_zip(states, targets) |> map_error(invalid_group(_, plan.step)),
   )
   use state <- try(try_fold(branches, initial, add_required))
-  Ok(get_required_result(state))
+  Ok(get_required_result(state, plan.inputs))
 }
 
 fn apply_group_stop(
@@ -1579,12 +1670,28 @@ fn add_required_report(
   }
 }
 
-fn get_required_result(state: RequiredState(output)) -> RequiredGroup(output) {
-  case state.failures, state.pending {
-    [_, ..], _ ->
-      RequiredFailed(reverse(state.failures), reverse(state.running))
-    [], True -> RequiredPending
-    [], False -> RequiredComplete(reverse(state.outputs))
+fn get_required_result(
+  state: RequiredState(output),
+  inputs: List(#(Position, String)),
+) -> RequiredGroup(output) {
+  case is_unreachable(inputs, state.failures), state.pending {
+    True, _ -> RequiredFailed(reverse(state.failures), reverse(state.running))
+    False, True -> RequiredPending
+    False, False -> RequiredComplete(reverse(state.outputs))
+  }
+}
+
+// The plan builder places the same policy in every partial slot. The
+// authorized load compares the entire plan before its results reach here.
+fn is_unreachable(
+  inputs: List(#(Position, String)),
+  failures: List(#(RunId, Error(AgentError))),
+) -> Bool {
+  case inputs {
+    [#(Partial(_, _, BestEffort), _), ..] -> False
+    [#(Partial(_, _, AtLeast(count)), _), ..] ->
+      length(inputs) - length(failures) < count
+    _ -> failures != []
   }
 }
 
@@ -1598,7 +1705,12 @@ fn create_stage_position(routing: Routing, key: String) -> Position {
 fn is_positional(position: Position) -> Bool {
   case position {
     Stage | Routed(..) -> True
-    Single | Parallel(_) | Assigned(..) | Reviewing(_) | Revising(_) -> False
+    Single
+    | Parallel(_)
+    | Assigned(..)
+    | Partial(..)
+    | Reviewing(_)
+    | Revising(_) -> False
   }
 }
 
@@ -1919,7 +2031,7 @@ fn add_invocation(
 ) -> Result(Pending, Error(AgentError)) {
   let #(#(position, body), progress) = item
   let pin = case position {
-    Assigned(_, pin) -> pin
+    Assigned(_, pin) | Partial(_, pin, _) -> pin
     _ -> pending.agent
   }
   let input = StoredInput(pin, body)
@@ -2014,7 +2126,8 @@ fn run_single(
   flow: Workflow(services),
 ) -> Result(Nil, Error(AgentError)) {
   case work.invocation.position {
-    Parallel(_) | Assigned(..) -> flow.schedule([work], run_worker)
+    Parallel(_) | Assigned(..) | Partial(..) ->
+      flow.schedule([work], run_worker)
     _ -> run_worker(work)
   }
 }
