@@ -10,6 +10,8 @@
 
 ### Added
 
+- Run lifecycle checks under an application deadline with an interruptible worker.
+
 - Recover switched model steps and enforce the resolved turn allowance before new dispatch.
 
 - Select a registered fallback from a recorded model failure through harness policy.
