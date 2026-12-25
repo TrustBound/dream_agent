@@ -12,6 +12,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 - Narrow a skill’s tools to offered bindings by stable tool reference.
 
+- Read skill bodies and named resources from an authorized catalogue on every call.
+
 - Bind masked credentials to an authorized host and keep private values out of proxy results.
 
 - Check the effective host and redirects of run-scoped sandbox proxy requests.
