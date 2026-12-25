@@ -23,7 +23,7 @@ import dream_agent/execution.{type Run, ReaderId, Run, RunAudience, SharedOrder}
 import dream_agent/failure.{
   DuplicateAgentName, DuplicateProvider, ExposedProbe, HiddenProbe,
   InactivePolicy, InvalidRegistryShutdown, InvalidRestartCount,
-  InvalidRestartPeriod,
+  InvalidRestartPeriod, InvalidWarmDuration,
 }
 import dream_agent/goal.{Assessment, NotAssessed}
 import dream_agent/identity.{DefinitionVersion, RunId, RunVersion, SessionId}
@@ -41,9 +41,10 @@ import dream_agent/runtime.{
   type Activity, type DrainStore, type Isolation, type LiveAccess,
   type RegistryShutdown, type RestartPolicy, type Runtime, type RuntimeConfig,
   type RuntimeName, ApplyingFunction, CallingModel, DrainAuthority, DrainReceipt,
-  DrainStore, Idle, Isolated, LiveAccess, LiveMetrics, MetricTimer,
-  RegistryShutdown, RestartPolicy, RunningTool, RuntimeConfig, TraceModel,
-  TraceTool, Unsafe, WaitingFor, run_with_activity,
+  DrainStore, Idle, IgnoreTimer, Isolated, KeepWarmFor, LiveAccess, LiveMetrics,
+  MetricTimer, ParkImmediately, ParkWorker, RegistryShutdown, RestartPolicy,
+  RunningTool, RuntimeConfig, StayWarm, TraceModel, TraceTool, Unsafe,
+  WaitingFor, WaitingWorker, run_with_activity,
 }
 import dream_agent/trace.{
   type SpanDescription, AgentRun, CheckedContent, Exporter, ModelCall,
@@ -67,9 +68,10 @@ import gleam/erlang/process.{
 }
 import gleam/erlang/reference.{type Reference}
 import gleam/option.{type Option, None, Some}
-import gleam/time/duration.{seconds}
+import gleam/time/duration.{nanoseconds, seconds}
 import gleam/time/timestamp.{add as advance, system_time}
 
+import dream_agent/subagent.{TreeClaim}
 import gleam/otp/actor.{InitExited, InitFailed}
 import gleam/otp/static_supervisor.{
   OneForOne, add, new, restart_tolerance, start,
@@ -78,12 +80,14 @@ import gleam/otp/supervision.{Temporary, Transient}
 import snippets/adapter.{adapter}
 import snippets/close_intake.{close_intake}
 import snippets/hosted_runtime.{hosted_runtime}
+import snippets/idle_policy.{idle_policy}
 import snippets/live_snapshot.{sample_workers}
 import snippets/local_runtime.{local_runtime}
 import snippets/locate_runtime.{locate_runtime}
 import snippets/metric_source.{register_source, release_source}
 import snippets/named_definition.{named_definition}
 import snippets/observe_workers.{observe_workers}
+import snippets/parking.{parking}
 import snippets/provider_activity.{provider_activity}
 import snippets/registered.{text_definition}
 import snippets/runtime_preflight.{runtime_preflight}
@@ -277,6 +281,57 @@ pub fn tests() -> TestSuite {
         "Expected the operation to refuse a negative restart count before any schema read",
       )
     }),
+    it("reject a zero warm duration before checking the installation", fn() {
+      // Arrange
+      let zero = seconds(0)
+      // Act
+      let actual =
+        runtime_preflight(
+          create_config(),
+          Nil,
+          unexpected,
+          unexpected_probe,
+          RestartPolicy(2, 1),
+          RegistryShutdown(3),
+          KeepWarmFor(zero),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ConfigInvalid(InvalidWarmDuration(zero)))))
+      |> or_fail_with("Use ParkImmediately for immediate parking")
+    }),
+    it("reject negative warm durations before allocating a runtime name", fn() {
+      // Arrange
+      let negative = nanoseconds(-1)
+      let config =
+        RuntimeConfig(
+          ..settings("one", unexpected),
+          idle: KeepWarmFor(negative),
+        )
+      // Act
+      let actual = named_definition(config)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ConfigInvalid(InvalidWarmDuration(negative)))))
+      |> or_fail_with("Reject even a fractional negative interval")
+    }),
+    it("preserve a positive warm duration shorter than a millisecond", fn() {
+      // Arrange
+      let policy = KeepWarmFor(nanoseconds(1))
+      let config =
+        RuntimeConfig(..settings("one", current_schema), idle: policy)
+      let assert Ok(name) = named_definition(config)
+      let assert Ok(runtime) = local_runtime(name)
+      // Act
+      let actual = idle_policy(runtime)
+      // Assert
+      actual
+      |> should
+      |> be_equal(policy)
+      |> or_fail_with("Validation must not round the duration")
+    }),
     it("reject a zero restart period before any schema read", fn() {
       // Act
       let actual = invalid(RestartPolicy(2, 0), RegistryShutdown(3))
@@ -341,6 +396,7 @@ pub fn tests() -> TestSuite {
             unexpected_probe,
             original.restart,
             original.registry_shutdown,
+            ParkImmediately,
           )
 
         // Assert
@@ -366,6 +422,7 @@ pub fn tests() -> TestSuite {
           unexpected_probe,
           RestartPolicy(1, 6),
           RegistryShutdown(20),
+          ParkImmediately,
         )
 
       // Assert
@@ -389,6 +446,7 @@ pub fn tests() -> TestSuite {
           unexpected_probe,
           RestartPolicy(1, 7),
           RegistryShutdown(4),
+          ParkImmediately,
         )
 
       // Assert
@@ -600,6 +658,7 @@ pub fn tests() -> TestSuite {
           unexpected_probe,
           RestartPolicy(1, 3),
           RegistryShutdown(7),
+          ParkImmediately,
         )
 
       // Act
@@ -795,6 +854,268 @@ pub fn tests() -> TestSuite {
       |> be_equal(Ok(first))
       |> or_fail_with(
         "Expected the operation to leave the first runtime available after a duplicate start",
+      )
+    }),
+    it("retain immediate parking in a directly started runtime", fn() {
+      // Arrange
+      let assert Ok(runtime) = local_runtime(named("one"))
+
+      // Act
+      let actual = idle_policy(runtime)
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(ParkImmediately)
+      |> or_fail_with("Expected immediate parking to survive startup")
+    }),
+    it("recover the configured warm duration during runtime lookup", fn() {
+      // Arrange
+      let expected = KeepWarmFor(seconds(7))
+      let config =
+        RuntimeConfig(..settings("one", current_schema), idle: expected)
+      let assert Ok(name) = named_definition(config)
+      let assert Ok(runtime) = local_runtime(name)
+      let assert Ok(found) = locate_runtime(name)
+
+      // Act
+      let actual = idle_policy(found)
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(expected)
+      |> or_fail_with("Expected lookup to retain the configured warm duration")
+    }),
+    it("park a committed wait immediately", fn() {
+      // Arrange
+      let claim = TreeClaim(RunId(nil), max, 1)
+      let original =
+        WaitingWorker("lab", RunId(max), RunVersion(nil), claim, nil)
+      let config =
+        RuntimeConfig(..settings("one", current_schema), idle: ParkImmediately)
+      let assert Ok(name) = named_definition(config)
+      let assert Ok(runtime) = local_runtime(name)
+      let current = Some(original)
+
+      // Act
+      let actual = parking(runtime, original, current, seconds(0))
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(ParkWorker(original))
+      |> or_fail_with(
+        "Expected the driver to park a committed wait immediately",
+      )
+    }),
+    it("schedule only the remaining warm interval", fn() {
+      // Arrange
+      let claim = TreeClaim(RunId(nil), max, 1)
+      let original =
+        WaitingWorker("lab", RunId(max), RunVersion(nil), claim, nil)
+      let config =
+        RuntimeConfig(
+          ..settings("one", current_schema),
+          idle: KeepWarmFor(seconds(7)),
+        )
+      let assert Ok(name) = named_definition(config)
+      let assert Ok(runtime) = local_runtime(name)
+      let current = Some(original)
+
+      // Act
+      let actual = parking(runtime, original, current, seconds(3))
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(StayWarm(seconds(4)))
+      |> or_fail_with(
+        "Expected the driver to schedule only the remaining warm interval",
+      )
+    }),
+    it("park at the exact warm boundary", fn() {
+      // Arrange
+      let claim = TreeClaim(RunId(nil), max, 1)
+      let original =
+        WaitingWorker("lab", RunId(max), RunVersion(nil), claim, nil)
+      let config =
+        RuntimeConfig(
+          ..settings("one", current_schema),
+          idle: KeepWarmFor(seconds(7)),
+        )
+      let assert Ok(name) = named_definition(config)
+      let assert Ok(runtime) = local_runtime(name)
+      let current = Some(original)
+
+      // Act
+      let actual = parking(runtime, original, current, seconds(7))
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(ParkWorker(original))
+      |> or_fail_with("Expected the driver to park at the exact warm boundary")
+    }),
+    it("park the same worker after a delayed timer", fn() {
+      // Arrange
+      let claim = TreeClaim(RunId(nil), max, 1)
+      let original =
+        WaitingWorker("lab", RunId(max), RunVersion(nil), claim, nil)
+      let config =
+        RuntimeConfig(
+          ..settings("one", current_schema),
+          idle: KeepWarmFor(seconds(7)),
+        )
+      let assert Ok(name) = named_definition(config)
+      let assert Ok(runtime) = local_runtime(name)
+      let current = Some(original)
+
+      // Act
+      let actual = parking(runtime, original, current, seconds(8))
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(ParkWorker(original))
+      |> or_fail_with(
+        "Expected the driver to park the same worker after a delayed timer",
+      )
+    }),
+    it("ignore a timer for a replaced process in the same wait", fn() {
+      // Arrange
+      let claim = TreeClaim(RunId(nil), max, 1)
+      let original =
+        WaitingWorker("lab", RunId(max), RunVersion(nil), claim, nil)
+      let config =
+        RuntimeConfig(
+          ..settings("one", current_schema),
+          idle: KeepWarmFor(seconds(7)),
+        )
+      let assert Ok(name) = named_definition(config)
+      let assert Ok(runtime) = local_runtime(name)
+      let current = Some(WaitingWorker(..original, instance: max))
+
+      // Act
+      let actual = parking(runtime, original, current, seconds(8))
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(IgnoreTimer)
+      |> or_fail_with(
+        "Expected the driver to ignore a timer for a replaced process in the same wait",
+      )
+    }),
+    it("ignore another organization even with matching run and lease", fn() {
+      // Arrange
+      let claim = TreeClaim(RunId(nil), max, 1)
+      let original =
+        WaitingWorker("lab", RunId(max), RunVersion(nil), claim, nil)
+      let config =
+        RuntimeConfig(..settings("one", current_schema), idle: ParkImmediately)
+      let assert Ok(name) = named_definition(config)
+      let assert Ok(runtime) = local_runtime(name)
+      let current = Some(WaitingWorker(..original, organization: "other"))
+
+      // Act
+      let actual = parking(runtime, original, current, seconds(0))
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(IgnoreTimer)
+      |> or_fail_with(
+        "Expected the driver to ignore another organization even with matching run and lease",
+      )
+    }),
+    it("ignore an expired timer after resume", fn() {
+      // Arrange
+      let claim = TreeClaim(RunId(nil), max, 1)
+      let original =
+        WaitingWorker("lab", RunId(max), RunVersion(nil), claim, nil)
+      let config =
+        RuntimeConfig(
+          ..settings("one", current_schema),
+          idle: KeepWarmFor(seconds(7)),
+        )
+      let assert Ok(name) = named_definition(config)
+      let assert Ok(runtime) = local_runtime(name)
+      let current = None
+
+      // Act
+      let actual = parking(runtime, original, current, seconds(8))
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(IgnoreTimer)
+      |> or_fail_with(
+        "Expected the driver to ignore an expired timer after resume",
+      )
+    }),
+    it("ignore a timer for a prior wait on the same worker", fn() {
+      // Arrange
+      let claim = TreeClaim(RunId(nil), max, 1)
+      let original =
+        WaitingWorker("lab", RunId(max), RunVersion(nil), claim, nil)
+      let config =
+        RuntimeConfig(
+          ..settings("one", current_schema),
+          idle: KeepWarmFor(seconds(7)),
+        )
+      let assert Ok(name) = named_definition(config)
+      let assert Ok(runtime) = local_runtime(name)
+      let current = Some(WaitingWorker(..original, version: RunVersion(max)))
+
+      // Act
+      let actual = parking(runtime, original, current, seconds(8))
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(IgnoreTimer)
+      |> or_fail_with(
+        "Expected the driver to ignore a timer for a prior wait on the same worker",
+      )
+    }),
+    it("ignore a timer after takeover by the same server", fn() {
+      // Arrange
+      let claim = TreeClaim(RunId(nil), max, 1)
+      let original =
+        WaitingWorker("lab", RunId(max), RunVersion(nil), claim, nil)
+      let config =
+        RuntimeConfig(
+          ..settings("one", current_schema),
+          idle: KeepWarmFor(seconds(7)),
+        )
+      let assert Ok(name) = named_definition(config)
+      let assert Ok(runtime) = local_runtime(name)
+      let current =
+        Some(
+          WaitingWorker(..original, claim: TreeClaim(..claim, generation: 2)),
+        )
+
+      // Act
+      let actual = parking(runtime, original, current, seconds(8))
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(IgnoreTimer)
+      |> or_fail_with(
+        "Expected the driver to ignore a timer after takeover by the same server",
       )
     }),
     it("return after the selected registry exits", fn() {
@@ -1779,6 +2100,7 @@ fn invalid(
     unexpected_probe,
     restart,
     shutdown,
+    ParkImmediately,
   )
 }
 
@@ -1804,6 +2126,7 @@ fn preflight(
     fn(_) { observation },
     RestartPolicy(1, 3),
     RegistryShutdown(7),
+    ParkImmediately,
   )
 }
 
@@ -1819,6 +2142,7 @@ fn check_schema(version: Int) -> Result(Registry(Int), Error(AgentError)) {
     healthy,
     RestartPolicy(0, 1),
     RegistryShutdown(0),
+    ParkImmediately,
   )
 }
 
@@ -1846,6 +2170,7 @@ fn settings(
     healthy,
     RestartPolicy(1, 3),
     RegistryShutdown(7),
+    ParkImmediately,
   )
 }
 
@@ -1859,6 +2184,7 @@ fn single(version: String) -> Registry(Nil) {
       config.run_isolation_probe,
       config.restart,
       config.registry_shutdown,
+      ParkImmediately,
     )
   registry
 }

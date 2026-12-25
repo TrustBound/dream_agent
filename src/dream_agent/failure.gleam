@@ -8,6 +8,7 @@ import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{type DecodeError as TypeError}
 import gleam/json.{type DecodeError}
 import gleam/option.{type Option}
+import gleam/time/duration.{type Duration}
 
 /// Private evidence from a sandbox backend or session. Never include
 /// backend diagnostics in public progress or model input.
@@ -167,6 +168,8 @@ pub type ConfigFault {
   InvalidRestartPeriod(value: Int)
   /// A negative duration is not a worker shutdown deadline.
   InvalidRegistryShutdown(value: Int)
+  /// Keeping a waiting process warm requires a positive duration.
+  InvalidWarmDuration(duration: Duration)
   /// A token threshold cannot describe a negative quantity.
   InvalidTokenThreshold(value: Int)
   /// A protected suffix counts observations, including protected tools.
