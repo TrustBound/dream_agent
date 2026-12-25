@@ -12,6 +12,8 @@
 
 ### Added
 
+- Bind each ordered topic delivery to one recoverable subscriber run under contention with migration 78.
+
 - Choose NoCorrections or AllowCorrections with a positive count and private feedback when validating structured output.
 
 - Require a checked positive agent capacity in tree overrides and resolved shapes. Migration 77 checks new and updated capacity settings without rewriting history.
