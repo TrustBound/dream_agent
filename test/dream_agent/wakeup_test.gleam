@@ -1,18 +1,25 @@
 import dream_agent/wakeup.{
-  type Listener, type ListenerFailure, CapacityAvailable, DiscoveryFailed,
-  Notification, OwnershipExpired, OwnershipReleased, SubscriptionFailed,
+  type ClaimFailure, type ClaimOutcome, type CommitFailure, type Listener,
+  type ListenerFailure, CapacityAvailable, ClaimMissed, ClaimRejected,
+  ClaimStore, ClaimUnconfirmed, Claimed, CommitUnknown, DiscoveryFailed,
+  NoCapacity, Notification, OwnershipExpired, OwnershipReleased, ReleaseFailed,
+  ReservationFailed, RolledBack, SubscriptionFailed,
 }
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/list.{reverse}
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
+import snippets/claim_work.{claim_work}
 import snippets/wakeup_listener.{connect, revisit}
 
 type Action {
   Listen(channel: String)
   Scan(sql: String)
+  Reserve(target: String)
+  Commit(target: String, slot: String)
+  Release(slot: String)
   End
 }
 
@@ -24,6 +31,160 @@ const query =
 
 pub fn tests() -> TestSuite {
   describe("Durable work discovery", [
+    it("leave the queue untouched when capacity is exhausted", fn() {
+      // Arrange
+      let reservation = Ok(None)
+      let transaction = Ok(Some("generation"))
+      let release = Ok(Nil)
+      // Act
+      let actual = attempt_claim(reservation, transaction, release)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(NoCapacity), [Reserve("trigger")]))
+      |> or_fail_with(
+        "Expected to leave the queue untouched when capacity is exhausted",
+      )
+    }),
+    it("return a capacity error before opening a claim", fn() {
+      // Arrange
+      let reservation = Error("unavailable")
+      let transaction = Ok(Some("generation"))
+      let release = Ok(Nil)
+      // Act
+      let actual = attempt_claim(reservation, transaction, release)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Error(ReservationFailed("unavailable")), [Reserve("trigger")]),
+      )
+      |> or_fail_with(
+        "Expected to return a capacity error before opening a claim",
+      )
+    }),
+    it("transfer the reservation with the committed receipt", fn() {
+      // Arrange
+      let reservation = Ok(Some("reservation"))
+      let transaction = Ok(Some("generation"))
+      let release = Ok(Nil)
+      // Act
+      let actual = attempt_claim(reservation, transaction, release)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(Claimed("reservation", "generation")), [
+          Reserve("trigger"),
+          Commit("trigger", "reservation"),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to transfer the reservation with the committed receipt",
+      )
+    }),
+    it("release unused capacity after missing a locked row", fn() {
+      // Arrange
+      let reservation = Ok(Some("reservation"))
+      let transaction = Ok(None)
+      let release = Ok(Nil)
+      // Act
+      let actual = attempt_claim(reservation, transaction, release)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(ClaimMissed), [
+          Reserve("trigger"),
+          Commit("trigger", "reservation"),
+          Release("reservation"),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to release unused capacity after missing a locked row",
+      )
+    }),
+    it("return capacity and preserve a rolled back claim error", fn() {
+      // Arrange
+      let reservation = Ok(Some("reservation"))
+      let transaction = Error(RolledBack("stale"))
+      let release = Ok(Nil)
+      // Act
+      let actual = attempt_claim(reservation, transaction, release)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Error(ClaimRejected("stale")), [
+          Reserve("trigger"),
+          Commit("trigger", "reservation"),
+          Release("reservation"),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to return capacity and preserve a rolled back claim error",
+      )
+    }),
+    it("retain the reservation after a lost claim acknowledgement", fn() {
+      // Arrange
+      let reservation = Ok(Some("reservation"))
+      let transaction = Error(CommitUnknown("lost"))
+      let release = Ok(Nil)
+      // Act
+      let actual = attempt_claim(reservation, transaction, release)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Error(ClaimUnconfirmed("reservation", "lost")), [
+          Reserve("trigger"),
+          Commit("trigger", "reservation"),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to retain the reservation after a lost claim acknowledgement",
+      )
+    }),
+    it("preserve failed release evidence on a claim miss", fn() {
+      // Arrange
+      let reservation = Ok(Some("reservation"))
+      let transaction = Ok(None)
+      let release = Error("unavailable")
+      // Act
+      let actual = attempt_claim(reservation, transaction, release)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Error(ReleaseFailed("reservation", "unavailable", None)), [
+          Reserve("trigger"),
+          Commit("trigger", "reservation"),
+          Release("reservation"),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to preserve failed release evidence on a claim miss",
+      )
+    }),
+    it("preserve both rollback and release failures", fn() {
+      // Arrange
+      let reservation = Ok(Some("reservation"))
+      let transaction = Error(RolledBack("stale"))
+      let release = Error("unavailable")
+      // Act
+      let actual = attempt_claim(reservation, transaction, release)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Error(ReleaseFailed("reservation", "unavailable", Some("stale"))), [
+          Reserve("trigger"),
+          Commit("trigger", "reservation"),
+          Release("reservation"),
+        ]),
+      )
+      |> or_fail_with("Expected to preserve both rollback and release failures")
+    }),
     it("commit the subscription before the first discovery", fn() {
       // Act
       let actual = attempt(Ok(Nil), Ok("ready"))
@@ -253,4 +414,32 @@ fn collect(events: Subject(Action), previous: List(Action)) -> List(Action) {
     End -> reverse(previous)
     event -> collect(events, [event, ..previous])
   }
+}
+
+fn attempt_claim(
+  reservation: Result(Option(String), String),
+  transaction: Result(Option(String), CommitFailure(String)),
+  release: Result(Nil, String),
+) -> #(
+  Result(ClaimOutcome(String, String), ClaimFailure(String, String)),
+  List(Action),
+) {
+  let events = new_subject()
+  let store =
+    ClaimStore(
+      fn(target) {
+        send(events, Reserve(target))
+        reservation
+      },
+      fn(target, slot) {
+        send(events, Commit(target, slot))
+        transaction
+      },
+      fn(slot) {
+        send(events, Release(slot))
+        release
+      },
+    )
+  let result = claim_work("trigger", store)
+  #(result, observed(events))
 }

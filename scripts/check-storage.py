@@ -1169,26 +1169,50 @@ def check_work_race(psql, env, support):
     connection = support + """
         SET ROLE agent_runtime;
         SET dream_agent.scope='runtime';
-        CREATE FUNCTION pg_temp.claim_work(server integer) RETURNS agent_wakeups LANGUAGE sql AS $$
+        CREATE FUNCTION pg_temp.claim_work(server integer, reservation integer) RETURNS agent_wakeups LANGUAGE sql AS $$
           SELECT agent_claim_eligible_work(ROW(pg_current_xact_id(),'red',pg_temp.id(server),
             pg_temp.id(40000),pg_temp.id(40010),pg_temp.id(40000),pg_temp.id(40002),0,
-            pg_temp.id(server+10),true)::agent_work_admission,9007199254740993)
+            pg_temp.id(reservation),true)::agent_work_admission,9007199254740993)
         $$;
     """
     options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    with subprocess.Popen(psql, **options) as holder, subprocess.Popen(psql, **options) as other:
+    command = ["gleam", "run", "-m", "claim_fixture"]
+
+    def expect(vm, expected, reply=None):
+        actual = vm.stdout.readline().strip() if reply is None else read_session(vm, reply)
+        if actual != expected:
+            raise SystemExit(f"Expected {expected!r} from claim driver, got {actual!r}")
+
+    with subprocess.Popen(command, cwd=ROOT, **options) as full:
+        expect(full, "reserve 40010")
+        expect(full, "full", "full")
+        if full.wait():
+            raise SystemExit("Capacity exhaustion failed")
+
+    with subprocess.Popen(psql, **options) as holder, subprocess.Popen(psql, **options) as other, \
+            subprocess.Popen(command, cwd=ROOT, **options) as winner, \
+            subprocess.Popen(command, cwd=ROOT, **options) as contender:
         try:
-            first = "BEGIN; SELECT (pg_temp.claim_work(40030)).claimed_generation=1;"
+            expect(winner, "reserve 40010")
+            expect(winner, "claim 40010 40040", "40040")
+            first = "BEGIN; SELECT (pg_temp.claim_work(40030,40040)).claimed_generation=1;"
             if read_session(holder, connection + first) != "t":
                 raise SystemExit("The first worker did not acquire the trigger")
-            if read_session(other, connection + "SELECT pg_temp.claim_work(40031) IS NULL;") != "t":
+            expect(contender, "reserve 40010")
+            expect(contender, "claim 40010 40041", "40041")
+            if read_session(other, connection + "SELECT pg_temp.claim_work(40031,40041) IS NULL;") != "t":
                 raise SystemExit("A locked tree was claimed twice")
-            holder.stdin.write("COMMIT;\n")
+            expect(contender, "release 40041", "miss")
+            expect(contender, "miss", "released")
+            if read_session(holder, "COMMIT; SELECT 1;") != "1":
+                raise SystemExit("Work claim did not commit")
+            expect(winner, "held 40040 1", "1")
         finally:
-            holder.stdin.close()
-            other.stdin.close()
-        if holder.wait() or other.wait():
+            for process in (holder, other, winner, contender):
+                process.stdin.close()
+        if holder.wait() or other.wait() or winner.wait() or contender.wait():
             raise SystemExit("Competing queue admissions failed")
+    print("Verified claim driver capacity exhaustion, committed transfer and competing release")
 
 
 def check_budget_race(psql, env, support):
