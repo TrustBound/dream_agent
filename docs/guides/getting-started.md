@@ -7591,3 +7591,28 @@ Use `container_sandbox` with a trusted engine port. It selects gVisor and a read
 Build a `JobTransport` with the existing `RemoteTransport` constructor. The port can be a local engine client. Reserve an identity for the run, resolve the image and mount sources under current authority, and create the isolated container before running any user command. Return the actual inspected profile. The library compares the entire profile on open, dispatch and release. A missing runtime or unsupported policy must fail the request. Never substitute host execution.
 
 On cancellation the session interrupts its operation worker and closes the originally reserved job. The engine must cancel external work, verify removal of the container and mounts, and report any uncertainty. Reconcile partial creation inside the open callback. Reconcile external effects independently. Tests use a recorded port. Installing the package does not provision a container engine.
+
+### Select the isolation port on the execution host <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/host_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/failure.{type SandboxFailure}
+import dream_agent/sandbox.{
+  type HostProfile, type HostSystem, type JobTransport, type Scope, os_sandbox,
+  start_session,
+}
+
+pub fn start_host(
+  engine: JobTransport(port, HostProfile(controls), operation, output),
+  port: port,
+  identify: fn(port) -> Result(HostSystem, SandboxFailure),
+  workspace: String,
+  writable: List(String),
+  controls: controls,
+  scope: Scope,
+) {
+  os_sandbox(engine, port, identify:, workspace:, writable:, controls:)
+  |> start_session(scope: scope)
+}
+```
+
+The trusted host port identifies the execution system and enforces the requested workspace, writable paths and controls. Linux requires bubblewrap and macOS requires Seatbelt. Return an error if the backend is unavailable. Report the effective profile from the running job so the session can reject substitutions. The port must stop descendants and release the workspace on teardown.

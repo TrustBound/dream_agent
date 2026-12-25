@@ -120,6 +120,48 @@ pub type ContainerProfile(controls) {
   )
 }
 
+/// Platform identified by the trusted engine on the execution host.
+pub type HostSystem {
+  /// The host supports the Linux port.
+  Linux
+  /// The host supports the macOS port.
+  MacOS
+}
+
+/// Isolation mechanism the port must enforce before admitting any command.
+pub type HostIsolation {
+  /// Linux namespace and mount isolation.
+  Bubblewrap
+  /// macOS sandbox profile.
+  Seatbelt
+}
+
+/// The trusted port resolves paths inside the authorized workspace and
+/// verifies effective isolation and controls on each acknowledgement.
+pub type HostProfile(controls) {
+  /// Use the same mount identity for execution, cancellation and cleanup.
+  HostProfile(
+    isolation: HostIsolation,
+    workspace: String,
+    root: MountAccess,
+    writable: List(String),
+    controls: controls,
+  )
+}
+
+/// The engine and the requested workspace before host capability discovery.
+pub opaque type HostSettings(port, controls, operation, output) {
+  /// Keep host handles and the capability check outside the recorded job.
+  HostSettings(
+    engine: JobTransport(port, HostProfile(controls), operation, output),
+    port: port,
+    identify: fn(port) -> Result(HostSystem, SandboxFailure),
+    workspace: String,
+    writable: List(String),
+    controls: controls,
+  )
+}
+
 /// Service adapter with a bound URL and credential type.
 pub type RemoteTransport(policy, operation, output) =
   JobTransport(RemoteEndpoint, policy, operation, output)
@@ -257,6 +299,51 @@ pub fn container_sandbox(
 ) {
   let profile = ContainerProfile(GVisor, image, ReadOnly, mounts, controls)
   build_sandbox(engine, port, profile)
+}
+
+/// Identify the execution host when opening the session. The trusted port
+/// must report BackendUnavailable if it cannot provide the selected isolation.
+/// Check every writable path against the mounted workspace and the current
+/// grant. The controls include the required network and execution policy.
+///
+/// ### Select the isolation port on the execution host <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/host_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/failure.{type SandboxFailure}
+/// import dream_agent/sandbox.{
+///   type HostProfile, type HostSystem, type JobTransport, type Scope, os_sandbox,
+///   start_session,
+/// }
+///
+/// pub fn start_host(
+///   engine: JobTransport(port, HostProfile(controls), operation, output),
+///   port: port,
+///   identify: fn(port) -> Result(HostSystem, SandboxFailure),
+///   workspace: String,
+///   writable: List(String),
+///   controls: controls,
+///   scope: Scope,
+/// ) {
+///   os_sandbox(engine, port, identify:, workspace:, writable:, controls:)
+///   |> start_session(scope: scope)
+/// }
+/// ```
+pub fn os_sandbox(
+  engine: JobTransport(port, HostProfile(controls), operation, output),
+  port: port,
+  identify identify: fn(port) -> Result(HostSystem, SandboxFailure),
+  workspace workspace: String,
+  writable writable: List(String),
+  controls controls: controls,
+) -> Sandbox(
+  HostSettings(port, controls, operation, output),
+  JobWorkspace(port, HostProfile(controls), operation, output),
+  operation,
+  output,
+) {
+  let settings =
+    HostSettings(engine, port, identify, workspace, writable, controls)
+  Sandbox(settings, start_host, engine.authorize, run_remote, stop_remote)
 }
 
 /// Open the selected isolation backend for a verified run scope. Call from the process that owns that run. The backend must clean up partial acquisition on failure.
@@ -455,6 +542,29 @@ fn build_sandbox(
 ) {
   let settings = JobSettings(endpoint, restrictions, transport)
   Sandbox(settings, start_remote, transport.authorize, run_remote, stop_remote)
+}
+
+fn start_host(
+  settings: HostSettings(port, controls, operation, output),
+  scope: Scope,
+) -> Result(
+  JobWorkspace(port, HostProfile(controls), operation, output),
+  SandboxFailure,
+) {
+  use host <- try(settings.identify(settings.port))
+  let isolation = case host {
+    Linux -> Bubblewrap
+    MacOS -> Seatbelt
+  }
+  let profile =
+    HostProfile(
+      isolation,
+      settings.workspace,
+      ReadOnly,
+      settings.writable,
+      settings.controls,
+    )
+  start_remote(JobSettings(settings.port, profile, settings.engine), scope)
 }
 
 fn start_remote(

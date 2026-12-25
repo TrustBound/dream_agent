@@ -12,6 +12,8 @@
 
 ### Added
 
+- Bind host sandbox sessions to bubblewrap on Linux or Seatbelt on macOS through a trusted execution port.
+
 - Bind a gVisor engine port with `container_sandbox` and verify the reported runtime, image, mounts and controls. Existing remote service types remain available as aliases.
 
 - Verify the Linux sandbox fixture hides host network interfaces and releases a descendant’s file lock after command failure.
