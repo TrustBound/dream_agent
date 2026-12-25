@@ -1920,6 +1920,13 @@ def check_schema(psql, env):
     check_schedule_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_atomic_publication.sql").read_text())
     check_message_history(execute, support)
+    compete_for_work(
+        psql, env, support + "SET ROLE fixture_writer; SET dream_agent.organization='red';",
+        "BEGIN; DELETE FROM agent_content_bodies WHERE reference=pg_temp.id(2001) RETURNING true;",
+        "WITH removed AS (DELETE FROM agent_content_bodies WHERE reference=pg_temp.id(2001) RETURNING *) "
+        "SELECT pg_temp.verify(NOT EXISTS(SELECT FROM removed),'no duplicate removal');",
+    )
+    execute(support + (ROOT / "test/sql/reload_content_records.sql").read_text())
     check_claim_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_claim_tree.sql").read_text())
     check_input_race(psql, env, support)

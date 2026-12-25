@@ -7289,3 +7289,11 @@ Apply migration 65 before using scheduled delivery. Bind the connection to the a
 Recover pending work from `agent_schedule_ticks` where `fired_at` is null. In the transaction that calls `agent_fire_tick`, the trusted adapter must check the active definition and lock current start authority. Pass only authorized subscribers. Pass an empty array for an explicit skip. A failed lookup must abort the transaction. The timer identifies the source without impersonating a person.
 
 The database checks the topic version and due time under lock. It commits the message, ordered deliveries, wake-ups and receipt together. Read the original message ID after a lost response. A skipped occurrence has a recorded firing time and no message. The schedule key is independent of the ordinary publication window.
+
+### Remove a private body without losing its event
+
+Apply migration 66. Inside an authorized organization transaction, insert private bytes into `agent_content_bodies` with a fresh reference. Store that reference in the event's payload field or the message's data reference. Add every direct derivation to `agent_content_sources` before committing. An existing external payload is not automatically imported. Keep private text out of keys and audit labels.
+
+When the harness authorizes removal, delete the scoped body. PostgreSQL records a marker in `agent_content_removals` in the same transaction. A rolled back delete leaves no marker. Use both organization and reference in joins. A missing body without a verified marker is inconclusive. Never infer permission from the presence of a record.
+
+Event positions and source links survive. A source marker does not erase separate summaries, caches, provider state or external copies. Check source access and removal before reusing derived material. Restore current markers before serving recovered history.
