@@ -1,10 +1,12 @@
+import dream_agent/outcome.{Automatic, Manual}
 import dream_agent/wakeup.{
   type ClaimFailure, type ClaimOutcome, type CommitFailure, type Listener,
-  type ListenerFailure, CapacityAvailable, ClaimMissed, ClaimRejected,
-  ClaimStore, ClaimUnconfirmed, Claimed, CommitUnknown, DiscoveryFailed,
-  HistoricalClaim, NoCapacity, Notification, OwnershipExpired, OwnershipReleased,
-  ReceiptLookupFailed, ReceiptMismatch, ReleaseFailed, ReservationFailed,
-  RolledBack, SubscriptionFailed,
+  type ListenerFailure, AdmissionFailed, AwaitingCapacity, CapacityAvailable,
+  ClaimMissed, ClaimRejected, ClaimStore, ClaimUnconfirmed, Claimed,
+  CommitUnknown, DiscoveryFailed, HistoricalClaim, ManualClaim, NoCapacity,
+  Notification, OwnershipExpired, OwnershipReleased, ReceiptLookupFailed,
+  ReceiptMismatch, ReleaseFailed, ReservationFailed, RolledBack,
+  StartUnconfirmed, SubscriptionFailed, WorkUnavailable, WorkerStarted,
 }
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
@@ -14,6 +16,7 @@ import gleam/list.{reverse}
 import gleam/option.{type Option, None, Some}
 import snippets/claim_history.{claim_history}
 import snippets/claim_work.{claim_work}
+import snippets/drive_claim.{drive_claim}
 import snippets/wakeup_listener.{connect, revisit}
 
 type Action {
@@ -33,6 +36,100 @@ const query =
 
 pub fn tests() -> TestSuite {
   describe("Durable work discovery", [
+    it("preserve manual advancement", fn() {
+      // Arrange
+      let store =
+        ClaimStore(
+          fn(_) { Ok(Some("held")) },
+          fn(_, _) { Ok(Some(#(Manual, "proof"))) },
+          fn(_) { panic },
+        )
+      // Act
+      let actual = drive_claim("work", store, fn(_, _) { panic })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ManualClaim("held", "proof")))
+      |> or_fail_with("Expected the driver to preserve manual advancement")
+    }),
+    it("deliver confirmed automatic work", fn() {
+      // Arrange
+      let store =
+        ClaimStore(
+          fn(_) { Ok(Some("held")) },
+          fn(_, _) { Ok(Some(#(Automatic, "proof"))) },
+          fn(_) { panic },
+        )
+      // Act
+      let actual = drive_claim("work", store, fn(_, _) { Ok(Nil) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(WorkerStarted("held", "proof")))
+      |> or_fail_with("Expected the driver to deliver confirmed automatic work")
+    }),
+    it("retain the slot on uncertain startup", fn() {
+      // Arrange
+      let store =
+        ClaimStore(
+          fn(_) { Ok(Some("held")) },
+          fn(_, _) { Ok(Some(#(Automatic, "proof"))) },
+          fn(_) { panic },
+        )
+      // Act
+      let actual = drive_claim("work", store, fn(_, _) { Error("lost") })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(StartUnconfirmed("held", "proof", "lost")))
+      |> or_fail_with(
+        "Expected the driver to retain the slot on uncertain startup",
+      )
+    }),
+    it("withhold an unconfirmed admission", fn() {
+      // Arrange
+      let store =
+        ClaimStore(
+          fn(_) { Ok(Some("held")) },
+          fn(_, _) { Error(CommitUnknown("lost")) },
+          fn(_) { panic },
+        )
+      // Act
+      let actual = drive_claim("work", store, fn(_, _) { panic })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(AdmissionFailed(ClaimUnconfirmed("held", "lost"))))
+      |> or_fail_with(
+        "Expected the driver to withhold an unconfirmed admission",
+      )
+    }),
+    it("leave blocked work queued", fn() {
+      // Arrange
+      let store =
+        ClaimStore(fn(_) { Ok(None) }, fn(_, _) { panic }, fn(_) { panic })
+      // Act
+      let actual = drive_claim("work", store, fn(_, _) { panic })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AwaitingCapacity))
+      |> or_fail_with("Expected the driver to leave blocked work queued")
+    }),
+    it("skip a released miss", fn() {
+      // Arrange
+      let store =
+        ClaimStore(fn(_) { Ok(Some("held")) }, fn(_, _) { Ok(None) }, fn(_) {
+          Ok(Nil)
+        })
+      // Act
+      let actual = drive_claim("work", store, fn(_, _) { panic })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(WorkUnavailable))
+      |> or_fail_with("Expected the driver to skip a released miss")
+    }),
     it(
       "retain the reservation and original error alongside a historical receipt",
       fn() {

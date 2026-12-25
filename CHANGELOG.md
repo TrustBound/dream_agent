@@ -12,6 +12,8 @@
 
 ### Added
 
+- Transfer confirmed work by its persisted driver while preserving the slot and receipt on uncertain startup.
+
 - Reserve managed slots across workers and check current capacity when recovering a committed claim.
 
 - Restore scheduled messages through the existing timer keeper with the original planned time and message ID.
