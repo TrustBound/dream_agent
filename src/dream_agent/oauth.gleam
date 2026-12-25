@@ -9,9 +9,10 @@ import dream_agent/failure.{
   AuthorizationIssuerChanged, AuthorizationIssuerMissing,
   AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, BrowserSessionChanged, BrowserStateChanged,
-  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidIssuerLocation,
-  InvalidPacket, InvalidResourceLocation, InvalidTokenResponse,
-  MissingBrowserState, RepeatedAuthorizationParameter, ResourceDiscoveryCrashed,
+  GrantBindingChanged, GrantScopesChanged, InvalidAuthorizationQuery,
+  InvalidAuthorizationResponse, InvalidIssuerLocation, InvalidPacket,
+  InvalidResourceLocation, InvalidTokenResponse, MissingBrowserState,
+  RepeatedAuthorizationParameter, ResourceDiscoveryCrashed,
   ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/internal/agent/callback.{run_guarded}
@@ -32,8 +33,8 @@ import gleam/dynamic/decode.{
 import gleam/list.{contains, map as map_list, try_fold}
 import gleam/option.{type Option, None, Some, from_result}
 import gleam/result.{map_error, replace_error, try}
-import gleam/set.{type Set}
-import gleam/string.{contains as contains_text, drop_end, ends_with}
+import gleam/set.{type Set, from_list as scope_set}
+import gleam/string.{contains as contains_text, drop_end, ends_with, split}
 import gleam/uri.{
   type Uri, Uri, parse as parse_uri, parse_query, to_string as uri_to_string,
 }
@@ -357,6 +358,51 @@ pub fn parse_token_response(
     run(raw, build_token_decoder()),
     build_server_error(server, InvalidTokenResponse),
   )
+}
+
+/// Check a proposed storage binding against the authenticated exchange.
+/// Supply independently resolved effective scopes in the grant. An explicit
+/// response scope must match exactly as a case-sensitive set. If absent,
+/// the adapter is responsible for resolving it from authoritative evidence.
+/// This checks consistency only. It cannot authenticate the token or grant.
+///
+/// ### Check a grant before sealing the credential <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_grant.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/oauth.{
+///   type Binding, type CredentialBinding, type TokenResponse,
+///   validate_credential_binding,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn check_grant(
+///   grant: CredentialBinding,
+///   current: Binding,
+///   response: TokenResponse,
+/// ) -> Result(Nil, Error(AgentError)) {
+///   validate_credential_binding(grant, current:, response:)
+/// }
+/// ```
+pub fn validate_credential_binding(
+  grant: CredentialBinding,
+  current current: Binding,
+  response response: TokenResponse,
+) -> Result(Nil, Error(AgentError)) {
+  use _ <- try(require_match(
+    is_same_principal(grant, current),
+    current,
+    GrantBindingChanged,
+  ))
+  case response.scope {
+    None -> Ok(Nil)
+    Some(value) ->
+      require_match(
+        scope_set(split(value, " ")) == grant.scopes,
+        current,
+        GrantScopesChanged,
+      )
+  }
 }
 
 /// Resolve the selected challenge or use well-known resource locations.
@@ -783,6 +829,23 @@ fn load_document(
     Ok(value) -> Ok(value)
     Error(errors) -> Error(build_error(binding, InvalidPacket(errors)))
   }
+}
+
+fn is_same_principal(grant: CredentialBinding, current: Binding) -> Bool {
+  #(
+    grant.organization,
+    grant.account,
+    grant.issuer,
+    grant.resource,
+    grant.client_id,
+  )
+  == #(
+    current.organization,
+    current.account,
+    current.issuer,
+    current.resource,
+    current.client_id,
+  )
 }
 
 fn build_token_decoder() -> Decoder(TokenResponse) {

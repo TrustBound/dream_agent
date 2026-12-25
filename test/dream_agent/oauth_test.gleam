@@ -6,18 +6,19 @@ import dream_agent/failure.{
   AuthorizationIssuerChanged, AuthorizationIssuerMissing,
   AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, BrowserSessionChanged, BrowserStateChanged,
-  ConnectionLost, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
-  InvalidChallenge, InvalidDocument, InvalidIssuerLocation, InvalidPacket,
-  InvalidResourceLocation, InvalidTokenResponse, MissingBrowserState,
-  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
-  ResourceDiscoveryCrashed, ServerDiscoveryCrashed, StateConsumptionCrashed,
+  ConnectionLost, GrantBindingChanged, GrantScopesChanged,
+  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidChallenge,
+  InvalidDocument, InvalidIssuerLocation, InvalidPacket, InvalidResourceLocation,
+  InvalidTokenResponse, MissingBrowserState, RepeatedAuthorizationParameter,
+  RepeatedChallengeParameter, RepeatedMember, ResourceDiscoveryCrashed,
+  ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/oauth.{
   type AuthorizationCode, type Binding, type BrowserState, type Issuer,
   type Metadata, type Resource, AuthorizationCode, Binding, BrowserSessionId,
-  BrowserState, Callback, Challenge, ClientId, CodeVerifier, Discovery, Issuer,
-  Metadata, Resource, SignInAdapter, SignInId, StoredState, StoredVerifier,
-  TokenChallenge, TokenRequest, TokenResponse,
+  BrowserState, Callback, Challenge, ClientId, CodeVerifier, CredentialBinding,
+  CredentialId, Discovery, Issuer, Metadata, Resource, SignInAdapter, SignInId,
+  StoredState, StoredVerifier, TokenChallenge, TokenRequest, TokenResponse,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Failed, Invalid}
@@ -29,11 +30,13 @@ import gleam/dict.{from_list}
 import gleam/dynamic/decode.{DecodeError}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/option.{type Option, None, Some}
+import gleam/set.{from_list as scope_set}
 import snippets/browser_state.{check_browser}
 import snippets/oauth_authorization.{authorization_fields}
 import snippets/oauth_binding.{check_discovery, check_return}
 import snippets/oauth_challenges.{read_challenges}
 import snippets/oauth_discovery.{discover_sign_in}
+import snippets/oauth_grant.{check_grant}
 import snippets/oauth_issuer_locations.{issuer_locations}
 import snippets/oauth_resource_locations.{resource_locations}
 import snippets/oauth_return.{finish_sign_in}
@@ -58,6 +61,357 @@ type Behavior {
 
 pub fn tests() -> TestSuite {
   describe("MCP sign-in", [
+    it("match the effective scopes regardless of wire order", fn() {
+      // Arrange
+      let grant =
+        CredentialBinding(
+          CredentialId(nil),
+          "red",
+          "lee",
+          Resource("https://tools.test/item"),
+          Issuer("https://auth.test"),
+          ClientId("client"),
+          scope_set(["read", "Write"]),
+        )
+      let current = binding()
+      let response =
+        TokenResponse("synthetic", "Bearer", None, Some("Write read"), None)
+      // Act
+      let actual = check_grant(grant, current, response)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Nil))
+      |> or_fail_with(
+        "Expected to match the effective scopes regardless of wire order",
+      )
+    }),
+    it("compare repeated scopes as a set", fn() {
+      // Arrange
+      let grant =
+        CredentialBinding(
+          CredentialId(nil),
+          "red",
+          "lee",
+          Resource("https://tools.test/item"),
+          Issuer("https://auth.test"),
+          ClientId("client"),
+          scope_set(["read", "Write"]),
+        )
+      let current = binding()
+      let response =
+        TokenResponse(
+          "synthetic",
+          "Bearer",
+          None,
+          Some("read read Write"),
+          None,
+        )
+      // Act
+      let actual = check_grant(grant, current, response)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Nil))
+      |> or_fail_with("Expected to compare repeated scopes as a set")
+    }),
+    it(
+      "keep the independently resolved grant when the response omits scope",
+      fn() {
+        // Arrange
+        let grant =
+          CredentialBinding(
+            CredentialId(nil),
+            "red",
+            "lee",
+            Resource("https://tools.test/item"),
+            Issuer("https://auth.test"),
+            ClientId("client"),
+            scope_set(["read", "Write"]),
+          )
+        let current = binding()
+        let response = TokenResponse("synthetic", "Bearer", None, None, None)
+        // Act
+        let actual = check_grant(grant, current, response)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(Nil))
+        |> or_fail_with(
+          "Expected to keep the independently resolved grant when the response omits scope",
+        )
+      },
+    ),
+    it("withhold the credential after changed case", fn() {
+      // Arrange
+      let grant =
+        CredentialBinding(
+          CredentialId(nil),
+          "red",
+          "lee",
+          Resource("https://tools.test/item"),
+          Issuer("https://auth.test"),
+          ClientId("client"),
+          scope_set(["read", "Write"]),
+        )
+      let current = binding()
+      let response =
+        TokenResponse("synthetic", "Bearer", None, Some("read write"), None)
+      // Act
+      let actual = check_grant(grant, current, response)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "OAuth grant scopes changed",
+          AgentError(None, None, McpFailed("catalog", GrantScopesChanged)),
+        )),
+      )
+      |> or_fail_with("Expected to withhold the credential after changed case")
+    }),
+    it("withhold the credential after an additional scope", fn() {
+      // Arrange
+      let grant =
+        CredentialBinding(
+          CredentialId(nil),
+          "red",
+          "lee",
+          Resource("https://tools.test/item"),
+          Issuer("https://auth.test"),
+          ClientId("client"),
+          scope_set(["read", "Write"]),
+        )
+      let current = binding()
+      let response =
+        TokenResponse(
+          "synthetic",
+          "Bearer",
+          None,
+          Some("Write read admin"),
+          None,
+        )
+      // Act
+      let actual = check_grant(grant, current, response)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "OAuth grant scopes changed",
+          AgentError(None, None, McpFailed("catalog", GrantScopesChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold the credential after an additional scope",
+      )
+    }),
+    it("withhold the credential after a missing scope", fn() {
+      // Arrange
+      let grant =
+        CredentialBinding(
+          CredentialId(nil),
+          "red",
+          "lee",
+          Resource("https://tools.test/item"),
+          Issuer("https://auth.test"),
+          ClientId("client"),
+          scope_set(["read", "Write"]),
+        )
+      let current = binding()
+      let response =
+        TokenResponse("synthetic", "Bearer", None, Some("read"), None)
+      // Act
+      let actual = check_grant(grant, current, response)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "OAuth grant scopes changed",
+          AgentError(None, None, McpFailed("catalog", GrantScopesChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold the credential after a missing scope",
+      )
+    }),
+    it("withhold the credential after a different scope delimiter", fn() {
+      // Arrange
+      let grant =
+        CredentialBinding(
+          CredentialId(nil),
+          "red",
+          "lee",
+          Resource("https://tools.test/item"),
+          Issuer("https://auth.test"),
+          ClientId("client"),
+          scope_set(["read", "Write"]),
+        )
+      let current = binding()
+      let response =
+        TokenResponse("synthetic", "Bearer", None, Some("read+Write"), None)
+      // Act
+      let actual = check_grant(grant, current, response)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "OAuth grant scopes changed",
+          AgentError(None, None, McpFailed("catalog", GrantScopesChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold the credential after a different scope delimiter",
+      )
+    }),
+    it("refuse a different organization even with no response scope", fn() {
+      // Arrange
+      let grant =
+        CredentialBinding(
+          CredentialId(nil),
+          "blue",
+          "lee",
+          Resource("https://tools.test/item"),
+          Issuer("https://auth.test"),
+          ClientId("client"),
+          scope_set(["read", "Write"]),
+        )
+      let current = binding()
+      let response = TokenResponse("synthetic", "Bearer", None, None, None)
+      // Act
+      let actual = check_grant(grant, current, response)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "OAuth grant binding changed",
+          AgentError(None, None, McpFailed("catalog", GrantBindingChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to refuse a different organization even with no response scope",
+      )
+    }),
+    it("refuse a different account even with no response scope", fn() {
+      // Arrange
+      let grant =
+        CredentialBinding(
+          CredentialId(nil),
+          "red",
+          "other",
+          Resource("https://tools.test/item"),
+          Issuer("https://auth.test"),
+          ClientId("client"),
+          scope_set(["read", "Write"]),
+        )
+      let current = binding()
+      let response = TokenResponse("synthetic", "Bearer", None, None, None)
+      // Act
+      let actual = check_grant(grant, current, response)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "OAuth grant binding changed",
+          AgentError(None, None, McpFailed("catalog", GrantBindingChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to refuse a different account even with no response scope",
+      )
+    }),
+    it("refuse a different issuer even with no response scope", fn() {
+      // Arrange
+      let grant =
+        CredentialBinding(
+          CredentialId(nil),
+          "red",
+          "lee",
+          Resource("https://tools.test/item"),
+          Issuer("https://other.test"),
+          ClientId("client"),
+          scope_set(["read", "Write"]),
+        )
+      let current = binding()
+      let response = TokenResponse("synthetic", "Bearer", None, None, None)
+      // Act
+      let actual = check_grant(grant, current, response)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "OAuth grant binding changed",
+          AgentError(None, None, McpFailed("catalog", GrantBindingChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to refuse a different issuer even with no response scope",
+      )
+    }),
+    it("refuse a different resource even with no response scope", fn() {
+      // Arrange
+      let grant =
+        CredentialBinding(
+          CredentialId(nil),
+          "red",
+          "lee",
+          Resource("https://tools.test/other"),
+          Issuer("https://auth.test"),
+          ClientId("client"),
+          scope_set(["read", "Write"]),
+        )
+      let current = binding()
+      let response = TokenResponse("synthetic", "Bearer", None, None, None)
+      // Act
+      let actual = check_grant(grant, current, response)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "OAuth grant binding changed",
+          AgentError(None, None, McpFailed("catalog", GrantBindingChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to refuse a different resource even with no response scope",
+      )
+    }),
+    it("refuse a different client even with no response scope", fn() {
+      // Arrange
+      let grant =
+        CredentialBinding(
+          CredentialId(nil),
+          "red",
+          "lee",
+          Resource("https://tools.test/item"),
+          Issuer("https://auth.test"),
+          ClientId("another"),
+          scope_set(["read", "Write"]),
+        )
+      let current = binding()
+      let response = TokenResponse("synthetic", "Bearer", None, None, None)
+      // Act
+      let actual = check_grant(grant, current, response)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "OAuth grant binding changed",
+          AgentError(None, None, McpFailed("catalog", GrantBindingChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to refuse a different client even with no response scope",
+      )
+    }),
+
     it(
       "preserve omitted grant fields without supplying a lifetime or scope",
       fn() {

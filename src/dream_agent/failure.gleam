@@ -42,6 +42,10 @@ pub type SandboxFailure {
 
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
+  /// OAuth grant binding changed.
+  GrantBindingChanged
+  /// OAuth grant scopes changed.
+  GrantScopesChanged
   /// Invalid OAuth token response.
   InvalidTokenResponse
   /// Invalid resource discovery location.

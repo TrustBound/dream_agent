@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Check the OAuth credential binding before storage with `validate_credential_binding`.
+
 - Decode private OAuth token responses with `parse_token_response`.
 
 - Build OAuth authorization fields with an S256 PKCE challenge using `build_authorization_fields`.

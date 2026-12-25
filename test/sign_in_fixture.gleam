@@ -5,18 +5,21 @@ import dream_agent/error.{AgentError}
 import dream_agent/failure.{AuthorizationBindingChanged, BrowserStateChanged}
 import dream_agent/oauth.{
   type Binding, type StoredState, Binding, BrowserSessionId, BrowserState,
-  ClientId, CodeVerifier, Issuer, Metadata, Resource, SignInAdapter, SignInId,
-  StoredState, StoredVerifier, TokenRequest, TokenResponse,
+  ClientId, CodeVerifier, CredentialBinding, CredentialId, Issuer, Metadata,
+  Resource, SignInAdapter, SignInId, StoredState, StoredVerifier, TokenRequest,
+  TokenResponse,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Invalid}
-import dream_uuid.{from_string, to_string}
+import dream_uuid.{from_string, namespace_url, to_string}
 import gleam/io.{println}
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import gleam/result.{try}
+import gleam/set.{from_list as scope_set}
 import snippets/browser_state.{check_browser}
 import snippets/oauth_authorization.{authorization_fields}
 import snippets/oauth_binding.{check_discovery}
+import snippets/oauth_grant.{check_grant}
 import snippets/oauth_return.{finish_sign_in}
 import snippets/oauth_token_request.{prepare_exchange}
 import snippets/oauth_token_response.{decode_grant}
@@ -110,8 +113,25 @@ fn send_code(binding: Binding, proof, code) {
     body
     == "grant_type=authorization_code&client_id=client&redirect_uri=https%3A%2F%2Fapp.test%2Freturn&resource=https%3A%2F%2Ftools.test%2Fitem&code=test%2Bcode&code_verifier=synthetic-verifier-for-a-private-browser-return_12345"
   let response = exchange("exchange " <> endpoint)
-  let assert Ok(TokenResponse("synthetic", "Bearer", None, None, None)) =
-    decode_grant(response, binding.server)
+  let assert Ok(token) = decode_grant(response, binding.server)
+  let assert TokenResponse(
+    "synthetic",
+    "Bearer",
+    None,
+    Some("write read"),
+    None,
+  ) = token
+  let grant =
+    CredentialBinding(
+      CredentialId(namespace_url),
+      "red",
+      "lee",
+      Resource("https://tools.test/item"),
+      Issuer("https://auth.test"),
+      ClientId("client"),
+      scope_set(["read", "write"]),
+    )
+  let assert Ok(Nil) = check_grant(grant, binding, token)
   let assert "stored" = exchange("store grant")
   Ok("signed in")
 }
