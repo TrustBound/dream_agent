@@ -1,9 +1,17 @@
 //// Exercise managed commands with an independently supplied transactional adapter.
 
-import dream_access.{type Principal, Principal, create_agent_ref}
+import dream_access.{
+  type Principal, Actor, ForPerson, Principal, add_approval, allow, anyone, ask,
+  create_agent_ref, permission, role, rules,
+}
+import dream_agent/access.{type Operation, CancelRun, ResumeRun}
 import dream_agent/action.{ActionRef, ActionRevision}
 import dream_agent/agent.{
   type AgentBinding, add_tool, agent, create_binding, model,
+}
+import dream_agent/authorization.{
+  type ManagedAuthority, AccessDenied as ControlDenied, Applied, Current,
+  Inactive, ManagedStore, ReviewRequired,
 }
 import dream_agent/config.{
   type Pin, Codec, Definition, Pin, StoredInput, add_agent, add_provider,
@@ -15,13 +23,14 @@ import dream_agent/error.{
 import dream_agent/execution.{
   type Acceptance, type ActionBinding, type InputKey, type InputSource,
   type RecordedInput, type ReturnWhen, type Run, type RunAudience,
-  type RunRequest, type RunStore, type Speaker, type Submission, Acceptance,
-  ActionBinding, ActiveSession, ExistingSession, FinishedStep, InputKey,
-  InputSource, NewSession, OnFinish, OnPauseOrFinish, PerSourceOrder, ReaderId,
-  RecordedInput, Run, RunAudience, RunStore, SharedOrder, Speaker, StartCommand,
-  StartedStep, Submission, add_action, add_parts, create_continuation,
-  create_request, create_run, run_next_step, set_budget, set_goal, set_input,
-  set_limits, set_readers, set_session, set_session_order, set_source, start_run,
+  type RunControl, type RunRequest, type RunStore, type Speaker, type Submission,
+  Acceptance, ActionBinding, ActiveSession, Cancel, ControlScope, ControlStore,
+  ExistingSession, FinishedStep, InputKey, InputSource, NewSession, OnFinish,
+  OnPauseOrFinish, PerSourceOrder, ReaderId, RecordedInput, Resume, Run,
+  RunAudience, RunStore, SharedOrder, Speaker, StartCommand, StartedStep,
+  Submission, add_action, add_parts, create_continuation, create_request,
+  create_run, run_next_step, set_budget, set_goal, set_input, set_limits,
+  set_readers, set_session, set_session_order, set_source, start_run,
 }
 import dream_agent/goal.{
   Achieved, Assessment, EvidenceRef, GoalRef, NotAssessed, PartiallyAchieved,
@@ -54,6 +63,7 @@ import dream_agent/replay.{
   WorkflowInvocation,
 }
 import snippets/recover_branch.{recover_branch}
+import snippets/run_control.{control_snapshot}
 import snippets/session_input.{session_input}
 
 import dream_agent/tool.{get_definition, set_strict_input}
@@ -92,6 +102,383 @@ type Transcript {
 
 pub fn tests() -> TestSuite {
   describe("Managed run commands", [
+    it("cancel a running automatic worker under the exact cancel rule", fn() {
+      // Arrange
+      let run = automatic()
+      let base = control_store(run, Cancel("private"), CancelRun(run.id))
+      let store = base
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(Applied(changed(run, Finished(Cancelled("lee", "private"))))),
+      )
+      |> or_fail_with(
+        "Expected to cancel a running automatic worker under the exact cancel rule",
+      )
+    }),
+    it("cancel a waiting run while preserving its manual driver", fn() {
+      // Arrange
+      let run = initial(Manual, Waiting([ProviderTurn]))
+      let base = control_store(run, Cancel("private"), CancelRun(run.id))
+      let store = base
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(Applied(changed(run, Finished(Cancelled("lee", "private"))))),
+      )
+      |> or_fail_with(
+        "Expected to cancel a waiting run while preserving its manual driver",
+      )
+    }),
+    it("cancel before the first manual advance", fn() {
+      // Arrange
+      let run = manual()
+      let base = control_store(run, Cancel("private"), CancelRun(run.id))
+      let store = base
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(Applied(changed(run, Finished(Cancelled("lee", "private"))))),
+      )
+      |> or_fail_with("Expected to cancel before the first manual advance")
+    }),
+    it(
+      "resume to ready without changing the achieved goal or dispatching",
+      fn() {
+        // Arrange
+        let run =
+          Run(
+            ..cancelled_run(),
+            goal: Some(GoalRef(nil)),
+            assessment: Assessment(Achieved, [], []),
+          )
+        let base = control_store(run, Resume, ResumeRun(run.id))
+        let store = base
+        // Act
+        let actual = apply_control_for(run, store, Resume)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(Applied(changed(run, Ready))))
+        |> or_fail_with(
+          "Expected to resume to ready without changing the achieved goal or dispatching",
+        )
+      },
+    ),
+    it("reject cancellation of a completed run", fn() {
+      // Arrange
+      let run = initial(Automatic, finished())
+      let base = control_store(run, Cancel("private"), CancelRun(run.id))
+      let store = ControlStore(base.authority, refuse_write)
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with("Expected to reject cancellation of a completed run")
+    }),
+    it("reject a second cancellation without rewriting its reason", fn() {
+      // Arrange
+      let run = cancelled_run()
+      let base = control_store(run, Cancel("private"), CancelRun(run.id))
+      let store = ControlStore(base.authority, refuse_write)
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with(
+        "Expected to reject a second cancellation without rewriting its reason",
+      )
+    }),
+    it("reject explicit resume of a waiting run", fn() {
+      // Arrange
+      let run = initial(Automatic, Waiting([ProviderTurn]))
+      let base = control_store(run, Resume, ResumeRun(run.id))
+      let store = ControlStore(base.authority, refuse_write)
+      // Act
+      let actual = apply_control_for(run, store, Resume)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with("Expected to reject explicit resume of a waiting run")
+    }),
+    it("reject explicit resume of an active run", fn() {
+      // Arrange
+      let run = automatic()
+      let base = control_store(run, Resume, ResumeRun(run.id))
+      let store = ControlStore(base.authority, refuse_write)
+      // Act
+      let actual = apply_control_for(run, store, Resume)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with("Expected to reject explicit resume of an active run")
+    }),
+    it("reject explicit resume of a completed run", fn() {
+      // Arrange
+      let run = initial(Automatic, finished())
+      let base = control_store(run, Resume, ResumeRun(run.id))
+      let store = ControlStore(base.authority, refuse_write)
+      // Act
+      let actual = apply_control_for(run, store, Resume)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with("Expected to reject explicit resume of a completed run")
+    }),
+    it("refuse a write against a stale snapshot", fn() {
+      // Arrange
+      let run = automatic()
+      let base =
+        control_store(
+          changed(run, Running),
+          Cancel("private"),
+          CancelRun(run.id),
+        )
+      let store = ControlStore(base.authority, refuse_write)
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with("Expected to refuse a write against a stale snapshot")
+    }),
+    it("refuse a write against a substituted session", fn() {
+      // Arrange
+      let run = automatic()
+      let base =
+        control_store(
+          Run(..run, session_id: SessionId(namespace_oid)),
+          Cancel("private"),
+          CancelRun(run.id),
+        )
+      let store = ControlStore(base.authority, refuse_write)
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with(
+        "Expected to refuse a write against a substituted session",
+      )
+    }),
+    it("refuse a write against a foreign tenant", fn() {
+      // Arrange
+      let run = automatic()
+      let base =
+        control_store(
+          Run(..run, organization: "other"),
+          Cancel("private"),
+          CancelRun(run.id),
+        )
+      let store = ControlStore(base.authority, refuse_write)
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with("Expected to refuse a write against a foreign tenant")
+    }),
+    it("refuse a write against a changed audience", fn() {
+      // Arrange
+      let run = automatic()
+      let base =
+        control_store(
+          Run(..run, audience: shared()),
+          Cancel("private"),
+          CancelRun(run.id),
+        )
+      let store = ControlStore(base.authority, refuse_write)
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with("Expected to refuse a write against a changed audience")
+    }),
+    it("reject a control receipt that reused the old version", fn() {
+      // Arrange
+      let run = automatic()
+      let base = control_store(run, Cancel("private"), CancelRun(run.id))
+      let store = ControlStore(base.authority, fn(_, _, _) { Ok(run.version) })
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with(
+        "Expected to reject a control receipt that reused the old version",
+      )
+    }),
+    it("preserve a lease failure from the locked writer", fn() {
+      // Arrange
+      let run = automatic()
+      let base = control_store(run, Cancel("private"), CancelRun(run.id))
+      let store =
+        ControlStore(base.authority, fn(_, _, _) {
+          Error(problem(OwnershipLost))
+        })
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with(
+        "Expected to preserve a lease failure from the locked writer",
+      )
+    }),
+    it("withhold resume when the transcript cannot be reconstructed", fn() {
+      // Arrange
+      let run =
+        Run(
+          ..cancelled_run(),
+          goal: Some(GoalRef(nil)),
+          assessment: Assessment(Achieved, [], []),
+        )
+      let base = control_store(run, Resume, ResumeRun(run.id))
+      let store =
+        ControlStore(base.authority, fn(_, _, _) {
+          Error(problem(ContentRemoved))
+        })
+      // Act
+      let actual = apply_control_for(run, store, Resume)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ContentRemoved)))
+      |> or_fail_with(
+        "Expected to withhold resume when the transcript cannot be reconstructed",
+      )
+    }),
+    it("stop before a protected read on audit failure", fn() {
+      // Arrange
+      let run = automatic()
+      let base = control_store(run, Cancel("private"), CancelRun(run.id))
+      let authority =
+        ManagedStore(
+          ..base.authority,
+          record: fn(_, _) { Error(problem(OwnershipLost)) },
+          apply: fn(_, _) { panic as "Failed audit reached read" },
+        )
+      let store = ControlStore(authority, refuse_write)
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with(
+        "Expected to stop before a protected read on audit failure",
+      )
+    }),
+    it("propagate absence from an authorized read", fn() {
+      // Arrange
+      let run = automatic()
+      let base = control_store(run, Cancel("private"), CancelRun(run.id))
+      let authority =
+        ManagedStore(..base.authority, apply: fn(_, _) {
+          Error(problem(RunNotFound))
+        })
+      let store = ControlStore(authority, refuse_write)
+      // Act
+      let actual = apply_control_for(run, store, Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunNotFound)))
+      |> or_fail_with("Expected to propagate absence from an authorized read")
+    }),
+    it(
+      "reject authority resolved for another organization before the read",
+      fn() {
+        // Arrange
+        let run = automatic()
+        let other = Principal("lee", "other", [])
+        let policy =
+          rules() |> allow(anyone(), to: permission(CancelRun(run.id)))
+        let store =
+          protected_control(
+            run,
+            CancelRun(run.id),
+            Current(Actor(ForPerson(other), []), "other", None, policy),
+          )
+        // Act
+        let actual = apply_control_for(run, store, Cancel("private"))
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(RunChanged)))
+        |> or_fail_with(
+          "Expected to reject authority resolved for another organization before the read",
+        )
+      },
+    ),
+    it(
+      "preserve an outstanding review without reading or writing the run",
+      fn() {
+        // Arrange
+        let run = automatic()
+        let review = ask(answered_by: role("reviewer"))
+        let entry = permission(CancelRun(run.id)) |> add_approval(review)
+        let policy = rules() |> allow(anyone(), to: entry)
+        let store =
+          protected_control(
+            run,
+            CancelRun(run.id),
+            Current(Actor(ForPerson(caller()), []), "studio", None, policy),
+          )
+        // Act
+        let actual = apply_control_for(run, store, Cancel("private"))
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(ReviewRequired(review)))
+        |> or_fail_with(
+          "Expected to preserve an outstanding review without reading or writing the run",
+        )
+      },
+    ),
+    it("honor revoked resume authority before reading the transcript", fn() {
+      // Arrange
+      let run = cancelled_run()
+      let store =
+        protected_control(
+          run,
+          ResumeRun(run.id),
+          Inactive(Actor(ForPerson(caller()), []), "studio", None, "revoked"),
+        )
+      // Act
+      let actual = apply_control_for(run, store, Resume)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ControlDenied("revoked")))
+      |> or_fail_with(
+        "Expected to honor revoked resume authority before reading the transcript",
+      )
+    }),
+
     it(
       "resolve a text input at submission under the persisted session order",
       fn() {
@@ -3282,4 +3669,63 @@ fn accept_speaker(
     True -> Ok(snapshot)
     False -> Error(problem(OwnershipLost))
   }
+}
+
+fn control_store(run: Run, change: RunControl, operation: Operation) {
+  let policy = rules() |> allow(anyone(), to: permission(operation))
+  let events = new_subject()
+  let authority =
+    ManagedStore(
+      events,
+      fn(_, actual, person) {
+        let assert True = #(actual, person) == #(operation, caller())
+        Ok(Current(
+          Actor(ForPerson(caller()), []),
+          "studio",
+          Some("lee"),
+          policy,
+        ))
+      },
+      fn(trace, record) {
+        send(trace, record)
+        Ok(Nil)
+      },
+      fn(trace, record) {
+        let assert True = record == receive_forever(trace)
+        let assert True = record.action.operation == operation
+        Ok(ControlScope(run, "lee"))
+      },
+    )
+  ControlStore(authority, fn(trace, scope, actual) {
+    let assert True =
+      #(trace, scope, actual) == #(events, ControlScope(run, "lee"), change)
+    Ok(RunVersion(namespace_url))
+  })
+}
+
+fn refuse_write(_, _, _) {
+  panic as "A rejected control cannot reach the writer"
+}
+
+fn protected_control(
+  run: Run,
+  operation: Operation,
+  decision: ManagedAuthority,
+) {
+  let store = control_store(run, Cancel("private"), operation)
+  let authority =
+    ManagedStore(
+      ..store.authority,
+      load: fn(_, _, _) { Ok(decision) },
+      apply: fn(_, _) { panic as "Unauthorized run lookup" },
+    )
+  ControlStore(authority, refuse_write)
+}
+
+fn cancelled_run() -> Run {
+  initial(Automatic, Finished(Cancelled("lee", "paused")))
+}
+
+fn apply_control_for(run, store, change) {
+  control_snapshot(run, store, by: caller(), change:)
 }

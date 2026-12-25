@@ -1,9 +1,14 @@
 //// Typed inputs to managed execution. Constructing a command grants no
 //// authority. The runtime must resolve the current binding and check the principal before dispatch.
 
-import dream_access.{type AgentRef, type Principal}
+import dream_access.{type AgentRef, type AuditRecord, type Principal}
+import dream_agent/access.{type Operation, CancelRun, ResumeRun}
 import dream_agent/action.{type ActionRef}
 import dream_agent/agent.{type AgentBinding, get_agent_ref}
+import dream_agent/authorization.{
+  type ManagedResult, type ManagedStore, AccessDenied, Applied, ManagedStore,
+  ReviewRequired, run_authorized,
+}
 import dream_agent/config.{
   type Controls, type Definition, type Pin, type Registry, type StoredInput,
   StoredOutput, create_controls, deserialize_input, deserialize_output,
@@ -22,10 +27,10 @@ import dream_agent/limit.{
 import dream_agent/message.{type ResultPart, type UserPart}
 import dream_agent/outcome.{
   type Driver, type Output, type Reason, type RunStatus, type StepKind,
-  Automatic, Completed, EditDoesNotFit, Finished, HistoryDenied, JsonOutput,
-  Manual, ModelCallStep, OutputPending, Ready, RunChanged, RunFinished,
-  RunNotFound, Running, TextOutput, ToolBindingMismatch, ToolCallStep,
-  UserMessageStep, Waiting, WorkflowStep,
+  Automatic, Cancelled, Completed, EditDoesNotFit, Finished, HistoryDenied,
+  JsonOutput, Manual, ModelCallStep, OutputPending, Ready, RunChanged,
+  RunFinished, RunNotFound, Running, TextOutput, ToolBindingMismatch,
+  ToolCallStep, UserMessageStep, Waiting, WorkflowStep,
 }
 import dream_agent/provider.{type ToolDefinition}
 import dream_agent/tool.{type Tool, get_definition}
@@ -252,6 +257,35 @@ pub type RunStore(store, services, input, output) {
     advance: fn(store, Run, Principal) -> Result(Run, Error(AgentError)),
     await: fn(store, Run, ReturnWhen, Principal) ->
       Result(Run, Error(AgentError)),
+  )
+}
+
+/// An explicit change requested for one version of a run.
+pub type RunControl {
+  /// Keep the reason in removable, access-controlled content.
+  Cancel(reason: String)
+  /// Rebuild the authorized transcript before returning to ready.
+  Resume
+}
+
+/// Current facts read under lock after the operation was allowed.
+pub type ControlScope {
+  /// Resolve the submitter from the authenticated actor for the audit record.
+  ControlScope(current: Run, submitter: String)
+}
+
+/// A trusted adapter for one transaction. The protected authority callback
+/// locks and reads the exact run under current access. Record every verdict.
+pub type ControlStore(transaction, caller) {
+  /// Save checks the live lease, generation, authority, version and exact
+  /// details. Cancel live descendants first and close pending decisions.
+  /// Resume requires a checked transcript and capacity. Return the fresh
+  /// version from the same write. Roll back on error and publish only
+  /// after commit. An uncertain commit needs a new authorized read.
+  ControlStore(
+    authority: ManagedStore(transaction, caller, ControlScope),
+    save: fn(transaction, ControlScope, RunControl) ->
+      Result(RunVersion, Error(AgentError)),
   )
 }
 
@@ -1028,6 +1062,50 @@ pub fn run_next_step(
   }
 }
 
+/// Apply cancellation or explicit resume inside a trusted transaction.
+/// A review or denial cannot reach the writer. A resume returns to ready
+/// without dispatching. After commit, interrupt workers for the cancelled
+/// version only. Keep private reasons out of public messages.
+///
+/// ### Apply a change to a checked run snapshot <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_control.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/authorization.{type ManagedResult}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{
+///   type ControlStore, type Run, type RunControl, apply_run_control,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn control_snapshot(
+///   run: Run,
+///   store: ControlStore(transaction, caller),
+///   by caller: caller,
+///   change change: RunControl,
+/// ) -> Result(ManagedResult(Run), Error(AgentError)) {
+///   apply_run_control(run, store, by: caller, change:)
+/// }
+/// ```
+pub fn apply_run_control(
+  run: Run,
+  store: ControlStore(transaction, caller),
+  by caller: caller,
+  change change: RunControl,
+) -> Result(ManagedResult(Run), Error(AgentError)) {
+  let authority = store.authority
+  // The callback verifies the authorized organization before reading the run.
+  let checked =
+    ManagedStore(..authority, apply: fn(transaction, record) {
+      load_control(transaction, record, authority.apply, run)
+    })
+  use decision <- try(run_authorized(
+    get_operation(run.id, change),
+    checked,
+    by: caller,
+  ))
+  handle_control(decision, store, change)
+}
+
 /// Select an inclusive cut. Without an edit this creates a plain branch.
 ///
 /// ### Correct a tool observation on a new branch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/correct_observation.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
@@ -1134,6 +1212,75 @@ pub fn create_fork(
     store.store,
     ForkWrite(request.session, request.sequence, editor, request.edit),
   )
+}
+
+fn get_operation(id: RunId, change: RunControl) -> Operation {
+  case change {
+    Cancel(_) -> CancelRun(id)
+    Resume -> ResumeRun(id)
+  }
+}
+
+fn load_control(
+  transaction: transaction,
+  record: AuditRecord(Operation),
+  load: fn(transaction, AuditRecord(Operation)) ->
+    Result(ControlScope, Error(AgentError)),
+  run: Run,
+) -> Result(ControlScope, Error(AgentError)) {
+  case record.action.organization == run.organization {
+    False -> Error(create_run_error(run.id, RunChanged))
+    True -> load(transaction, record) |> validate_control_snapshot(run)
+  }
+}
+
+fn validate_control_snapshot(
+  result: Result(ControlScope, Error(AgentError)),
+  run: Run,
+) -> Result(ControlScope, Error(AgentError)) {
+  use scope <- try(result)
+  case scope.current == run {
+    True -> Ok(scope)
+    False -> Error(create_run_error(run.id, RunChanged))
+  }
+}
+
+fn handle_control(
+  decision: ManagedResult(ControlScope),
+  store: ControlStore(transaction, caller),
+  change: RunControl,
+) -> Result(ManagedResult(Run), Error(AgentError)) {
+  case decision {
+    AccessDenied(reason) -> Ok(AccessDenied(reason))
+    ReviewRequired(approval) -> Ok(ReviewRequired(approval))
+    Applied(scope) -> save_control(scope, store, change)
+  }
+}
+
+fn save_control(
+  scope: ControlScope,
+  store: ControlStore(transaction, caller),
+  change: RunControl,
+) -> Result(ManagedResult(Run), Error(AgentError)) {
+  use status <- try(get_control_status(scope, change))
+  use version <- try(store.save(store.authority.transaction, scope, change))
+  let current = scope.current
+  let next = Run(..current, status:, version:)
+  use Nil <- try(validate_transition(current, next))
+  Ok(Applied(next))
+}
+
+fn get_control_status(
+  scope: ControlScope,
+  change: RunControl,
+) -> Result(RunStatus, Error(AgentError)) {
+  case change, scope.current.status {
+    Cancel(_), Finished(_) ->
+      Error(create_run_error(scope.current.id, RunChanged))
+    Cancel(reason), _ -> Ok(Finished(Cancelled(scope.submitter, reason)))
+    Resume, Finished(Cancelled(..)) -> Ok(Ready)
+    Resume, _ -> Error(create_run_error(scope.current.id, RunChanged))
+  }
 }
 
 fn get_identity(person: Principal) -> ReaderId {

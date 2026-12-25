@@ -10,6 +10,8 @@
 
 ### Added
 
+- Apply authorized cancellation and explicit resume through `apply_run_control`.
+
 - Document and verify fresh VM recovery after interruption during model settlement.
 
 - Run a monitored model step with `run_model_task` and interrupt its worker with `stop_model_task`.
