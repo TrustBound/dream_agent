@@ -18,6 +18,7 @@ import dream_agent/bedrock_test
 import dream_agent/command_test
 import dream_agent/compaction_test
 import dream_agent/config_test
+import dream_agent/container_sandbox_test
 import dream_agent/decision_test
 import dream_agent/delegation_test
 import dream_agent/disclosure_test
@@ -150,6 +151,7 @@ pub fn main() {
     rule_test.tests(),
     runtime_test.tests(),
     sandbox_test.tests(),
+    container_sandbox_test.tests(),
     remote_sandbox_test.tests(),
     schema_test.tests(),
     reading(),

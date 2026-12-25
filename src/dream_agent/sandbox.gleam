@@ -85,40 +85,87 @@ pub type RemoteReply(policy, output) {
   RemoteReply(job: RemoteJob(policy), attempt: AttemptId, output: output)
 }
 
+/// Access requested for the container root or a single mount.
+pub type MountAccess {
+  /// The guest may read files.
+  ReadOnly
+  /// The guest may change files in the authorized workspace.
+  Writable
+}
+
+/// A trusted binding. Resolve and pin each source before launching the job.
+pub type Mount {
+  /// Use structured mount arguments, never interpolate a shell command.
+  Mount(source: String, destination: String, access: MountAccess)
+}
+
+/// Effective runtime identified by the trusted engine after creation.
+pub type Isolation {
+  /// The engine verified the gVisor sandbox for this job.
+  GVisor
+  /// Preserve a different runtime for comparison without executing the job.
+  OtherRuntime(name: String)
+}
+
+/// Exact requested and observed isolation facts. Use comparable controls for
+/// the authorized network, credentials and execution policy of the job.
+pub type ContainerProfile(controls) {
+  /// Inspect the effective mounts, image and runtime before any user code.
+  ContainerProfile(
+    isolation: Isolation,
+    image: String,
+    root: MountAccess,
+    mounts: List(Mount),
+    controls: controls,
+  )
+}
+
+/// Service adapter with a bound URL and credential type.
+pub type RemoteTransport(policy, operation, output) =
+  JobTransport(RemoteEndpoint, policy, operation, output)
+
+/// Service settings with connection credentials kept private.
+pub type RemoteSettings(policy, operation, output) =
+  JobSettings(RemoteEndpoint, policy, operation, output)
+
+/// A verified workspace on an authenticated service.
+pub type RemoteWorkspace(policy, operation, output) =
+  JobWorkspace(RemoteEndpoint, policy, operation, output)
+
 /// Protocol-specific operations supplied by an authenticated service adapter.
 /// Reserve a distinct job for each workspace and a fresh attempt per dispatch.
 /// The adapter owns cleanup of partially acquired resources on open errors.
-pub type RemoteTransport(policy, operation, output) {
+pub type JobTransport(endpoint, policy, operation, output) {
   /// Release must check the exact scoped job at the destination. Preserve
   /// any uncertain effects for reconciliation outside the session.
   RemoteTransport(
     reserve: fn(Scope) -> RemoteJobId,
-    open: fn(RemoteEndpoint, RemoteJob(policy)) ->
+    open: fn(endpoint, RemoteJob(policy)) ->
       Result(RemoteJob(policy), SandboxFailure),
     authorize: fn(Scope, Actor, operation) -> Result(Nil, SandboxFailure),
     attempt: fn(operation) -> AttemptId,
-    execute: fn(RemoteEndpoint, RemoteDispatch(policy, operation)) ->
+    execute: fn(endpoint, RemoteDispatch(policy, operation)) ->
       Result(RemoteReply(policy, output), SandboxFailure),
-    close: fn(RemoteEndpoint, RemoteJob(policy)) ->
+    close: fn(endpoint, RemoteJob(policy)) ->
       Result(RemoteJob(policy), SandboxFailure),
   )
 }
 
 /// Private service configuration for the shared sandbox lifecycle.
-pub opaque type RemoteSettings(policy, operation, output) {
+pub opaque type JobSettings(endpoint, policy, operation, output) {
   /// Keep connection credentials out of the workspace policy.
-  RemoteSettings(
-    endpoint: RemoteEndpoint,
+  JobSettings(
+    endpoint: endpoint,
     restrictions: policy,
-    transport: RemoteTransport(policy, operation, output),
+    transport: JobTransport(endpoint, policy, operation, output),
   )
 }
 
 /// A verified remote job and its original control connection.
-pub opaque type RemoteWorkspace(policy, operation, output) {
+pub opaque type JobWorkspace(endpoint, policy, operation, output) {
   /// Only the acknowledged job may receive later operations.
-  RemoteWorkspace(
-    settings: RemoteSettings(policy, operation, output),
+  JobWorkspace(
+    settings: JobSettings(endpoint, policy, operation, output),
     job: RemoteJob(policy),
   )
 }
@@ -162,9 +209,54 @@ pub fn remote_sandbox(
   operation,
   output,
 ) {
-  let settings =
-    RemoteSettings(RemoteEndpoint(url, api_key), restrictions, transport)
-  Sandbox(settings, start_remote, transport.authorize, run_remote, stop_remote)
+  build_sandbox(transport, RemoteEndpoint(url, api_key), restrictions)
+}
+
+/// Select gVisor with a read-only root and the explicit workspace mounts.
+/// The engine must inspect the effective profile before returning from open.
+/// Fail closed on unavailable isolation. Close must stop all descendants,
+/// remove the reserved container and release mounts even after interrupted work.
+///
+/// ### Bind a gVisor engine to a run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/container_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/sandbox.{
+///   type ContainerProfile, type JobTransport, type Mount, type Scope,
+///   container_sandbox, start_session,
+/// }
+///
+/// pub fn start_container(
+///   engine: JobTransport(port, ContainerProfile(controls), operation, output),
+///   port: port,
+///   image: String,
+///   mounts: List(Mount),
+///   controls: controls,
+///   scope: Scope,
+/// ) {
+///   container_sandbox(
+///     engine,
+///     port,
+///     image: image,
+///     mounts: mounts,
+///     controls: controls,
+///   )
+///   |> start_session(scope: scope)
+/// }
+/// ```
+pub fn container_sandbox(
+  engine: JobTransport(port, ContainerProfile(controls), operation, output),
+  port: port,
+  image image: String,
+  mounts mounts: List(Mount),
+  controls controls: controls,
+) -> Sandbox(
+  JobSettings(port, ContainerProfile(controls), operation, output),
+  JobWorkspace(port, ContainerProfile(controls), operation, output),
+  operation,
+  output,
+) {
+  let profile = ContainerProfile(GVisor, image, ReadOnly, mounts, controls)
+  build_sandbox(engine, port, profile)
 }
 
 /// Open the selected isolation backend for a verified run scope. Call from the process that owns that run. The backend must clean up partial acquisition on failure.
@@ -351,14 +443,28 @@ fn stop_backend(
   handle: Handle(operation, output),
 ) -> Result(Nil, SandboxFailure)
 
+fn build_sandbox(
+  transport: JobTransport(endpoint, policy, operation, output),
+  endpoint: endpoint,
+  restrictions: policy,
+) -> Sandbox(
+  JobSettings(endpoint, policy, operation, output),
+  JobWorkspace(endpoint, policy, operation, output),
+  operation,
+  output,
+) {
+  let settings = JobSettings(endpoint, restrictions, transport)
+  Sandbox(settings, start_remote, transport.authorize, run_remote, stop_remote)
+}
+
 fn start_remote(
-  settings: RemoteSettings(policy, operation, output),
+  settings: JobSettings(endpoint, policy, operation, output),
   scope: Scope,
-) -> Result(RemoteWorkspace(policy, operation, output), SandboxFailure) {
+) -> Result(JobWorkspace(endpoint, policy, operation, output), SandboxFailure) {
   let id = settings.transport.reserve(scope)
   let job = RemoteJob(id, scope, settings.restrictions)
   use received <- try(settings.transport.open(settings.endpoint, job))
-  let workspace = RemoteWorkspace(settings, job)
+  let workspace = JobWorkspace(settings, job)
   case validate_job(job, received) {
     Ok(Nil) -> Ok(workspace)
     Error(reason) -> handle_rejection(workspace, reason)
@@ -366,9 +472,9 @@ fn start_remote(
 }
 
 fn handle_rejection(
-  workspace: RemoteWorkspace(policy, operation, output),
+  workspace: JobWorkspace(endpoint, policy, operation, output),
   reason: SandboxFailure,
-) -> Result(RemoteWorkspace(policy, operation, output), SandboxFailure) {
+) -> Result(JobWorkspace(endpoint, policy, operation, output), SandboxFailure) {
   case stop_remote(workspace) {
     Ok(Nil) -> Error(reason)
     Error(cleanup) -> Error(RemoteSetupFailed(reason, cleanup))
@@ -376,7 +482,7 @@ fn handle_rejection(
 }
 
 fn run_remote(
-  workspace: RemoteWorkspace(policy, operation, output),
+  workspace: JobWorkspace(endpoint, policy, operation, output),
   actor: Actor,
   operation: operation,
 ) -> Result(output, SandboxFailure) {
@@ -392,7 +498,7 @@ fn run_remote(
 }
 
 fn stop_remote(
-  workspace: RemoteWorkspace(policy, operation, output),
+  workspace: JobWorkspace(endpoint, policy, operation, output),
 ) -> Result(Nil, SandboxFailure) {
   let settings = workspace.settings
   use response <- try(
