@@ -6,19 +6,20 @@ import dream_agent/failure.{
   DiscoveryConflict, DuplicateAgentName, DuplicateProvider,
   DuplicateReviewSchedule, ExposedProbe, FolderNotRead, FutureMigration,
   HiddenProbe, InactivePolicy, InterfaceUnavailable, InvalidCopyCommand,
-  InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidEvent,
-  InvalidHttpResponse, InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
-  InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
-  InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
-  InvalidTokenThreshold, MissingExecution, MissingRemoteReply, OperationDenied,
-  OperationFailed, Overloaded, PackageNotFound, PostFailed, PostInterrupted,
-  ProviderMismatch, RejectedPost, RemoteAttemptChanged, RemoteDisconnected,
-  RemoteEventFailure, RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
-  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
-  RepeatedMember, ReusedRequest, SandboxInterrupted, SandboxMismatch,
-  ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch, TaskChanged,
-  TimestampInUse, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
-  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
+  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidPacket,
+  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
+  InvalidRemoteValue, InvalidRequest, InvalidRestartCount, InvalidRestartPeriod,
+  InvalidTokenMeasurement, InvalidTokenThreshold, MissingExecution,
+  MissingRemoteReply, OperationDenied, OperationFailed, Overloaded,
+  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
+  RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure, RemoteFailure,
+  RemoteJobChanged, RemoteProtocolFailure, RemoteRestrictionsChanged,
+  RemoteScopeChanged, RemoteSetupFailed, RepeatedMember, ReusedRequest,
+  SandboxInterrupted, SandboxMismatch, ScriptExhausted, ScriptStopped,
+  SourceNotRead, StateMismatch, TaskChanged, TimestampInUse,
+  UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine, UnmatchedResponse,
+  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
   WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
@@ -152,6 +153,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Failed("Workflow result removed", error)
     WorkflowFailed(WorkflowUnavailable(_, _)) ->
       Failed("Workflow step unavailable", error)
+    ConfigInvalid(InvalidCorrectionCount(_)) ->
+      Invalid("Invalid output correction count", error)
     ConfigInvalid(InvalidRestartCount(_)) ->
       Invalid("Invalid runtime restart count", error)
     ConfigInvalid(InvalidRestartPeriod(_)) ->

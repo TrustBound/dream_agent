@@ -72,6 +72,10 @@ def main():
         expect_failure(copy, "a stale example", "README.md:")
         readme.write_text(original)
 
+        expect_type_error(copy, "an unchecked turn substituted for a checked turn",
+                          'get_checked_plan(create_state(definition, input: "test", reference: "turn"))',
+                          ["Type mismatch", "CheckedTurn", "State"],
+                          "import dream_agent/turn.{create_state, get_checked_plan}")
         expect_type_error(copy, "a run version used as a decision version",
                           'Decision(DecisionId(nil), RunVersion(nil), "red", None, None, "view")',
                           ["Type mismatch", "DecisionVersion", "RunVersion"],

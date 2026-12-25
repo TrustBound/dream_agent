@@ -95,6 +95,8 @@ pub type WorkflowFailure {
 
 /// A problem in a definition supplied by the caller.
 pub type ConfigFault {
+  /// Corrections count additional answers and cannot be negative.
+  InvalidCorrectionCount(value: Int)
   /// The managed recovery threshold must be a positive stored count.
   InvalidCrashThreshold(value: Int)
   /// OTP requires a nonnegative restart intensity.
