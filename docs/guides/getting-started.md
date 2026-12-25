@@ -7729,3 +7729,7 @@ Use `run_agent_reports` when the harness needs every assigned outcome. Keep a di
 ### Verify container teardown
 
 Inspect the original container and every mounted workspace after closing the job. The recorded engine fixture keeps this inventory outside the command worker. Cancellation and disconnection exercise successful cleanup. A refused close leaves the fixture resources outstanding for reconciliation. Run corresponding checks against the enforcing engine in your deployment before trusting the backend.
+
+### Exercise Linux cancellation
+
+The Linux CI probe confirms a descendant holds a workspace lock, cancels the isolated namespace through its pinned process descriptor and verifies the lock becomes available while the control pipe stays open. This tests the fixed fixture on the real host. Keep the same teardown guarantee when binding a trusted job adapter.

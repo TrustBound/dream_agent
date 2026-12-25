@@ -12,6 +12,8 @@
 
 ### Added
 
+- Check Linux bubblewrap cancellation with a blocked descendant holding an actual workspace lock.
+
 - Check the recorded container and mount inventory after interruption, connection loss and unconfirmed teardown.
 
 - Recover ordered private reports across different assigned agents and resume unfinished siblings after a recorded failure.
