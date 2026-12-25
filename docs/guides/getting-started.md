@@ -4402,6 +4402,25 @@ Install migration 42. Give the trusted score writer scoped SELECT and INSERT on 
 
 Use `dream_agent/access.Operation` as the operation type in Dream Access. Select the exact operation for each check. Load its actor, organization, owner and resource from trusted state. Permission to read a run is independent of diagnostic access. A memory write cannot authorize publication of trusted instructions. Check the specific procedure and version.
 
+Use a trusted reader to supply the current caller’s permitted skills
+on each invocation. Load only reviewed content and return safe failures.
+Both tools use exact catalogue keys. They never open paths or run scripts.
+Check permission on each bound tool before invoking it.
+
+### Read authorized skill content <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_resources.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/skill.{type Skill, create_skill_tools}
+import dream_agent/tool.{type Tool, type ToolCall, type ToolFailure}
+import gleam/dict.{type Dict}
+
+pub fn skill_resources(
+  load: fn(ToolCall, services) -> Result(Dict(String, Skill), ToolFailure),
+) -> List(Tool(services)) {
+  create_skill_tools(load)
+}
+```
+
 Resolve skill declarations to stable references through the trusted registry. Keep only the original offered bindings in their existing order. An empty set selects nothing. A selection grants no authority. Recheck the current actor and action at dispatch.
 
 ### Narrow the tools offered to a skill <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>

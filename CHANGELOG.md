@@ -12,6 +12,8 @@
 
 - Narrow a skill’s tools to offered bindings by stable tool reference.
 
+- Read skill bodies and named resources from an authorized catalogue on every call.
+
 - Verify macOS Seatbelt workspace permissions through Erlang ports.
 
 - Bind masked credentials to an authorized host and keep private values out of proxy results.

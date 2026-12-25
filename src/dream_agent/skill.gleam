@@ -1,0 +1,105 @@
+//// Read authorized skill content from any harness without granting system access.
+
+import dream_agent/schema.{type Schema, build_schema, field, string_schema}
+import dream_agent/tool.{
+  type Tool, type ToolCall, type ToolFailure, type ToolOutput, ToolFailure,
+  set_read_only, text_output, tool,
+}
+import gleam/dict.{type Dict, get}
+import gleam/result.{try}
+
+/// Reviewed text available to this caller. Use a consistent snapshot for
+/// the body and the permitted resources of each skill.
+pub type Skill {
+  /// Resource keys are local to this skill and do not resolve host paths.
+  Skill(body: String, files: Dict(String, String))
+}
+
+type Resource {
+  Resource(name: String, path: String)
+}
+
+/// Use a trusted reader to supply the current caller’s permitted skills
+/// on each invocation. Load only reviewed content and return safe failures.
+/// Both tools use exact catalogue keys. They never open paths or run scripts.
+/// Check permission on each bound tool before invoking it.
+///
+/// ### Read authorized skill content <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_resources.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/skill.{type Skill, create_skill_tools}
+/// import dream_agent/tool.{type Tool, type ToolCall, type ToolFailure}
+/// import gleam/dict.{type Dict}
+///
+/// pub fn skill_resources(
+///   load: fn(ToolCall, services) -> Result(Dict(String, Skill), ToolFailure),
+/// ) -> List(Tool(services)) {
+///   create_skill_tools(load)
+/// }
+/// ```
+pub fn create_skill_tools(
+  load: fn(ToolCall, services) -> Result(Dict(String, Skill), ToolFailure),
+) -> List(Tool(services)) {
+  // Each stored handler consults the current authorized catalogue.
+  let body =
+    tool(
+      name: "load_skill",
+      description: "Read the instructions for an offered skill.",
+      input: build_body(),
+      run: fn(name, call, services) { get_body(load, call, services, name) },
+    )
+  let resource =
+    tool(
+      name: "read_skill_file",
+      description: "Read an offered text resource of a skill.",
+      input: build_resource(),
+      run: fn(request, call, services) {
+        get_resource(load, call, services, request)
+      },
+    )
+  [set_read_only(body), set_read_only(resource)]
+}
+
+fn build_body() -> Schema(String) {
+  use name <- field("name", string_schema(), "Offered skill name")
+  build_schema(name)
+}
+
+fn build_resource() -> Schema(Resource) {
+  use name <- field("name", string_schema(), "Offered skill name")
+  use path <- field("path", string_schema(), "Resource key within that skill")
+  build_schema(Resource(name, path))
+}
+
+fn get_body(
+  load: fn(ToolCall, services) -> Result(Dict(String, Skill), ToolFailure),
+  call: ToolCall,
+  services: services,
+  name: String,
+) -> Result(ToolOutput, ToolFailure) {
+  use skills <- try(load(call, services))
+  use skill <- try(find_entry(skills, name))
+  Ok(text_output(skill.body))
+}
+
+fn get_resource(
+  load: fn(ToolCall, services) -> Result(Dict(String, Skill), ToolFailure),
+  call: ToolCall,
+  services: services,
+  request: Resource,
+) -> Result(ToolOutput, ToolFailure) {
+  use skills <- try(load(call, services))
+  use skill <- try(find_entry(skills, request.name))
+  use text <- try(find_entry(skill.files, request.path))
+  Ok(text_output(text))
+}
+
+fn find_entry(
+  entries: Dict(String, value),
+  key: String,
+) -> Result(value, ToolFailure) {
+  case get(entries, key) {
+    Ok(value) -> Ok(value)
+    Error(Nil) -> Error(ToolFailure("Skill content unavailable"))
+  }
+}
