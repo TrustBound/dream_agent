@@ -17,7 +17,7 @@ import dream_errors.{type Error}
 import gleam/dict.{type Dict, get}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{run, string}
-import gleam/list.{reverse}
+import gleam/list.{reverse, try_map}
 import gleam/result.{replace_error, try}
 import gleam/string.{concat, split_once, trim_end}
 
@@ -41,8 +41,62 @@ pub type Skill {
   Skill(body: String, files: Dict(String, String))
 }
 
+/// A single authorized folder snapshot. Keep identities separate from paths.
+pub type SkillSource {
+  /// Include only resources this caller can read from this exact version.
+  SkillSource(origin: String, document: String, resources: Dict(String, String))
+}
+
+/// Bind folder enumeration and YAML decoding to a trusted adapter.
+pub type SkillLoader(snapshot) {
+  /// Authorize and resolve the entire source snapshot before returning it.
+  /// The decoder rejects malformed or ambiguous mappings.
+  SkillLoader(
+    snapshot: snapshot,
+    read: fn(snapshot, String) -> Result(List(SkillSource), Error(AgentError)),
+    decode: fn(String) -> Result(Dict(String, Dynamic), Error(AgentError)),
+  )
+}
+
+/// Untrusted data awaiting application review. No tool grant is implied.
+pub type SkillEntry {
+  /// Retain every field so callers can validate extensions before publication.
+  SkillEntry(
+    origin: String,
+    metadata: SkillMetadata,
+    fields: Dict(String, Dynamic),
+    content: Skill,
+  )
+}
+
 type Resource {
   Resource(name: String, path: String)
+}
+
+/// Read the authorized folder once and validate every returned document.
+/// Keep entries in source order, including repeated names. Only publish
+/// after resolving conflicts and checking current access and metadata.
+///
+/// ### Load an authorized skill catalogue <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_catalogue.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/skill.{type SkillEntry, type SkillLoader, load_skills}
+/// import dream_errors.{type Error}
+///
+/// pub fn read_catalogue(
+///   folder: String,
+///   loader: SkillLoader(snapshot),
+/// ) -> Result(List(SkillEntry), Error(AgentError)) {
+///   load_skills(folder:, using: loader)
+/// }
+/// ```
+pub fn load_skills(
+  folder folder: String,
+  using loader: SkillLoader(snapshot),
+) -> Result(List(SkillEntry), Error(AgentError)) {
+  use sources <- try(loader.read(loader.snapshot, folder))
+  try_map(sources, parse_entry(_, loader))
 }
 
 /// Separate the YAML source from the Markdown at unindented delimiter
@@ -149,6 +203,21 @@ pub fn create_skill_tools(
       },
     )
   [set_read_only(body), set_read_only(resource)]
+}
+
+fn parse_entry(
+  source: SkillSource,
+  loader: SkillLoader(snapshot),
+) -> Result(SkillEntry, Error(AgentError)) {
+  use document <- try(parse_skill_document(source.document))
+  use fields <- try(loader.decode(document.frontmatter))
+  use metadata <- try(validate_skill_fields(fields))
+  Ok(SkillEntry(
+    source.origin,
+    metadata,
+    fields,
+    Skill(document.body, source.resources),
+  ))
 }
 
 fn build_body() -> Schema(String) {

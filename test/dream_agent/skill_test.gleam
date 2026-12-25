@@ -1,12 +1,15 @@
 //// Exercise both skill handlers through the public tool boundary.
 
-import dream_agent/error.{AgentError}
+import dream_agent/error.{AgentError, agent_error_to_dream_error}
 import dream_agent/failure.{
   MissingFrontmatter, MissingSkillDescription, MissingSkillName,
   NonTextSkillDescription, NonTextSkillName, UnclosedFrontmatter,
 }
-import dream_agent/outcome.{ConfigInvalid}
-import dream_agent/skill.{type Skill, Skill, SkillDocument, SkillMetadata}
+import dream_agent/outcome.{ConfigInvalid, DefinitionUnavailable, HistoryDenied}
+import dream_agent/skill.{
+  type Skill, type SkillSource, Skill, SkillDocument, SkillEntry, SkillLoader,
+  SkillMetadata, SkillSource,
+}
 import dream_agent/tool.{
   type ToolCall, type ToolFailure, Rejected, Returned, ToolFailure, get_contract,
   get_definition, text_output,
@@ -20,12 +23,140 @@ import gleam/dict.{type Dict, from_list, new}
 import gleam/dynamic.{int, list, string}
 import gleam/option.{None}
 import snippets/invocation.{invocation}
+import snippets/skill_catalogue.{read_catalogue}
 import snippets/skill_document.{skill_document}
 import snippets/skill_fields.{skill_fields}
 import snippets/skill_resources.{skill_resources}
 
 pub fn tests() -> TestSuite {
   describe("Skill resources", [
+    it(
+      "keep repeated names, origins, extra fields and separate resources",
+      fn() {
+        // Arrange
+        let resources = from_list([#("a", "private")])
+        let sources = [
+          SkillSource("one", "---\nfields\n---\nfirst", resources),
+          SkillSource("two", "---\nfields\n---\nsecond", new()),
+        ]
+        let loader = SkillLoader(sources, read_folder, decode_header)
+        let metadata = SkillMetadata("research", "scope")
+        let fields = header_fields()
+
+        // Act
+        let actual = read_catalogue("permitted", loader)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok([
+            SkillEntry("one", metadata, fields, Skill("first", resources)),
+            SkillEntry("two", metadata, fields, Skill("second", new())),
+          ]),
+        )
+        |> or_fail_with(
+          "Keep each source independent even when the names match",
+        )
+      },
+    ),
+    it("return an empty authorized folder", fn() {
+      // Arrange
+      let loader = SkillLoader([], read_folder, decode_header)
+
+      // Act
+      let actual = read_catalogue("permitted", loader)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([]))
+      |> or_fail_with("An authorized empty folder contains no skills")
+    }),
+    it("propagate denied folder access", fn() {
+      // Arrange
+      let loader = SkillLoader([], read_folder, decode_header)
+
+      // Act
+      let actual = read_catalogue("other", loader)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(folder_denied()))
+      |> or_fail_with("Refusal differs from an empty listing")
+    }),
+    it(
+      "reject a malformed later entry without returning an incomplete list",
+      fn() {
+        // Arrange
+        let loader =
+          SkillLoader(
+            [
+              SkillSource("valid", "---\nfields\n---\nbody", new()),
+              SkillSource("invalid", "private", new()),
+            ],
+            read_folder,
+            decode_header,
+          )
+
+        // Act
+        let actual = read_catalogue("permitted", loader)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(Invalid(
+            "Missing skill frontmatter",
+            AgentError(None, None, ConfigInvalid(MissingFrontmatter)),
+          )),
+        )
+        |> or_fail_with("Keep the underlying delimiter failure")
+      },
+    ),
+    it("propagate a header decoder failure", fn() {
+      // Arrange
+      let loader =
+        SkillLoader(
+          [SkillSource("one", "---\nmalformed\n---\nprivate", new())],
+          read_folder,
+          decode_header,
+        )
+
+      // Act
+      let actual = read_catalogue("permitted", loader)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(header_denied()))
+      |> or_fail_with("Never use an undecoded header")
+    }),
+    it("validate the decoded fields before returning a skill", fn() {
+      // Arrange
+      let loader =
+        SkillLoader(
+          [SkillSource("one", "---\nempty\n---\nprivate", new())],
+          read_folder,
+          decode_header,
+        )
+
+      // Act
+      let actual = read_catalogue("permitted", loader)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Missing skill name",
+          AgentError(None, None, ConfigInvalid(MissingSkillName)),
+        )),
+      )
+      |> or_fail_with("Preserve required field failures")
+    }),
+
     it(
       "retain decoded multiline skill descriptions and separate policy fields",
       fn() {
@@ -385,5 +516,40 @@ fn catalogue() -> Dict(String, Skill) {
       Skill("Instructions", from_list([#("docs/start", "Build guide")])),
     ),
     #("review", Skill("Review", from_list([#("docs/start", "Review guide")]))),
+  ])
+}
+
+fn read_folder(snapshot: List(SkillSource), folder: String) {
+  case folder {
+    "permitted" -> Ok(snapshot)
+    _ -> Error(folder_denied())
+  }
+}
+
+fn folder_denied() {
+  agent_error_to_dream_error(AgentError(
+    None,
+    None,
+    HistoryDenied("Skill folder unavailable"),
+  ))
+}
+
+fn header_denied() {
+  agent_error_to_dream_error(AgentError(None, None, DefinitionUnavailable))
+}
+
+fn decode_header(header: String) {
+  case header {
+    "fields\n" -> Ok(header_fields())
+    "empty\n" -> Ok(new())
+    _ -> Error(header_denied())
+  }
+}
+
+fn header_fields() {
+  from_list([
+    #("name", string("research")),
+    #("description", string("scope")),
+    #("tools", list([string("inspect")])),
   ])
 }

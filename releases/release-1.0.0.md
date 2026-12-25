@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Load authorized skill documents as ordered entries with source identity, metadata and scoped resources.
+
 - Require current, attributable policy evidence at dispatch in migration 75. Keep the original reviewer separate from the executing actor.
 
 - Recheck current authority and the reviewed details at dispatch in migration 74. Leave the conditional business write to the integration.
