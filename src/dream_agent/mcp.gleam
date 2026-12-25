@@ -7,10 +7,11 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{
-  type McpFailure, type SandboxFailure, ConnectionLost, DiscoveryConflict,
-  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
-  InvalidPacket, PostFailed, PostInterrupted, RejectedPost, RemoteFailure,
-  ReusedRequest, UnfinishedLine, UnmatchedResponse, WrongResponse,
+  type McpFailure, type SandboxFailure, ConnectionLost, CredentialChanged,
+  CredentialConnectionChanged, CredentialLoadCrashed, CredentialSendCrashed,
+  DiscoveryConflict, InvalidDocument, InvalidEnvelope, InvalidEvent,
+  InvalidHttpResponse, InvalidPacket, PostFailed, PostInterrupted, RejectedPost,
+  RemoteFailure, ReusedRequest, UnfinishedLine, UnmatchedResponse, WrongResponse,
 }
 import dream_agent/identity.{type RpcId, type RunId}
 import dream_agent/internal/agent/authority.{get_organization}
@@ -24,6 +25,7 @@ import dream_agent/internal/mcp/legacy.{
 import dream_agent/internal/provider/sse.{
   type Frame, type Reader, create_reader, parse_frame, validate_end,
 }
+import dream_agent/oauth.{type Credential, type CredentialBinding, type Resource}
 import dream_agent/outcome.{McpFailed, SandboxFailed}
 import dream_agent/provider.{
   type Admission, type AttemptResult, type ModelAttempt, type ModelEvent,
@@ -62,7 +64,7 @@ import gleam/json.{
 }
 import gleam/list.{contains, reverse, try_map}
 import gleam/option.{type Option, None, Some}
-import gleam/result.{map, map_error, try, unwrap}
+import gleam/result.{map, map_error, replace_error, try, unwrap}
 import gleam/string.{lowercase, split_once, trim}
 
 /// A private connection between a transport and its callers.
@@ -92,6 +94,23 @@ pub opaque type Outbound {
     id: RpcId,
     document: String,
     expects_response: Bool,
+  )
+}
+
+/// The harness associates an authorized grant with its exact connection.
+/// Keep token material out of posts, events, returned errors and streams.
+pub type CredentialTransport(handle, stream) {
+  /// Check live authority and authenticate the stored binding on every load.
+  /// The sender must use only the supplied resource, check redirects and
+  /// attach credentials privately at the transport boundary.
+  CredentialTransport(
+    connection: Transport,
+    grant: CredentialBinding,
+    load: fn(CredentialBinding) -> Result(Credential(handle), McpFailure),
+    send_post: fn(Resource, handle, Post) ->
+      Result(HttpResponse(stream), McpFailure),
+    next_chunk: fn(stream) -> Result(Option(#(BitArray, stream)), McpFailure),
+    observe: fn(PostEvent) -> Nil,
   )
 }
 
@@ -726,6 +745,45 @@ pub fn start_request(session: Session, call: Call) -> Pending {
 /// ```
 pub fn outbound_to_wire(outbound: Outbound) -> #(RpcId, String) {
   #(outbound.id, outbound.document)
+}
+
+/// Use the existing request claim and HTTP response handling with
+/// connection-bound credential loading. A different connection cannot
+/// claim the request. A failed credential load settles the claimed request.
+///
+/// ### Send a request with a bound credential <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/credential_post.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/mcp.{
+///   type CredentialTransport, type Outbound, run_authorized_post,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn post_with_grant(
+///   outbound: Outbound,
+///   transport: CredentialTransport(handle, stream),
+/// ) -> Result(Nil, Error(AgentError)) {
+///   run_authorized_post(outbound, transport)
+/// }
+/// ```
+pub fn run_authorized_post(
+  outbound: Outbound,
+  transport: CredentialTransport(handle, stream),
+) -> Result(Nil, Error(AgentError)) {
+  case transport.connection.session == outbound.session {
+    False ->
+      Error(build_error(CredentialConnectionChanged, outbound.session.server))
+    True ->
+      run_post(
+        outbound,
+        HttpTransport(
+          fn(post) { run_credential_post(post, transport) },
+          transport.next_chunk,
+          transport.observe,
+        ),
+      )
+  }
 }
 
 /// Claim one outgoing document before sending it. A completed exchange settles
@@ -1615,6 +1673,49 @@ fn build_decision(answer: LegacyAnswer) -> List(#(String, Json)) {
       #("content", json_dict(values, identity, identity)),
     ]
   }
+}
+
+fn run_credential_post(
+  post: Post,
+  transport: CredentialTransport(handle, stream),
+) -> Result(HttpResponse(stream), McpFailure) {
+  // A failed adapter may include token-bearing arguments in an exception.
+  use loaded <- try(replace_error(
+    run_guarded(load_credential, transport.grant, transport.load),
+    CredentialLoadCrashed,
+  ))
+  use credential <- try(loaded)
+  case credential.binding == transport.grant {
+    False -> Error(CredentialChanged)
+    True -> run_credential_send(post, transport, credential.handle)
+  }
+}
+
+fn load_credential(
+  binding: CredentialBinding,
+  load: fn(CredentialBinding) -> Result(Credential(handle), McpFailure),
+) -> Result(Credential(handle), McpFailure) {
+  load(binding)
+}
+
+fn run_credential_send(
+  post: Post,
+  transport: CredentialTransport(handle, stream),
+  handle: handle,
+) -> Result(HttpResponse(stream), McpFailure) {
+  use result <- try(replace_error(
+    run_guarded(run_sender, transport, #(handle, post)),
+    CredentialSendCrashed,
+  ))
+  result
+}
+
+fn run_sender(
+  transport: CredentialTransport(handle, stream),
+  request: #(handle, Post),
+) -> Result(HttpResponse(stream), McpFailure) {
+  let #(handle, post) = request
+  transport.send_post(transport.grant.resource, handle, post)
 }
 
 fn run_request_post(

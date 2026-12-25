@@ -25,6 +25,7 @@ import gleam/dynamic/decode.{
 import gleam/list.{contains, try_fold}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error, replace_error, try}
+import gleam/set.{type Set}
 import gleam/uri.{parse_query}
 
 /// Reference to the adapter's private, single-use sign-in record.
@@ -49,6 +50,33 @@ pub type Issuer {
 pub type ClientId {
   /// The public client identifier, never a secret.
   ClientId(String)
+}
+
+/// Stable reference to a stored OAuth grant. Never put token bytes here.
+pub type CredentialId {
+  /// The identifier recorded in the selected organization's credential store.
+  CredentialId(Uuid)
+}
+
+/// Exact credential identity corresponding to the application-sealed grant.
+pub type CredentialBinding {
+  /// The scopes are a case-sensitive set. Match all fields on each read.
+  CredentialBinding(
+    id: CredentialId,
+    organization: String,
+    account: String,
+    resource: Resource,
+    issuer: Issuer,
+    client_id: ClientId,
+    scopes: Set(String),
+  )
+}
+
+/// An authenticated grant and private adapter handle for one send.
+pub type Credential(handle) {
+  /// Obtain this binding from authenticated storage, never by copying
+  /// the requested identity onto an unchecked handle.
+  Credential(binding: CredentialBinding, handle: handle)
 }
 
 /// Canonical trusted values bound to a private sign-in transaction.

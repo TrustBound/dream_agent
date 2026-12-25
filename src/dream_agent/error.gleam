@@ -6,26 +6,28 @@ import dream_agent/failure.{
   AuthorizationIssuerMissing, AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, BackendCrashed, BackendUnavailable,
   CleanupFailed, ConnectionFailed, ConnectionLost, CorrelationChanged,
-  DestinationNotWritten, DiscoveryConflict, DuplicateAgentName,
-  DuplicateProvider, DuplicateReviewSchedule, ExposedProbe, FolderNotRead,
-  FutureMigration, HiddenProbe, InactivePolicy, InterfaceUnavailable,
-  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidCopyCommand,
-  InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
-  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidPacket,
-  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
-  InvalidRemoteValue, InvalidRequest, InvalidRestartCount, InvalidRestartPeriod,
-  InvalidTokenMeasurement, InvalidTokenThreshold, MissingBrowserState,
-  MissingExecution, MissingRemoteReply, OperationDenied, OperationFailed,
-  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
-  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
-  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
-  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
-  RepeatedAuthorizationParameter, RepeatedMember, ResourceDiscoveryCrashed,
-  ReusedRequest, SandboxInterrupted, SandboxMismatch, ScriptExhausted,
-  ScriptStopped, ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed,
-  StateMismatch, TaskChanged, TimestampInUse, UnexpectedRemoteReply,
-  UnexpectedRequest, UnfinishedLine, UnmatchedResponse, WorkflowChanged,
-  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
+  CredentialChanged, CredentialConnectionChanged, CredentialLoadCrashed,
+  CredentialSendCrashed, DestinationNotWritten, DiscoveryConflict,
+  DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, ExposedProbe,
+  FolderNotRead, FutureMigration, HiddenProbe, InactivePolicy,
+  InterfaceUnavailable, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
+  InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
+  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
+  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
+  InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
+  InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
+  InvalidTokenThreshold, MissingBrowserState, MissingExecution,
+  MissingRemoteReply, OperationDenied, OperationFailed, Overloaded,
+  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
+  RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure, RemoteFailure,
+  RemoteJobChanged, RemoteProtocolFailure, RemoteRestrictionsChanged,
+  RemoteScopeChanged, RemoteSetupFailed, RepeatedAuthorizationParameter,
+  RepeatedMember, ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted,
+  SandboxMismatch, ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed,
+  SourceNotRead, StateConsumptionCrashed, StateMismatch, TaskChanged,
+  TimestampInUse, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
+  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -146,6 +148,14 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Failed("Protected resource discovery crashed", error)
     McpFailed(_, ServerDiscoveryCrashed) ->
       Failed("Authorization server discovery crashed", error)
+    McpFailed(_, CredentialConnectionChanged) ->
+      Invalid("Credential transport belongs to another connection", error)
+    McpFailed(_, CredentialChanged) ->
+      Invalid("Stored credential binding changed", error)
+    McpFailed(_, CredentialLoadCrashed) ->
+      Failed("Credential loading crashed", error)
+    McpFailed(_, CredentialSendCrashed) ->
+      Failed("Credential transport crashed", error)
     McpFailed(_, AuthorizationResourceChanged) ->
       Invalid("Protected resource metadata names a different resource", error)
     McpFailed(_, AuthorizationIssuerUnlisted) ->

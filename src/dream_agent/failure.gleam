@@ -42,6 +42,14 @@ pub type SandboxFailure {
 
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
+  /// Credential transport belongs to another connection.
+  CredentialConnectionChanged
+  /// Stored credential binding changed.
+  CredentialChanged
+  /// Credential loading crashed.
+  CredentialLoadCrashed
+  /// Credential transport crashed.
+  CredentialSendCrashed
   /// The protected resource metadata transport crashed.
   ResourceDiscoveryCrashed
   /// The authorization server metadata transport crashed.
