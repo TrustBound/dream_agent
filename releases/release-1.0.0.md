@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Store planned organization ticks and commit each authorized publication once across competing workers with migration 65.
+
 - Resolve active subscriptions by topic version or producer. Prepare named deliveries with the registered input codec.
 
 Dream Agent provides building blocks for a harness you control. This first slice handles costs without starting a model, a database or a server.

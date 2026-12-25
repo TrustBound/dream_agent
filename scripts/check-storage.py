@@ -1084,6 +1084,31 @@ def check_message_history(execute, support):
     print("Verified scoped event history after body deletion, access loss and reconnect")
 
 
+def check_schedule_race(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        CREATE FUNCTION pg_temp.tick(candidate integer) RETURNS uuid LANGUAGE sql AS $$
+          SELECT agent_fire_tick('red',pg_temp.id(67000),'2024-02-01 08:00+00',pg_temp.id(67001),
+            'digest','v1',pg_temp.id(candidate),NULL,pg_temp.id(candidate+1),
+            ARRAY[ROW(pg_temp.id(candidate+2),pg_temp.id(67009),NULL,pg_temp.id(candidate+3))::agent_ordered_delivery])
+        $$;
+    """
+    first = "BEGIN; SELECT pg_temp.tick(67020)=pg_temp.id(67020);"
+    second = "SELECT pg_temp.verify(pg_temp.tick(67030)=pg_temp.id(67020),'same committed occurrence');"
+    compete_for_work(psql, env, connection, first, second)
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + """
+        SELECT pg_temp.verify((SELECT count(*)=1 AND bool_and(id=pg_temp.id(67020))
+          FROM agent_topic_messages WHERE publisher_ref=pg_temp.id(67001))
+          AND (SELECT count(*)=1 FROM agent_deliveries WHERE message_id=pg_temp.id(67020))
+          AND (SELECT count(*)=1 FROM agent_wakeups WHERE trigger_id=pg_temp.id(67020))
+          AND (SELECT fired_at IS NOT NULL AND message_id=pg_temp.id(67020)
+               FROM agent_schedule_ticks WHERE timer_id=pg_temp.id(67001)),
+          'one committed occurrence with one delivery and one durable wake after reconnect');
+    """)
+    print("Verified schedule publication after concurrent claims and reconnect")
+
+
 def check_publication_race(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -1892,6 +1917,7 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_session_order.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_live_evaluation.sql").read_text())
     check_publication_race(psql, env, support)
+    check_schedule_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_atomic_publication.sql").read_text())
     check_message_history(execute, support)
     check_claim_race(psql, env, support)

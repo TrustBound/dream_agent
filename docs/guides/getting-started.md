@@ -7281,3 +7281,11 @@ pub fn prepare_delivery(
 ```
 
 Attach subscriptions to the finished binding before registration. Active pins appear once per source. Historical pins can restore existing runs without creating new deliveries. Use the producer reference to find completion listeners. Resolve the producing run under its original registered codec. Named publications must match the registered topic and version. Authorize recipients before accepting work and persist delivery with the publication. A prepared input alone does not start a run.
+
+### Store and dispatch a scheduled occurrence
+
+Apply migration 65 before using scheduled delivery. Bind the connection to the authenticated organization and call `agent_plan_tick` with the stable schedule reference, planned UTC instant, named topic, codec version and a fresh timer ID. Reuse the returned timer ID after a restart. A competing planner for the same occurrence receives the stored identity.
+
+Recover pending work from `agent_schedule_ticks` where `fired_at` is null. In the transaction that calls `agent_fire_tick`, the trusted adapter must check the active definition and lock current start authority. Pass only authorized subscribers. Pass an empty array for an explicit skip. A failed lookup must abort the transaction. The timer identifies the source without impersonating a person.
+
+The database checks the topic version and due time under lock. It commits the message, ordered deliveries, wake-ups and receipt together. Read the original message ID after a lost response. A skipped occurrence has a recorded firing time and no message. The schedule key is independent of the ordinary publication window.
