@@ -12,6 +12,8 @@
 
 ### Added
 
+- Save named publications with an explicit fixed or sliding window. Migration 64 preserves original acceptance and orders deliveries once for a duplicate key.
+
 - Verify both PostgreSQL lock orders when withdrawal races with use of a standing approval.
 
 - Exercise lease renewal with a parked lead and a warm child during drain. Verify rollback, recovery and per-run crash accounting.

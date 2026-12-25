@@ -178,6 +178,8 @@ pub type ConfigFault {
   InvalidRegistryShutdown(value: Int)
   /// Keeping a waiting process warm requires a positive duration.
   InvalidWarmDuration(duration: Duration)
+  /// A publication window must be explicitly positive.
+  InvalidPublicationWindow(duration: Duration)
   /// A token threshold cannot describe a negative quantity.
   InvalidTokenThreshold(value: Int)
   /// A protected suffix counts observations, including protected tools.

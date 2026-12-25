@@ -17,6 +17,7 @@ import dream_agent/config.{
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
+import dream_agent/failure.{InvalidPublicationWindow}
 import dream_agent/goal.{type Assessment, type GoalRef}
 import dream_agent/identity.{
   type DefinitionVersion, type RunId, type RunVersion, type SessionId,
@@ -27,19 +28,25 @@ import dream_agent/limit.{
 import dream_agent/message.{type ResultPart, type UserPart}
 import dream_agent/outcome.{
   type Driver, type Output, type Reason, type RunStatus, type StepKind,
-  Automatic, Cancelled, Completed, EditDoesNotFit, Finished, HistoryDenied,
-  JsonOutput, Manual, ModelCallStep, OutputPending, Ready, RunChanged,
-  RunFinished, RunNotFound, Running, TextOutput, ToolBindingMismatch,
-  ToolCallStep, UserMessageStep, Waiting, WorkflowStep,
+  Automatic, Cancelled, Completed, ConfigInvalid, DefinitionUnavailable,
+  EditDoesNotFit, Finished, HistoryDenied, JsonOutput, Manual, ModelCallStep,
+  OutputPending, Ready, RunChanged, RunFinished, RunNotFound, Running,
+  TextOutput, ToolBindingMismatch, ToolCallStep, UserMessageStep, Waiting,
+  WorkflowStep,
 }
 import dream_agent/provider.{type ToolDefinition}
 import dream_agent/tool.{type Tool, get_definition}
+import dream_agent/topic.{
+  type MessageId, type Publication, type Topic, Completion, Named, build_message,
+  get_source, serialize_publication,
+}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
 import gleam/json.{type Json, string, to_string}
 import gleam/list.{all, append, contains, map, reverse, try_map}
 import gleam/option.{type Option, None, Some, unwrap}
 import gleam/result.{try}
+import gleam/time/duration.{type Duration, to_seconds_and_nanoseconds}
 
 /// A request to start an agent with the authenticated principal of the harness.
 /// A pure agent definition has no organization or caller.
@@ -354,6 +361,136 @@ pub type ForkStore(store) {
       Result(ForkPoint, Error(AgentError)),
     save: fn(store, ForkWrite) -> Result(SessionId, Error(AgentError)),
   )
+}
+
+/// Choose which occurrence anchors the duplicate window.
+pub type WindowMode {
+  /// Reuse the original acceptance instant.
+  FixedWindow
+  /// Move the anchor to the latest duplicate of the same message.
+  SlidingWindow
+}
+
+/// A trusted publisher bound to a specific submission and application.
+pub type PublicationWriter(connection) {
+  /// Keep the proposed ID stable across uncertain outcomes. In save, verify
+  /// tenant, actor and topic authority, and return the committed ID only.
+  PublicationWriter(
+    connection: connection,
+    proposed: MessageId,
+    save: fn(connection, Principal, Publication, WindowMode, Int) ->
+      Result(MessageId, Error(AgentError)),
+  )
+}
+
+/// A checked window for one publication. The stored unit is nanoseconds.
+pub opaque type Publisher(connection) {
+  Publisher(
+    writer: PublicationWriter(connection),
+    mode: WindowMode,
+    nanoseconds: Int,
+  )
+}
+
+/// Require the caller to supply both the policy and the duration.
+///
+/// ### Publish with a fixed or sliding window <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/windowed_message.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{
+///   type PublicationWriter, type WindowMode, create_publisher, save_publication,
+/// }
+/// import dream_agent/topic.{type MessageId, type Topic}
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+/// import gleam/time/duration.{type Duration}
+///
+/// pub fn submit_event(
+///   value: value,
+///   channel: Topic(value),
+///   writer: PublicationWriter(connection),
+///   actor: Principal,
+///   policy: WindowMode,
+///   window: Duration,
+/// ) -> Result(MessageId, Error(AgentError)) {
+///   use publisher <- try(create_publisher(writer, mode: policy, duration: window))
+///   save_publication(value, publisher, by: actor, to: channel)
+/// }
+/// ```
+pub fn create_publisher(
+  writer: PublicationWriter(connection),
+  mode mode: WindowMode,
+  duration duration: Duration,
+) -> Result(Publisher(connection), Error(AgentError)) {
+  let #(seconds, nanos) = to_seconds_and_nanoseconds(duration)
+  let total = seconds * 1_000_000_000 + nanos
+  case total > 0 {
+    True -> Ok(Publisher(writer, mode, total))
+    False ->
+      Error(
+        agent_error_to_dream_error(AgentError(
+          None,
+          None,
+          ConfigInvalid(InvalidPublicationWindow(duration)),
+        )),
+      )
+  }
+}
+
+/// Commit a named topic event and its deliveries or reuse the existing ID.
+/// Completion topics originate from their managed producer.
+///
+/// ### Publish with a fixed or sliding window <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/windowed_message.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{
+///   type PublicationWriter, type WindowMode, create_publisher, save_publication,
+/// }
+/// import dream_agent/topic.{type MessageId, type Topic}
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+/// import gleam/time/duration.{type Duration}
+///
+/// pub fn submit_event(
+///   value: value,
+///   channel: Topic(value),
+///   writer: PublicationWriter(connection),
+///   actor: Principal,
+///   policy: WindowMode,
+///   window: Duration,
+/// ) -> Result(MessageId, Error(AgentError)) {
+///   use publisher <- try(create_publisher(writer, mode: policy, duration: window))
+///   save_publication(value, publisher, by: actor, to: channel)
+/// }
+/// ```
+pub fn save_publication(
+  value: value,
+  publisher: Publisher(connection),
+  by actor: Principal,
+  to channel: Topic(value),
+) -> Result(MessageId, Error(AgentError)) {
+  let writer = publisher.writer
+  case get_source(channel) {
+    Completion(_) ->
+      Error(
+        agent_error_to_dream_error(AgentError(None, None, DefinitionUnavailable)),
+      )
+    Named(codec) -> {
+      let message = build_message(channel, value, id: writer.proposed)
+      let publication = serialize_publication(message, using: codec)
+      writer.save(
+        writer.connection,
+        actor,
+        publication,
+        publisher.mode,
+        publisher.nanoseconds,
+      )
+    }
+  }
 }
 
 /// Begin with the binding for this input and output type.

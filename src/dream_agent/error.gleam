@@ -15,24 +15,25 @@ import dream_agent/failure.{
   InvalidAuthorizationResponse, InvalidChallenge, InvalidCopyCommand,
   InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
   InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidIssuerLocation,
-  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
-  InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
-  InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
-  InvalidTokenMeasurement, InvalidTokenResponse, InvalidTokenThreshold,
-  InvalidWarmDuration, MissingBrowserState, MissingExecution, MissingFrontmatter,
-  MissingRemoteReply, MissingSkillDescription, MissingSkillName,
-  NonTextSkillDescription, NonTextSkillName, OperationDenied, OperationFailed,
-  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
-  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
-  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
-  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
-  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
-  ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
-  ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed, SourceNotRead,
-  StateConsumptionCrashed, StateMismatch, TaskChanged, TimestampInUse,
-  ToolListChanged, UnclosedFrontmatter, UnexpectedRemoteReply, UnexpectedRequest,
-  UnfinishedLine, UnmatchedResponse, WorkflowChanged, WorkflowIncomplete,
-  WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
+  InvalidPacket, InvalidPublicationWindow, InvalidReadCapacity,
+  InvalidRecentCount, InvalidRegistryShutdown, InvalidRemoteValue,
+  InvalidRequest, InvalidResourceLocation, InvalidRestartCount,
+  InvalidRestartPeriod, InvalidTokenMeasurement, InvalidTokenResponse,
+  InvalidTokenThreshold, InvalidWarmDuration, MissingBrowserState,
+  MissingExecution, MissingFrontmatter, MissingRemoteReply,
+  MissingSkillDescription, MissingSkillName, NonTextSkillDescription,
+  NonTextSkillName, OperationDenied, OperationFailed, Overloaded,
+  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
+  RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure, RemoteFailure,
+  RemoteJobChanged, RemoteProtocolFailure, RemoteRestrictionsChanged,
+  RemoteScopeChanged, RemoteSetupFailed, RepeatedAuthorizationParameter,
+  RepeatedChallengeParameter, RepeatedMember, ResourceDiscoveryCrashed,
+  ReusedRequest, SandboxInterrupted, SandboxMismatch, ScriptExhausted,
+  ScriptStopped, ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed,
+  StateMismatch, TaskChanged, TimestampInUse, ToolListChanged,
+  UnclosedFrontmatter, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
+  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -237,6 +238,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid runtime restart count", error)
     ConfigInvalid(InvalidRestartPeriod(_)) ->
       Invalid("Invalid runtime restart period", error)
+    ConfigInvalid(InvalidPublicationWindow(_)) ->
+      Invalid("Publication window must be positive", error)
     ConfigInvalid(InvalidWarmDuration(_)) ->
       Invalid("Warm duration must be positive", error)
     ConfigInvalid(InvalidRegistryShutdown(_)) ->
