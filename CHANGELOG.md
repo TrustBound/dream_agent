@@ -12,6 +12,8 @@
 
 ### Added
 
+- Link a checked completion topic and its terminal feed entry through one protected transaction.
+
 - Consume a claimed delivery wake with the exact subscriber transition under current tree ownership.
 
 - Resolve concurrent topic deliveries into one ordered session per organization, subscriber and subject.
