@@ -474,7 +474,8 @@ def check_model_step(psql, env, support):
 
             try:
                 read("fixture")
-                reply(f"{ref}|01940000-0000-7000-8000-{number:012d}")
+                mode = "interrupt" if action in ("stop-rollback", "stop-commit") else "direct"
+                reply(f"{ref}|01940000-0000-7000-8000-{number:012d}|{mode}")
                 read("load")
                 current = load(ref, number)
                 if (current == "vacant") != (action != "recover"):
@@ -496,7 +497,7 @@ def check_model_step(psql, env, support):
                         raise SystemExit("The provider could not see its admitted request")
                     reply("visible")
                     text = read("finish")
-                    end = "ROLLBACK" if action == "rollback" else "COMMIT"
+                    end = "ROLLBACK" if action in ("rollback", "stop-rollback") else "COMMIT"
                     result = sql("""
                         INSERT INTO fixture_model_content VALUES
                           (pg_temp.id(:number+20),NULL,:'text');
@@ -513,7 +514,10 @@ def check_model_step(psql, env, support):
                     """, end, ref=ref, number=number, text=text)
                     if result != "finished" or text != "42":
                         raise SystemExit("Missing scripted response at the result boundary")
-                    reply("committed" if action == "commit" else "lost")
+                    if action in ("stop-rollback", "stop-commit"):
+                        reply("stop")
+                    else:
+                        reply("committed" if action == "commit" else "lost")
                 read(expected)
             finally:
                 vm.stdin.close()
@@ -526,21 +530,26 @@ def check_model_step(psql, env, support):
     drive("interrupted", 7502, "recover", "reconcile")
     drive("acknowledgement", 7503, "lost", "unconfirmed")
     drive("acknowledgement", 7503, "recover", "advanced")
+    drive("stop-rollback", 7504, "stop-rollback", "stopped")
+    drive("stop-rollback", 7504, "recover", "reconcile")
+    drive("stop-commit", 7505, "stop-commit", "stopped")
+    drive("stop-commit", 7505, "recover", "advanced")
     sql("DELETE FROM fixture_model_content WHERE id=pg_temp.id(7521);")
     drive("double", 7501, "recover", "removed")
     sql("""
-        SELECT pg_temp.verify((SELECT count(*)=3 FROM agent_steps WHERE organization='red'
-          AND run_id=pg_temp.id(11) AND call_id IN ('double','interrupted','acknowledgement')), 'one start per logical step');
-        SELECT pg_temp.verify((SELECT array_agg(attempt_id ORDER BY attempt_id)=ARRAY[pg_temp.id(7501),pg_temp.id(7503)]
-          FROM agent_usage WHERE attempt_id IN (pg_temp.id(7501),pg_temp.id(7502),pg_temp.id(7503))), 'one charge per committed response');
-        SELECT pg_temp.verify((SELECT array_agg(target ORDER BY id)=ARRAY['double','acknowledgement']
-          FROM agent_audit WHERE id IN (pg_temp.id(7541),pg_temp.id(7542),pg_temp.id(7543))
+        SELECT pg_temp.verify((SELECT count(*)=5 FROM agent_steps WHERE organization='red'
+          AND run_id=pg_temp.id(11) AND call_id IN ('double','interrupted','acknowledgement','stop-rollback','stop-commit')), 'one start per logical step');
+        SELECT pg_temp.verify((SELECT array_agg(attempt_id ORDER BY attempt_id)=ARRAY[pg_temp.id(7501),pg_temp.id(7503),pg_temp.id(7505)]
+          FROM agent_usage WHERE attempt_id IN (pg_temp.id(7501),pg_temp.id(7502),pg_temp.id(7503),pg_temp.id(7504),pg_temp.id(7505))), 'one charge per committed response');
+        SELECT pg_temp.verify((SELECT array_agg(target ORDER BY id)=ARRAY['double','acknowledgement','stop-commit']
+          FROM agent_audit WHERE id IN (pg_temp.id(7541),pg_temp.id(7542),pg_temp.id(7543),pg_temp.id(7544),pg_temp.id(7545))
           AND event='model.returned' AND outcome='ok'), 'only committed dispositions survive');
         SELECT pg_temp.verify(NOT EXISTS (SELECT FROM fixture_model_content
-          WHERE id=pg_temp.id(7522)), 'rolled back response body');
+          WHERE id IN (pg_temp.id(7522),pg_temp.id(7524))), 'rolled back response body');
     """)
     subprocess.run(psql, env=env, check=True, text=True, input="DROP TABLE fixture_model_content;")
     print("Verified committed admission at dispatch, typed replay in a new VM, rollback, lost acknowledgement and removal")
+    print("Verified model worker interruption after rollback and commit with fresh VM reconciliation and replay")
 
 
 def check_helper_admission(psql, env, support):
