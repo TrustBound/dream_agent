@@ -7558,3 +7558,36 @@ Use migration 76 for a named topic in a registered workflow. Under current permi
 In a fresh transaction lock the current owner and authority. Resolve the authorized publisher and recipients against active registrations. Verify the stored plan and every supplied message field before calling `agent_finish_publication_stage`. The trusted writer supplies the transaction ID and authority evidence. Database identity alone cannot establish a grant. The function writes the accepted message reference, ordered deliveries and workflow completion together. A business duplicate can refer to a previously accepted message. The result always references the original stage input.
 
 On acknowledgement loss, read `agent_stage_messages` with its step under current permissions. A finished step never publishes again, even after its duplicate window closes. Missing content requires reconciliation. Grant scoped step writers read access to both new tables for the completion guard and allow only the trusted publisher to insert records.
+
+### Bind a gVisor engine to a run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/container_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/sandbox.{
+  type ContainerProfile, type JobTransport, type Mount, type Scope,
+  container_sandbox, start_session,
+}
+
+pub fn start_container(
+  engine: JobTransport(port, ContainerProfile(controls), operation, output),
+  port: port,
+  image: String,
+  mounts: List(Mount),
+  controls: controls,
+  scope: Scope,
+) {
+  container_sandbox(
+    engine,
+    port,
+    image: image,
+    mounts: mounts,
+    controls: controls,
+  )
+  |> start_session(scope: scope)
+}
+```
+
+Use `container_sandbox` with a trusted engine port. It selects gVisor and a read-only root. Pass the authorized source and guest destination for each `Mount` and choose `ReadOnly` or `Writable` explicitly. Pass comparable control data for network and execution settings. Keep credentials in the engine adapter.
+
+Build a `JobTransport` with the existing `RemoteTransport` constructor. The port can be a local engine client. Reserve an identity for the run, resolve the image and mount sources under current authority, and create the isolated container before running any user command. Return the actual inspected profile. The library compares the entire profile on open, dispatch and release. A missing runtime or unsupported policy must fail the request. Never substitute host execution.
+
+On cancellation the session interrupts its operation worker and closes the originally reserved job. The engine must cancel external work, verify removal of the container and mounts, and report any uncertainty. Reconcile partial creation inside the open callback. Reconcile external effects independently. Tests use a recorded port. Installing the package does not provision a container engine.
