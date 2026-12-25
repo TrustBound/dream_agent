@@ -2,21 +2,27 @@
 //// standalone harness. The journal controls persistence, ownership and
 //// authorization. A saved observation never requires an adapter to replay.
 
+import dream_access.{type AudienceAccess}
 import dream_agent/action.{type AttemptId}
+import dream_agent/config.{type Registry, find_provider}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
+import dream_agent/history.{
+  type Selection, require_organization, run_fallback_attempt,
+}
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
-  type Reason, ContentRemoved, ModelStepMismatch, ModelStepUnavailable,
-  ModelTaskFailed, ModelTaskInterrupted,
+  type Reason, AttemptConflict, ContentRemoved, ModelStepMismatch,
+  ModelStepUnavailable, ModelTaskFailed, ModelTaskInterrupted,
 }
 import dream_agent/provider.{
   type Admission, type AttemptOutcome, type AttemptResult, type CachePolicy,
-  type Effort, type ModelAttempt, type ModelEvent, type ModelReceipt,
-  type ModelRequest, type ModelResponse, type Provider, type ProviderState,
-  type ServerContext, BudgetRefused, ModelAttempt, ModelFailed, ModelReceived,
-  ModelRequest, NotAdmitted, Recorded, Unreconciled, match_receipt, run_attempt,
+  type Effort, type FailureGuidance, type Model, type ModelAttempt,
+  type ModelEvent, type ModelReceipt, type ModelRequest, type ModelResponse,
+  type Provider, type ProviderState, type ServerContext, BudgetRefused,
+  ModelAttempt, ModelFailed, ModelReceived, ModelRequest, NotAdmitted, Recorded,
+  Terminal, Unreconciled, match_receipt, run_attempt,
 }
 import dream_agent/replay.{type Binding}
 import dream_agent/turn.{
@@ -103,6 +109,23 @@ pub type ModelProgress(services, output, budget) {
 /// it as run history, a public update or a durable authority record.
 pub opaque type ModelTask {
   ModelTask(handle: #(Pid, Reference))
+}
+
+/// The trusted harness resolves the authorized record and decides whether
+/// a reconciled failure warrants switching providers. Keep errors private.
+pub type FallbackStore(services, journal, turn, budget) {
+  /// Load the exact journal entry under current access. Select returns
+  /// None to keep the original failure. Verify prior exposure and any
+  /// previous route in the same transaction as destination admission.
+  FallbackStore(
+    registry: Registry(services),
+    load: fn(ModelKey) -> Result(ModelEntry(turn, budget), Error(AgentError)),
+    select: fn(ModelKey, AttemptId, Model, Error(AgentError), FailureGuidance) ->
+      Result(Option(ModelAttempt), Error(AgentError)),
+    journal: journal,
+    read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+    admission: Admission(turn, budget),
+  )
 }
 
 type TaskResult(value) {
@@ -237,6 +260,61 @@ pub fn stop_model_task(task: ModelTask) -> Nil {
   stop_worker(task.handle)
 }
 
+/// Inspect an authorized model step for fallback. None leaves the recorded
+/// disposition unchanged. A selected destination retains its own attempt
+/// identity even when admission or settlement fails. Reconcile uncertain
+/// results by identity before requesting another dispatch.
+///
+/// ### Select a fallback for a recorded failure <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/selected_fallback.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AudienceAccess}
+/// import dream_agent/action.{type AttemptId}
+/// import dream_agent/driver.{type FallbackStore, type ModelKey, run_fallback}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/provider.{type AttemptResult, type ModelEvent}
+/// import dream_errors.{type Error}
+/// import gleam/erlang/process.{type Subject}
+/// import gleam/option.{type Option}
+///
+/// pub fn selected_fallback(
+///   key: ModelKey,
+///   store: FallbackStore(services, journal, turn, budget),
+///   audience: AudienceAccess,
+///   events: Subject(ModelEvent),
+/// ) -> Result(Option(#(AttemptId, AttemptResult(budget))), Error(AgentError)) {
+///   run_fallback(key, store, for: audience, events:)
+/// }
+/// ```
+pub fn run_fallback(
+  key: ModelKey,
+  store: FallbackStore(services, journal, turn, budget),
+  for audience: AudienceAccess,
+  events events: Subject(ModelEvent),
+) -> Result(Option(#(AttemptId, AttemptResult(budget))), Error(AgentError)) {
+  use organization <- try(require_organization(audience))
+  use Nil <- try(require_scope(key, organization))
+  use entry <- try(store.load(key))
+  use destination <- try(get_destination(entry, key, store.select))
+  case destination {
+    None -> Ok(None)
+    Some(attempt) -> {
+      use provider <- try(find_provider(attempt.request.model, store.registry))
+      let result =
+        run_fallback_attempt(
+          attempt,
+          provider,
+          store.admission,
+          journal: store.journal,
+          read: store.read,
+          for: audience,
+          events:,
+        )
+      Ok(Some(#(attempt.id, result)))
+    }
+  }
+}
+
 fn require_model(
   state: State(services, output),
   scope: ModelScope,
@@ -254,6 +332,65 @@ fn require_model(
       ))
     }
     _ -> Error(create_problem(scope, ModelStepUnavailable))
+  }
+}
+
+fn require_scope(key: ModelKey, organization: String) {
+  case key.scope.organization == organization {
+    True -> Ok(Nil)
+    False -> Error(create_problem(key.scope, ModelStepMismatch))
+  }
+}
+
+fn get_destination(entry: ModelEntry(turn, budget), key: ModelKey, select) {
+  case entry {
+    MissingBody -> Error(create_problem(key.scope, ContentRemoved))
+    Started(..) | Vacant(..) ->
+      Error(create_problem(key.scope, ModelStepUnavailable))
+    Settled(actual, attempt, outcome) ->
+      select_destination(key, actual, attempt, outcome, select)
+  }
+}
+
+fn select_destination(
+  key: ModelKey,
+  actual: ModelKey,
+  attempt: ModelAttempt,
+  outcome,
+  select,
+) {
+  case #(actual, attempt.request.reference) == #(key, key.scope.reference) {
+    False -> Error(create_problem(key.scope, ModelStepMismatch))
+    True -> handle_failure(key, attempt, outcome, select)
+  }
+}
+
+fn handle_failure(key: ModelKey, attempt: ModelAttempt, outcome, select) {
+  case outcome {
+    BudgetRefused(_) | ModelReceived(..) | ModelFailed(_, _, Terminal) ->
+      Ok(None)
+    ModelFailed(_, reason, guidance) -> {
+      use destination <- try(select(
+        key,
+        attempt.id,
+        attempt.request.model,
+        reason,
+        guidance,
+      ))
+      validate_destination(destination, attempt.id, key.scope)
+    }
+  }
+}
+
+fn validate_destination(
+  destination: Option(ModelAttempt),
+  original: AttemptId,
+  scope: ModelScope,
+) {
+  case destination {
+    Some(attempt) if attempt.id == original ->
+      Error(create_problem(scope, AttemptConflict))
+    _ -> Ok(destination)
   }
 }
 

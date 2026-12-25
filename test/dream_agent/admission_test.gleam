@@ -2,6 +2,10 @@
 
 import dream_agent/action.{type AttemptId, AttemptId}
 import dream_agent/anthropic_test.{request}
+import dream_agent/config.{add_provider, create_config, validate_config}
+import dream_agent/driver.{
+  FallbackStore, MissingBody, ModelKey, ModelScope, Settled, Started,
+}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
@@ -20,7 +24,9 @@ import dream_agent/mock_model.{
   type Exchange, type ScriptEvent, Closed, Exchange, Received, create_text_reply,
 }
 import dream_agent/outcome.{
-  BudgetNotSet, ExposureUnbounded, OwnershipLost, ProviderFailed, RunChanged,
+  AttemptConflict, BudgetNotSet, ContentRemoved, ExposureUnbounded,
+  ModelStepMismatch, ModelStepUnavailable, OwnershipLost, ProviderFailed,
+  RunChanged, UnknownProvider,
 }
 import dream_agent/provider.{
   type Admission, type AttemptOutcome, type AttemptResult, type BudgetEntry,
@@ -40,6 +46,7 @@ import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/list.{map, reverse}
 import gleam/option.{None, Some}
 import gleam/time/timestamp.{from_unix_seconds}
+import model_step_support.{key}
 import script_support.{load_script_events}
 import snippets/adapter.{capabilities}
 import snippets/admitted_request.{admitted_request}
@@ -47,6 +54,7 @@ import snippets/fallback_dispatch.{fallback_dispatch}
 import snippets/finish_fixture.{finish_fixture}
 import snippets/scenario.{scenario}
 import snippets/scripted_model.{scripted_model}
+import snippets/selected_fallback.{selected_fallback}
 
 type Step {
   Entered(ModelAttempt)
@@ -73,6 +81,331 @@ type Store {
 
 pub fn tests() -> TestSuite {
   describe("Provider admission", [
+    it("reject a missing source before fallback selection", fn() {
+      // Arrange
+      let entry = MissingBody
+      // Act
+      let actual = check_selection(entry, refuse_selection)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Error(selected_error(ContentRemoved)), [], [Closed([])]))
+      |> or_fail_with(
+        "Expected to reject a missing source before fallback selection",
+      )
+    }),
+    it("withhold selection while the original dispatch is unresolved", fn() {
+      // Arrange
+      let entry = Started(model_key(), source_attempt())
+      // Act
+      let actual = check_selection(entry, refuse_selection)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Error(selected_error(ModelStepUnavailable)), [], [Closed([])]),
+      )
+      |> or_fail_with(
+        "Expected to withhold selection while the original dispatch is unresolved",
+      )
+    }),
+    it("refuse a fallback record for another model step", fn() {
+      // Arrange
+      let entry =
+        Settled(
+          key(),
+          source_attempt(),
+          ModelFailed([], prior_failure(), ConsultBackoff),
+        )
+      // Act
+      let actual = check_selection(entry, refuse_selection)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Error(selected_error(ModelStepMismatch)), [], [Closed([])]))
+      |> or_fail_with(
+        "Expected to refuse a fallback record for another model step",
+      )
+    }),
+    it("preserve a terminal source failure without selecting a provider", fn() {
+      // Arrange
+      let entry =
+        Settled(
+          model_key(),
+          source_attempt(),
+          ModelFailed([], prior_failure(), Terminal),
+        )
+      // Act
+      let actual = check_selection(entry, refuse_selection)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(None), [], [Closed([])]))
+      |> or_fail_with(
+        "Expected to preserve a terminal source failure without selecting a provider",
+      )
+    }),
+    it("avoid a provider switch after budget refusal", fn() {
+      // Arrange
+      let entry =
+        Settled(model_key(), source_attempt(), BudgetRefused(prior_failure()))
+      // Act
+      let actual = check_selection(entry, refuse_selection)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(None), [], [Closed([])]))
+      |> or_fail_with(
+        "Expected to avoid a provider switch after budget refusal",
+      )
+    }),
+    it("respect a harness decision to leave a recorded failure unchanged", fn() {
+      // Arrange
+      let entry = recorded_failure()
+      // Act
+      let actual = check_selection(entry, fn(_, _, _, _, _) { Ok(None) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(None), [], [Closed([])]))
+      |> or_fail_with(
+        "Expected to respect a harness decision to leave a recorded failure unchanged",
+      )
+    }),
+    it("preserve a failure from the trusted route selector", fn() {
+      // Arrange
+      let entry = recorded_failure()
+      // Act
+      let actual =
+        check_selection(entry, fn(_, _, _, _, _) { Error(prior_failure()) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Error(prior_failure()), [], [Closed([])]))
+      |> or_fail_with(
+        "Expected to preserve a failure from the trusted route selector",
+      )
+    }),
+    it("reject reuse of the source attempt before provider lookup", fn() {
+      // Arrange
+      let entry = recorded_failure()
+      // Act
+      let actual =
+        check_selection(entry, fn(_, _, _, _, _) { Ok(Some(source_attempt())) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Error(selected_error(AttemptConflict)), [], [Closed([])]))
+      |> or_fail_with(
+        "Expected to reject reuse of the source attempt before provider lookup",
+      )
+    }),
+    it("resolve the destination only from the scoped registry", fn() {
+      // Arrange
+      let entry = recorded_failure()
+      // Act
+      let actual =
+        check_selection(entry, fn(_, _, _, _, _) {
+          Ok(Some(ModelAttempt(AttemptId(namespace_url), request([]))))
+        })
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(
+            agent_error_to_dream_error(AgentError(
+              None,
+              None,
+              UnknownProvider(request([]).model.provider),
+            )),
+          ),
+          [],
+          [Closed([])],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to resolve the destination only from the scoped registry",
+      )
+    }),
+    it("refuse a different organization before looking up the failure", fn() {
+      // Arrange
+      let other = key()
+      // Act
+      let actual =
+        observe_selection(
+          other,
+          fn(_) { panic as "Foreign read" },
+          refuse_selection,
+          [],
+          store(),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Error(selected_error(ModelStepMismatch)), [], [Closed([])]))
+      |> or_fail_with(
+        "Expected to refuse a different organization before looking up the failure",
+      )
+    }),
+    it("propagate a source read error before choosing a fallback", fn() {
+      // Arrange
+      let failure = prior_failure()
+      // Act
+      let actual =
+        observe_selection(
+          model_key(),
+          fn(_) { Error(failure) },
+          refuse_selection,
+          [],
+          store(),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Error(failure), [], [Closed([])]))
+      |> or_fail_with(
+        "Expected to propagate a source read error before choosing a fallback",
+      )
+    }),
+    it("keep the selected attempt after a lost fallback acknowledgement", fn() {
+      // Arrange
+      let attempt = fallback_attempt()
+      let input = attempt.request
+      let assert Ok(entries) = store().admit
+      let failure =
+        agent_error_to_dream_error(AgentError(
+          None,
+          None,
+          ProviderFailed(input.reference, CredentialsRejected),
+        ))
+      let failed = ModelFailed(entries, failure, Terminal)
+      let exchanges = [Exchange(input, Error(CredentialsRejected))]
+      let settings = Store(..store(), finish: Error(prior_failure()))
+      // Act
+      let actual =
+        observe_selection(
+          model_key(),
+          fn(_) { Ok(recorded_failure()) },
+          select_model,
+          exchanges,
+          settings,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Ok(Some(#(attempt.id, Unreconciled(failed, prior_failure())))),
+          [
+            Entered(attempt),
+            Checked(attempt, attempt.id),
+            Finished(attempt, attempt.id, failed),
+          ],
+          [Received(input), Closed([])],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to keep the selected attempt after a lost fallback acknowledgement",
+      )
+    }),
+    it(
+      "dispatch only authorized history to the registered fallback at the selected effort",
+      fn() {
+        // Arrange
+        let attempt = fallback_attempt()
+        let input = attempt.request
+        let assert Ok(entries) = store().admit
+        let failure =
+          agent_error_to_dream_error(AgentError(
+            None,
+            None,
+            ProviderFailed(input.reference, CredentialsRejected),
+          ))
+        let failed = ModelFailed(entries, failure, Terminal)
+        let exchanges = [Exchange(input, Error(CredentialsRejected))]
+        let settings = store()
+        // Act
+        let actual =
+          observe_selection(
+            model_key(),
+            fn(_) { Ok(recorded_failure()) },
+            select_model,
+            exchanges,
+            settings,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(
+            Ok(Some(#(attempt.id, Recorded(failed)))),
+            [
+              Entered(attempt),
+              Checked(attempt, attempt.id),
+              Finished(attempt, attempt.id, failed),
+            ],
+            [Received(input), Closed([])],
+          ),
+        )
+        |> or_fail_with(
+          "Expected to dispatch only authorized history to the registered fallback at the selected effort",
+        )
+      },
+    ),
+    it("reject a different source reference at the same key", fn() {
+      // Arrange
+      let previous = source_attempt()
+      let wrong =
+        ModelAttempt(
+          previous.id,
+          ModelRequest(..previous.request, reference: "wrong"),
+        )
+      let entry =
+        Settled(
+          model_key(),
+          wrong,
+          ModelFailed([], prior_failure(), ConsultBackoff),
+        )
+      // Act
+      let actual = check_selection(entry, refuse_selection)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Error(selected_error(ModelStepMismatch)), [], [Closed([])]))
+      |> or_fail_with(
+        "Expected to reject a different source reference at the same key",
+      )
+    }),
+    it("keep a successful original response out of fallback selection", fn() {
+      // Arrange
+      let attempt = source_attempt()
+      let input = attempt.request
+      let response =
+        create_text_reply(
+          "done",
+          message_id: "original",
+          usage: Usage(1, 2, 3, 4, 1, 1),
+        )
+      let receipt =
+        ModelReceipt(
+          input.reference,
+          input.model.provider,
+          input.model.id,
+          response,
+        )
+      let entry = Settled(model_key(), attempt, ModelReceived([], receipt))
+      // Act
+      let actual = check_selection(entry, refuse_selection)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(None), [], [Closed([])]))
+      |> or_fail_with(
+        "Expected to keep a successful original response out of fallback selection",
+      )
+    }),
+
     it(
       "admit only the rebuilt fallback request and settle the destination receipt",
       fn() {
@@ -1163,4 +1496,95 @@ fn observe_fallback(
   finish_fixture(script)
   send(steps, End)
   Observation([result], get_steps(steps, []), load_script_events(events))
+}
+
+fn model_key() {
+  let original = key()
+  ModelKey(
+    ..original,
+    scope: ModelScope(
+      ..original.scope,
+      organization: "studio",
+      reference: request([]).reference,
+    ),
+  )
+}
+
+fn source_attempt() {
+  ModelAttempt(AttemptId(nil), request([]))
+}
+
+fn prior_failure() {
+  agent_error_to_dream_error(AgentError(
+    None,
+    None,
+    ProviderFailed(request([]).reference, Overloaded),
+  ))
+}
+
+fn selected_error(reason) {
+  agent_error_to_dream_error(AgentError(
+    Some(model_key().scope.run),
+    None,
+    reason,
+  ))
+}
+
+fn recorded_failure() {
+  Settled(
+    model_key(),
+    source_attempt(),
+    ModelFailed([], prior_failure(), ConsultBackoff),
+  )
+}
+
+fn refuse_selection(_, _, _, _, _) {
+  panic as "An ineligible record reached fallback selection"
+}
+
+fn select_model(actual, id, model, reason, guidance) {
+  let assert True =
+    #(actual, id, model, reason, guidance)
+    == #(
+      model_key(),
+      source_attempt().id,
+      request([]).model,
+      prior_failure(),
+      ConsultBackoff,
+    )
+  let next =
+    ModelRequest(
+      ..model_request(),
+      effort: HighEffort,
+      messages: [UserMessage([UserText("private")])],
+      state: Some(ProviderState("old", "studio", "private", [])),
+    )
+  Ok(Some(ModelAttempt(AttemptId(namespace_url), next)))
+}
+
+fn observe_selection(key, load, select, exchanges, settings) {
+  let events = new_subject()
+  let steps = new_subject()
+  let #(script, provider) =
+    scenario(exchanges, events, fn(_) { capabilities() })
+  let assert Ok(registry) =
+    create_config() |> add_provider(provider) |> validate_config
+  let #(entries, audience) = fallback_journal()
+  let routes =
+    FallbackStore(
+      registry,
+      load,
+      select,
+      entries,
+      read_for_audience,
+      controls(steps, settings),
+    )
+  let result = selected_fallback(key, routes, audience, new_subject())
+  finish_fixture(script)
+  send(steps, End)
+  #(result, get_steps(steps, []), load_script_events(events))
+}
+
+fn check_selection(entry, select) {
+  observe_selection(model_key(), fn(_) { Ok(entry) }, select, [], store())
 }
