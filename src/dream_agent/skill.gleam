@@ -1,7 +1,11 @@
 //// Read authorized skill content from any harness without granting system access.
 
 import dream_agent/error.{type AgentError}
-import dream_agent/failure.{MissingFrontmatter, UnclosedFrontmatter}
+import dream_agent/failure.{
+  type ConfigFault, MissingFrontmatter, MissingSkillDescription,
+  MissingSkillName, NonTextSkillDescription, NonTextSkillName,
+  UnclosedFrontmatter,
+}
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/outcome.{ConfigInvalid}
 import dream_agent/schema.{type Schema, build_schema, field, string_schema}
@@ -11,14 +15,23 @@ import dream_agent/tool.{
 }
 import dream_errors.{type Error}
 import gleam/dict.{type Dict, get}
+import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode.{run, string}
 import gleam/list.{reverse}
-import gleam/result.{try}
+import gleam/result.{replace_error, try}
 import gleam/string.{concat, split_once, trim_end}
 
 /// Untrusted parts of a skill source before YAML validation or publication.
 pub type SkillDocument {
   /// Preserve the header and Markdown verbatim, excluding the delimiter lines.
   SkillDocument(frontmatter: String, body: String)
+}
+
+/// Untrusted display fields from the decoded skill header. These fields
+/// cannot authorize publication, instruction loading or tool execution.
+pub type SkillMetadata {
+  /// Preserve both strings exactly as decoded by the source adapter.
+  SkillMetadata(name: String, description: String)
 }
 
 /// Reviewed text available to this caller. Use a consistent snapshot for
@@ -57,6 +70,44 @@ pub fn parse_skill_document(
     _ -> source
   }
   parse_opening(text)
+}
+
+/// Check the presence and text types of the two required fields in a
+/// decoded mapping. Do not coerce numbers or include private values in
+/// errors. The source adapter still validates field contents and retains
+/// the original metadata for policy and tool selection.
+///
+/// ### Check required skill fields after decoding YAML <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_fields.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/skill.{type SkillMetadata, validate_skill_fields}
+/// import dream_errors.{type Error}
+/// import gleam/dict.{type Dict}
+/// import gleam/dynamic.{type Dynamic}
+///
+/// pub fn skill_fields(
+///   fields: Dict(String, Dynamic),
+/// ) -> Result(SkillMetadata, Error(AgentError)) {
+///   validate_skill_fields(fields)
+/// }
+/// ```
+pub fn validate_skill_fields(
+  fields: Dict(String, Dynamic),
+) -> Result(SkillMetadata, Error(AgentError)) {
+  use name <- try(require_text(
+    fields,
+    "name",
+    MissingSkillName,
+    NonTextSkillName,
+  ))
+  use description <- try(require_text(
+    fields,
+    "description",
+    MissingSkillDescription,
+    NonTextSkillDescription,
+  ))
+  Ok(SkillMetadata(name, description))
 }
 
 /// Use a trusted reader to supply the current caller’s permitted skills
@@ -178,5 +229,19 @@ fn parse_next_line(
   case rest {
     "" -> Error(create_error(ConfigInvalid(UnclosedFrontmatter)))
     _ -> parse_header(rest, [line, ..lines])
+  }
+}
+
+fn require_text(
+  fields: Dict(String, Dynamic),
+  key: String,
+  missing: ConfigFault,
+  invalid: ConfigFault,
+) -> Result(String, Error(AgentError)) {
+  case get(fields, key) {
+    Error(Nil) -> Error(create_error(ConfigInvalid(missing)))
+    // Decoder diagnostics can include private source data. Expose only the field fault.
+    Ok(value) ->
+      replace_error(run(value, string), create_error(ConfigInvalid(invalid)))
   }
 }
