@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Recover registered schedules independently and detect missing or ambiguous plans before delivery.
+
 - Compare all-required and partial joins on recovered branch reports using the original typed readers.
 
 - Recheck the tool catalog when claiming an HTTP request and preserve calls already dispatched.

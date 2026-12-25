@@ -12,13 +12,14 @@ import dream_agent/authorization.{
   ManagedStore, StandInKey, run_authorized,
 }
 import dream_agent/config.{
-  type Config, type Registry, get_secrets, validate_config,
+  type Config, type Registry, get_schedules, get_secrets, validate_config,
 }
 import dream_agent/error.{type AgentError, format_error}
 import dream_agent/execution.{type Run}
 import dream_agent/failure.{
-  type IsolationFault, InvalidRegistryShutdown, InvalidRestartCount,
-  InvalidRestartPeriod, InvalidWarmDuration,
+  type IsolationFault, DuplicateSchedule, InvalidRegistryShutdown,
+  InvalidRestartCount, InvalidRestartPeriod, InvalidWarmDuration,
+  UnknownSchedule,
 }
 import dream_agent/identity.{type RunId, type RunVersion}
 import dream_agent/internal/provider/problem.{create_error}
@@ -30,11 +31,17 @@ import dream_agent/outcome.{
 }
 import dream_agent/protection.{type Secrets, remove_secrets}
 import dream_agent/provider.{type Model, Model}
+import dream_agent/schedule.{
+  type ScheduleClock, type SchedulePlan, type Tick, create_schedule_keeper,
+}
 import dream_agent/subagent.{type TreeClaim}
+import dream_agent/timer.{
+  type TimerUpdate, DecisionTimer, handle_timer, restore_timers,
+}
 import dream_agent/trace.{type Trace, ModelCall, ToolExecution, run_span}
 import dream_errors.{type Error, get_cause}
 import dream_uuid.{type Uuid}
-import gleam/dict.{type Dict, new as empty_dict, upsert}
+import gleam/dict.{type Dict, get, new as empty_dict, upsert}
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{
   type Down, type Monitor, type Name, type Pid, type Subject, Abnormal,
@@ -44,7 +51,7 @@ import gleam/erlang/process.{
 }
 import gleam/erlang/reference.{type Reference}
 import gleam/int.{max}
-import gleam/list.{fold, map, max as maximum}
+import gleam/list.{fold, group, map, max as maximum}
 import gleam/option.{type Option, None, Some, from_result}
 import gleam/set.{type Set, contains, insert, new as empty_set}
 
@@ -175,6 +182,19 @@ pub opaque type RuntimeName(services) {
     group: Reference,
     registry: Registry(services),
     config: RuntimeConfig(services),
+    schedules: Dict(String, List(SchedulePlan(services))),
+  )
+}
+
+/// Recovery of one registered schedule, including individual timer failures.
+pub type ScheduleRecovery {
+  /// A load failure leaves this schedule unresolved. Other plans have their own results.
+  ScheduleRecovery(
+    name: String,
+    updates: Result(
+      List(TimerUpdate(Tick, Error(AgentError))),
+      Error(AgentError),
+    ),
   )
 }
 
@@ -597,7 +617,14 @@ pub fn create_runtime_name(
   config: RuntimeConfig(services),
 ) -> Result(RuntimeName(services), Error(AgentError)) {
   use registry <- try(validate_settings(config))
-  Ok(RuntimeName(new_name("dream_agent"), reference.new(), registry, config))
+  let schedules = group(get_schedules(registry), by: get_schedule_name)
+  Ok(RuntimeName(
+    new_name("dream_agent"),
+    reference.new(),
+    registry,
+    config,
+    schedules,
+  ))
 }
 
 /// Start a runtime owned by the calling process. The runtime stops when the
@@ -688,6 +715,88 @@ pub fn find_runtime(
       Ok(Runtime(root, name.registry, name.scope, name.group, name.config.idle))
     _ -> Error(create_error(RuntimeNotFound))
   }
+}
+
+/// Restore registered schedules in declaration order after startup or reconnect.
+/// Inspect every result. A failed load or ambiguous name leaves that plan
+/// unresolved and does not prevent recovery of independent plans.
+///
+/// ### Recover schedules and handle a clock signal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/host_schedules.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/runtime.{
+///   type RuntimeName, type ScheduleRecovery, handle_schedule_tick,
+///   restore_schedules,
+/// }
+/// import dream_agent/schedule.{type ScheduleClock, type Tick}
+/// import dream_agent/timer.{type TimerUpdate}
+/// import dream_errors.{type Error}
+///
+/// pub fn recover_clock(
+///   name: RuntimeName(services),
+///   clock: ScheduleClock,
+/// ) -> Result(List(ScheduleRecovery), Error(AgentError)) {
+///   restore_schedules(name, clock)
+/// }
+///
+/// pub fn deliver_tick(
+///   tick: Tick,
+///   name: RuntimeName(services),
+///   clock: ScheduleClock,
+/// ) -> Result(TimerUpdate(Tick, Error(AgentError)), Error(AgentError)) {
+///   handle_schedule_tick(tick, name, clock)
+/// }
+/// ```
+pub fn restore_schedules(
+  name: RuntimeName(services),
+  clock: ScheduleClock,
+) -> Result(List(ScheduleRecovery), Error(AgentError)) {
+  use runtime <- try(find_runtime(name))
+  let plans = get_schedules(runtime.registry)
+  Ok(map(plans, restore_plan(_, name, clock)))
+}
+
+/// Route a trusted timer signal through the live registration. Use its original
+/// planned time even on early or late delivery. The commit adapter must still
+/// verify the stored occurrence, due time and current authority under lock.
+///
+/// ### Recover schedules and handle a clock signal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/host_schedules.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/runtime.{
+///   type RuntimeName, type ScheduleRecovery, handle_schedule_tick,
+///   restore_schedules,
+/// }
+/// import dream_agent/schedule.{type ScheduleClock, type Tick}
+/// import dream_agent/timer.{type TimerUpdate}
+/// import dream_errors.{type Error}
+///
+/// pub fn recover_clock(
+///   name: RuntimeName(services),
+///   clock: ScheduleClock,
+/// ) -> Result(List(ScheduleRecovery), Error(AgentError)) {
+///   restore_schedules(name, clock)
+/// }
+///
+/// pub fn deliver_tick(
+///   tick: Tick,
+///   name: RuntimeName(services),
+///   clock: ScheduleClock,
+/// ) -> Result(TimerUpdate(Tick, Error(AgentError)), Error(AgentError)) {
+///   handle_schedule_tick(tick, name, clock)
+/// }
+/// ```
+pub fn handle_schedule_tick(
+  tick: Tick,
+  name: RuntimeName(services),
+  clock: ScheduleClock,
+) -> Result(TimerUpdate(Tick, Error(AgentError)), Error(AgentError)) {
+  use _ <- try(find_runtime(name))
+  use plan <- try(find_schedule(tick.schedule, name))
+  let keeper = create_schedule_keeper(plan, name.config.services, clock)
+  Ok(handle_timer(DecisionTimer(tick, tick.planned), keeper))
 }
 
 /// Read the harness policy for committed waits on this runtime.
@@ -1093,6 +1202,38 @@ pub fn stop_metrics(
   source: MetricSource(handle, problem),
 ) -> Result(Nil, problem) {
   source.unregister(source.handle)
+}
+
+fn get_schedule_name(plan: SchedulePlan(services)) -> String {
+  plan.name
+}
+
+fn restore_plan(
+  plan: SchedulePlan(services),
+  name: RuntimeName(services),
+  clock: ScheduleClock,
+) -> ScheduleRecovery {
+  ScheduleRecovery(plan.name, restore_occurrences(plan.name, name, clock))
+}
+
+fn restore_occurrences(
+  schedule: String,
+  name: RuntimeName(services),
+  clock: ScheduleClock,
+) -> Result(List(TimerUpdate(Tick, Error(AgentError))), Error(AgentError)) {
+  use plan <- try(find_schedule(schedule, name))
+  create_schedule_keeper(plan, name.config.services, clock) |> restore_timers
+}
+
+fn find_schedule(
+  schedule: String,
+  name: RuntimeName(services),
+) -> Result(SchedulePlan(services), Error(AgentError)) {
+  case get(name.schedules, schedule) {
+    Ok([plan]) -> Ok(plan)
+    Ok(_) -> Error(create_error(ConfigInvalid(DuplicateSchedule(schedule))))
+    Error(Nil) -> Error(create_error(ConfigInvalid(UnknownSchedule(schedule))))
+  }
 }
 
 fn load_metrics(
