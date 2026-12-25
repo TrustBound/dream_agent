@@ -42,6 +42,8 @@ pub type SandboxFailure {
 
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
+  /// Invalid OAuth token response.
+  InvalidTokenResponse
   /// Invalid resource discovery location.
   InvalidResourceLocation
   /// Invalid issuer discovery location.

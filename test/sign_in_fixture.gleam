@@ -6,7 +6,7 @@ import dream_agent/failure.{AuthorizationBindingChanged, BrowserStateChanged}
 import dream_agent/oauth.{
   type Binding, type StoredState, Binding, BrowserSessionId, BrowserState,
   ClientId, CodeVerifier, Issuer, Metadata, Resource, SignInAdapter, SignInId,
-  StoredState, StoredVerifier, TokenRequest,
+  StoredState, StoredVerifier, TokenRequest, TokenResponse,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Invalid}
@@ -19,6 +19,7 @@ import snippets/oauth_authorization.{authorization_fields}
 import snippets/oauth_binding.{check_discovery}
 import snippets/oauth_return.{finish_sign_in}
 import snippets/oauth_token_request.{prepare_exchange}
+import snippets/oauth_token_response.{decode_grant}
 
 pub fn main() -> Nil {
   let assert Ok(id) = from_string(exchange("sign-in"))
@@ -108,7 +109,10 @@ fn send_code(binding: Binding, proof, code) {
   let assert True =
     body
     == "grant_type=authorization_code&client_id=client&redirect_uri=https%3A%2F%2Fapp.test%2Freturn&resource=https%3A%2F%2Ftools.test%2Fitem&code=test%2Bcode&code_verifier=synthetic-verifier-for-a-private-browser-return_12345"
-  let assert "stored" = exchange("exchange " <> endpoint)
+  let response = exchange("exchange " <> endpoint)
+  let assert Ok(TokenResponse("synthetic", "Bearer", None, None, None)) =
+    decode_grant(response, binding.server)
+  let assert "stored" = exchange("store grant")
   Ok("signed in")
 }
 

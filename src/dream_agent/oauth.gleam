@@ -1,5 +1,5 @@
 //// Match an MCP sign-in to the trusted adapter's original request.
-//// No tokens, browser state secrets or authorization codes belong here.
+//// Keep credentials, authorization codes and browser state inside trusted adapters.
 
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
@@ -10,8 +10,8 @@ import dream_agent/failure.{
   AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, BrowserSessionChanged, BrowserStateChanged,
   InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidIssuerLocation,
-  InvalidPacket, InvalidResourceLocation, MissingBrowserState,
-  RepeatedAuthorizationParameter, ResourceDiscoveryCrashed,
+  InvalidPacket, InvalidResourceLocation, InvalidTokenResponse,
+  MissingBrowserState, RepeatedAuthorizationParameter, ResourceDiscoveryCrashed,
   ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/internal/agent/callback.{run_guarded}
@@ -26,7 +26,8 @@ import dream_uuid.{type Uuid}
 import gleam/bit_array.{base64_url_encode, byte_size, from_string}
 import gleam/dict.{type Dict, get, has_key, insert, new}
 import gleam/dynamic/decode.{
-  type Decoder, bool, field, list, map, optional_field, run, string, success,
+  type Decoder, bool, failure, field, int, list, map, optional_field, run,
+  string, success, then,
 }
 import gleam/list.{contains, map as map_list, try_fold}
 import gleam/option.{type Option, None, Some, from_result}
@@ -172,6 +173,19 @@ pub type TokenRequest {
   TokenRequest(endpoint: String, body: String)
 }
 
+/// Private standard fields from the token endpoint. No authority is implied.
+pub type TokenResponse {
+  /// Preserve omitted values. The adapter checks the token type, granted
+  /// scopes and lifetime before sealing a credential. Never log this record.
+  TokenResponse(
+    access_token: String,
+    token_type: String,
+    refresh_token: Option(String),
+    scope: Option(String),
+    expires_in: Option(Int),
+  )
+}
+
 /// Trusted operations for an authenticated callback endpoint.
 pub type SignInAdapter(proof, receipt) {
   /// Consume state atomically against the binding and authenticated session.
@@ -314,6 +328,37 @@ pub fn build_token_request(
   Ok(TokenRequest(current.token_endpoint, body))
 }
 
+/// Decode a successful JSON token response inside the trusted transport.
+/// Check HTTP status, media type and endpoint first. Supply a safe server
+/// label. This parses fields only. Validate the grant before storing it.
+/// Keep the body and result out of diagnostics, public events and model input.
+///
+/// ### Decode a private token endpoint success <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_token_response.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/oauth.{type TokenResponse, parse_token_response}
+/// import dream_errors.{type Error}
+///
+/// pub fn decode_grant(
+///   body: String,
+///   server: String,
+/// ) -> Result(TokenResponse, Error(AgentError)) {
+///   parse_token_response(body, server:)
+/// }
+/// ```
+pub fn parse_token_response(
+  body: String,
+  server server: String,
+) -> Result(TokenResponse, Error(AgentError)) {
+  use raw <- try(map_error(parse_document(body), build_server_error(server, _)))
+  // Decoder details can carry private data. Expose only the response phase.
+  replace_error(
+    run(raw, build_token_decoder()),
+    build_server_error(server, InvalidTokenResponse),
+  )
+}
+
 /// Resolve the selected challenge or use well-known resource locations.
 /// The transport checks the locations before sending any request.
 /// Keep the challenge and the returned locations private.
@@ -368,7 +413,7 @@ pub fn get_issuer_locations(
   let Issuer(identifier) = issuer
   use address <- try(parse_location(identifier, server, InvalidIssuerLocation))
   case address.query {
-    Some(_) -> Error(get_location_error(server, InvalidIssuerLocation))
+    Some(_) -> Error(build_server_error(server, InvalidIssuerLocation))
     None -> Ok(build_issuer_locations(address))
   }
 }
@@ -397,14 +442,7 @@ pub fn parse_challenges(
 ) -> Result(List(Challenge), Error(AgentError)) {
   case parse_headers(headers) {
     Ok(entries) -> Ok(map_list(entries, entry_to_challenge))
-    Error(reason) ->
-      Error(
-        agent_error_to_dream_error(AgentError(
-          None,
-          None,
-          McpFailed(server, reason),
-        )),
-      )
+    Error(reason) -> Error(build_server_error(server, reason))
   }
 }
 
@@ -683,7 +721,7 @@ fn parse_location(
   server: String,
   reason: McpFailure,
 ) -> Result(Uri, Error(AgentError)) {
-  let failure = get_location_error(server, reason)
+  let failure = build_server_error(server, reason)
   use address <- try(replace_error(parse_uri(identifier), failure))
   case address {
     Uri(scheme: Some(_), host: Some(host), userinfo: None, fragment: None, ..)
@@ -707,7 +745,7 @@ fn get_discovery_path(path: String) -> String {
   }
 }
 
-fn get_location_error(server: String, reason: McpFailure) -> Error(AgentError) {
+fn build_server_error(server: String, reason: McpFailure) -> Error(AgentError) {
   agent_error_to_dream_error(AgentError(None, None, McpFailed(server, reason)))
 }
 
@@ -744,6 +782,28 @@ fn load_document(
   case run(raw, decoder) {
     Ok(value) -> Ok(value)
     Error(errors) -> Error(build_error(binding, InvalidPacket(errors)))
+  }
+}
+
+fn build_token_decoder() -> Decoder(TokenResponse) {
+  use _ <- optional_field(
+    "error",
+    Nil,
+    failure(Nil, "Successful token response"),
+  )
+  let text = then(string, validate_token_field)
+  use access <- field("access_token", text)
+  use kind <- field("token_type", text)
+  use refresh <- optional_field("refresh_token", None, map(text, Some))
+  use scope <- optional_field("scope", None, map(text, Some))
+  use expiry <- optional_field("expires_in", None, map(int, Some))
+  success(TokenResponse(access, kind, refresh, scope, expiry))
+}
+
+fn validate_token_field(value: String) -> Decoder(String) {
+  case value {
+    "" -> failure("", "Nonempty token response field")
+    _ -> success(value)
   }
 }
 
@@ -875,11 +935,7 @@ fn parse_answer(
 }
 
 fn build_error(binding: Binding, reason: McpFailure) -> Error(AgentError) {
-  agent_error_to_dream_error(AgentError(
-    None,
-    None,
-    McpFailed(binding.server, reason),
-  ))
+  build_server_error(binding.server, reason)
 }
 
 fn validate_issuer(

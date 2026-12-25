@@ -8,16 +8,16 @@ import dream_agent/failure.{
   AuthorizationResourceChanged, BrowserSessionChanged, BrowserStateChanged,
   ConnectionLost, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
   InvalidChallenge, InvalidDocument, InvalidIssuerLocation, InvalidPacket,
-  InvalidResourceLocation, MissingBrowserState, RepeatedAuthorizationParameter,
-  RepeatedChallengeParameter, RepeatedMember, ResourceDiscoveryCrashed,
-  ServerDiscoveryCrashed, StateConsumptionCrashed,
+  InvalidResourceLocation, InvalidTokenResponse, MissingBrowserState,
+  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
+  ResourceDiscoveryCrashed, ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/oauth.{
   type AuthorizationCode, type Binding, type BrowserState, type Issuer,
   type Metadata, type Resource, AuthorizationCode, Binding, BrowserSessionId,
   BrowserState, Callback, Challenge, ClientId, CodeVerifier, Discovery, Issuer,
   Metadata, Resource, SignInAdapter, SignInId, StoredState, StoredVerifier,
-  TokenChallenge, TokenRequest,
+  TokenChallenge, TokenRequest, TokenResponse,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Failed, Invalid}
@@ -38,6 +38,7 @@ import snippets/oauth_issuer_locations.{issuer_locations}
 import snippets/oauth_resource_locations.{resource_locations}
 import snippets/oauth_return.{finish_sign_in}
 import snippets/oauth_token_request.{prepare_exchange}
+import snippets/oauth_token_response.{decode_grant}
 
 type Event {
   ReadResource(Resource)
@@ -57,6 +58,334 @@ type Behavior {
 
 pub fn tests() -> TestSuite {
   describe("MCP sign-in", [
+    it(
+      "preserve omitted grant fields without supplying a lifetime or scope",
+      fn() {
+        // Arrange
+        let body =
+          "{\"access_token\": \"example+/=\", \"token_type\": \"BeArEr\"}"
+        // Act
+        let actual = decode_grant(body, "catalog")
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(TokenResponse("example+/=", "BeArEr", None, None, None)))
+        |> or_fail_with(
+          "Expected to preserve omitted grant fields without supplying a lifetime or scope",
+        )
+      },
+    ),
+    it(
+      "keep explicit zero distinct from missing expiry and retain scope spelling",
+      fn() {
+        // Arrange
+        let body =
+          "{\"access_token\": \"example+/=\", \"token_type\": \"BeArEr\", \"scope\": \"read Write\", \"refresh_token\": \"synthetic\", \"expires_in\": 0, \"extension\": {\"unknown\": true}}"
+        // Act
+        let actual = decode_grant(body, "catalog")
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(TokenResponse(
+            "example+/=",
+            "BeArEr",
+            Some("synthetic"),
+            Some("read Write"),
+            Some(0),
+          )),
+        )
+        |> or_fail_with(
+          "Expected to keep explicit zero distinct from missing expiry and retain scope spelling",
+        )
+      },
+    ),
+    it("preserve an extension token type for the trusted adapter", fn() {
+      // Arrange
+      let body =
+        "{\"access_token\": \"example+/=\", \"token_type\": \"DPoP\", \"expires_in\": 120}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(TokenResponse("example+/=", "DPoP", None, None, Some(120))),
+      )
+      |> or_fail_with(
+        "Expected to preserve an extension token type for the trusted adapter",
+      )
+    }),
+    it("reject mixed success and error without copying the description", fn() {
+      // Arrange
+      let body =
+        "{\"access_token\": \"example+/=\", \"token_type\": \"BeArEr\", \"error\": \"invalid_grant\", \"error_description\": \"secret\"}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject mixed success and error without copying the description",
+      )
+    }),
+    it("reject even a null error alongside a token", fn() {
+      // Arrange
+      let body =
+        "{\"access_token\": \"example+/=\", \"token_type\": \"BeArEr\", \"error\": null}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with("Expected to reject even a null error alongside a token")
+    }),
+    it("reject an error response in the success path", fn() {
+      // Arrange
+      let body = "{\"error\": \"secret\"}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject an error response in the success path",
+      )
+    }),
+    it("reject a missing access token", fn() {
+      // Arrange
+      let body = "{\"token_type\": \"Bearer\"}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with("Expected to reject a missing access token")
+    }),
+    it("reject a missing token type", fn() {
+      // Arrange
+      let body = "{\"access_token\": \"secret\"}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with("Expected to reject a missing token type")
+    }),
+    it("withhold malformed token JSON", fn() {
+      // Arrange
+      let body = "{\"access_token\":\"private\""
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid MCP message",
+          AgentError(None, None, McpFailed("catalog", InvalidDocument)),
+        )),
+      )
+      |> or_fail_with("Expected to withhold malformed token JSON")
+    }),
+    it("reject an escaped duplicate credential key", fn() {
+      // Arrange
+      let body =
+        "{\"access_token\":\"private\",\"access_\\u0074oken\":\"other\",\"token_type\":\"Bearer\"}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid MCP message",
+          AgentError(None, None, McpFailed("catalog", RepeatedMember)),
+        )),
+      )
+      |> or_fail_with("Expected to reject an escaped duplicate credential key")
+    }),
+    it("reject empty access token without exposing private values", fn() {
+      // Arrange
+      let body = "{\"access_token\": \"\", \"token_type\": \"BeArEr\"}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject empty access token without exposing private values",
+      )
+    }),
+    it("reject empty token type without exposing private values", fn() {
+      // Arrange
+      let body = "{\"access_token\": \"example+/=\", \"token_type\": \"\"}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject empty token type without exposing private values",
+      )
+    }),
+    it("reject empty scope without exposing private values", fn() {
+      // Arrange
+      let body =
+        "{\"access_token\": \"example+/=\", \"token_type\": \"BeArEr\", \"scope\": \"\"}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject empty scope without exposing private values",
+      )
+    }),
+    it("reject empty refresh token without exposing private values", fn() {
+      // Arrange
+      let body =
+        "{\"access_token\": \"example+/=\", \"token_type\": \"BeArEr\", \"refresh_token\": \"\"}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject empty refresh token without exposing private values",
+      )
+    }),
+    it("reject malformed expires in without exposing private values", fn() {
+      // Arrange
+      let body =
+        "{\"access_token\": \"example+/=\", \"token_type\": \"BeArEr\", \"expires_in\": \"private\"}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject malformed expires in without exposing private values",
+      )
+    }),
+    it("reject malformed refresh token without exposing private values", fn() {
+      // Arrange
+      let body =
+        "{\"access_token\": \"example+/=\", \"token_type\": \"BeArEr\", \"refresh_token\": null}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject malformed refresh token without exposing private values",
+      )
+    }),
+    it("reject malformed access token without exposing private values", fn() {
+      // Arrange
+      let body =
+        "{\"access_token\": {\"secret\": true}, \"token_type\": \"BeArEr\"}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject malformed access token without exposing private values",
+      )
+    }),
+    it("reject malformed scope without exposing private values", fn() {
+      // Arrange
+      let body =
+        "{\"access_token\": \"example+/=\", \"token_type\": \"BeArEr\", \"scope\": [\"secret\"]}"
+      // Act
+      let actual = decode_grant(body, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid OAuth token response",
+          AgentError(None, None, McpFailed("catalog", InvalidTokenResponse)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject malformed scope without exposing private values",
+      )
+    }),
+
     it(
       "match the RFC 7636 Appendix B challenge without exposing the verifier",
       fn() {

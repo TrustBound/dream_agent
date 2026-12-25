@@ -17,11 +17,11 @@ import dream_agent/failure.{
   InvalidIssuerLocation, InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
   InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
-  InvalidTokenMeasurement, InvalidTokenThreshold, MissingBrowserState,
-  MissingExecution, MissingRemoteReply, OperationDenied, OperationFailed,
-  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
-  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
-  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
+  InvalidTokenMeasurement, InvalidTokenResponse, InvalidTokenThreshold,
+  MissingBrowserState, MissingExecution, MissingRemoteReply, OperationDenied,
+  OperationFailed, Overloaded, PackageNotFound, PostFailed, PostInterrupted,
+  ProviderMismatch, RejectedPost, RemoteAttemptChanged, RemoteDisconnected,
+  RemoteEventFailure, RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
   RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
   RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
   ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
@@ -148,6 +148,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid resource discovery location", error)
     McpFailed(_, InvalidIssuerLocation) ->
       Invalid("Invalid issuer discovery location", error)
+    McpFailed(_, InvalidTokenResponse) ->
+      Invalid("Invalid OAuth token response", error)
     McpFailed(_, MissingBrowserState) ->
       Invalid("Missing authorization state", error)
     McpFailed(_, InvalidAuthorizationResponse) ->

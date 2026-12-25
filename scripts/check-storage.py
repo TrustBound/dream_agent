@@ -1520,6 +1520,9 @@ def check_browser_workers(psql, env, support):
                         raise SystemExit("Competing return reached code exchange")
                     if read_session(holder, "committed") != "exchange https://auth.test/token":
                         raise SystemExit("Committed response used the wrong token endpoint")
+                    response = '{"access_token":"synthetic","token_type":"Bearer"}'
+                    if read_session(holder, response) != "store grant":
+                        raise SystemExit("Missing private grant or unexpected worker output")
                     if read_session(holder, "stored") != "signed in":
                         raise SystemExit("Missing private adapter receipt")
                 finally:
@@ -1532,6 +1535,7 @@ def check_browser_workers(psql, env, support):
             raise SystemExit("Committed sign-in worker failed")
     print("Verified invalid browser state leaves the sign-in pending in both VMs")
     print("Verified a single code exchange across competing browser returns in independent VMs")
+    print("Verified a private token response reaches storage before the safe receipt")
 
 
 def check_schema(psql, env):
