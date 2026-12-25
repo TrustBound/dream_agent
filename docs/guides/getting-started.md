@@ -4702,6 +4702,10 @@ pub fn finish_sign_in(
 }
 ```
 
+Migration 59 provides `agent_mcp_sign_ins` for the state consumer. Grant the trusted credential role select and insert. Restrict updates to the `consumed_in` column. Register the sign-in ID with its authenticated organization, account, browser session, immutable binding reference and sealed payload reference before redirect. These identifiers carry no authority. Keep secrets in application-controlled storage.
+
+In the callback transaction call `agent_use_mcp_principal`, lock the matching record, verify its sealed payload, browser secret, live binding and current policy, then call `agent_consume_mcp_state` with a transaction-bound check. Return the proof to the exchange step only after commit. On an uncertain commit, read the receipt by sign-in ID in a new scoped transaction. A receipt records consumption without proving that exchange took place.
+
 Install migration 58 for credential storage. Give a dedicated trusted adapter select, insert and delete on `agent_mcp_credentials` under a role subject to row security. Authenticate the account and authorize the connection before calling `agent_use_mcp_principal` with its organization and account inside each transaction. Keep this role and its SQL separate from the runtime and model tools.
 
 After validating the OAuth callback and token response, bind the grant to its verified issuer, intended resource, client ID, organization, account and granted scopes. Use `agent_mcp_scopes` for the case-sensitive scope set. Seal the token bundle with your application's authenticated encryption before insertion. Authenticate the entire binding and credential UUID as associated data and keep keys outside the database. Supply only sealed bytes to SQL. Keep secrets out of model input, events and logs.
