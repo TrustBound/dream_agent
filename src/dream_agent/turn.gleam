@@ -15,9 +15,10 @@ import dream_agent/guardrail.{InputText, OutputText}
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract}
 import dream_agent/internal/agent/stages.{
-  type Bound, type Cursor, type Receipt, type Routing, type Sequence,
-  type Target, Bound, Classifier, Cursor, Destination, Direct, FromModel, Linked,
-  Receipt, Target, create_cursor,
+  type Bound, type Cursor, type Launch, type Link, type Prepared, type Receipt,
+  type Routing, type Sequence, type Target, Bound, Classifier, Cursor,
+  Destination, Direct, FromModel, Initial, Link, Linked, ModelOnly, Publish,
+  Receipt, Target, build_deliveries, create_cursor,
 }
 import dream_agent/message.{
   type AssistantPart, type Message, type ToolResult, AssistantMessage,
@@ -34,6 +35,7 @@ import dream_agent/provider.{
   EndOfTurn, StableInstructions, ToolUseRequested,
 }
 import dream_agent/schema.{type Schema, parse_input, schema_to_json}
+import dream_agent/topic.{type MessageId, type Publication, type Topic}
 import dream_errors.{type Error, Invalid}
 import gleam/dict.{type Dict, from_list, get}
 import gleam/erlang/reference.{type Reference, new}
@@ -70,6 +72,20 @@ pub opaque type State(services, output) {
   Pending(Turn(output))
   /// Keep the step key, definition and output reader together.
   Stage(StepRequest(StageWork, StageResult), Reader(output))
+  /// Resume from the preceding result only after the journal confirms delivery.
+  Publishing(
+    StepRequest(PublicationWork, MessageId),
+    Cursor(output),
+    Receipt,
+    Option(LocalContract),
+  )
+  /// Hold the typed model response until all its posts have committed.
+  Posting(
+    StepRequest(PublicationWork, MessageId),
+    List(Prepared),
+    Response(output),
+    Int,
+  )
   /// The answer reader is independent of any permission or reviewer policy.
   CollectInput(StepRequest(InputRequest, InputAnswer), Schema(output))
   /// Retain the original configuration error for inspection.
@@ -98,6 +114,8 @@ pub type Plan(output) {
   NeedTools(StepRequest(ToolBatch, ToolBatchResult))
   /// Apply a named operation under a versioned codec.
   NeedStage(StepRequest(StageWork, StageResult))
+  /// Authorize and journal the exact publication before replying.
+  NeedPublication(StepRequest(PublicationWork, MessageId))
   /// Collect data independently from any approval.
   NeedInput(StepRequest(InputRequest, InputAnswer))
   /// Execution produced a typed value. The evaluator still owns the goal.
@@ -142,6 +160,12 @@ pub type Interruption {
   NotDispatched(call_id: String, name: String, by: String, reason: String)
   /// Dispatch may have occurred and no final receipt is available.
   UnconfirmedEffect(call_id: String, name: String)
+}
+
+/// A private named topic submission. Keep codecs out of the journal.
+pub type PublicationWork {
+  /// Supply the stable candidate identity from the protected plan.
+  PublicationWork(key: String, build: fn(MessageId) -> Publication)
 }
 
 /// A named stage to be executed by the driver.
@@ -205,7 +229,8 @@ type Reader(output) {
 }
 
 type Response(output) {
-  Final(value: output)
+  Posts(deliveries: List(Prepared), next: Response(output))
+  Final(value: output, parent: Option(LocalContract))
   Dispatch(cursor: Cursor(output), input: Json, parent: Option(LocalContract))
 }
 
@@ -214,6 +239,7 @@ type Observation {
   FallbackAnswer(ModelWork, ModelResponse)
   ToolAnswers(ToolBatchResult)
   StageAnswer(StageResult)
+  Published(MessageId)
   SubmittedData(InputAnswer)
 }
 
@@ -274,7 +300,7 @@ pub fn create_mapped_state(
   reference reference: String,
   transform transform: fn(output) -> mapped,
 ) -> State(services, mapped) {
-  build_state(agent, value, reference, transform, None)
+  build_state(agent, value, create_request_binding(reference), transform, None)
 }
 
 /// Keep a projection tied to its exact local registry entry through every reply.
@@ -286,7 +312,13 @@ pub fn create_registered_state(
   transform transform: fn(output) -> mapped,
   parent parent: LocalContract,
 ) -> State(services, mapped) {
-  build_state(agent, value, reference, transform, Some(parent))
+  build_state(
+    agent,
+    value,
+    create_request_binding(reference),
+    transform,
+    Some(parent),
+  )
 }
 
 /// Prepare a standalone operation using the output schema registered for
@@ -392,6 +424,8 @@ pub fn get_plan(
     Unprepared(reason) -> Error(reason)
     Pending(turn) -> Ok(get_pending_plan(turn))
     Stage(request, _) -> Ok(NeedStage(request))
+    Publishing(request, ..) | Posting(request, ..) ->
+      Ok(NeedPublication(request))
     CollectInput(request, _) -> Ok(NeedInput(request))
     Complete(value) -> Ok(Produced(value))
   }
@@ -539,6 +573,23 @@ pub fn get_stage_agent(state: State(services, output)) -> Option(AgentRef) {
   case state {
     Stage(_, Composed(cursor, _)) -> Some(cursor.target.agent)
     _ -> None
+  }
+}
+
+/// Only the opaque state can establish the local definition behind a post.
+@internal
+pub fn get_publication(
+  state: State(services, output),
+) -> Result(
+  #(LocalContract, StepRequest(PublicationWork, MessageId)),
+  Error(AgentError),
+) {
+  case state {
+    Publishing(request, _, _, Some(parent))
+    | Posting(request, _, Final(_, Some(parent)), _)
+    | Posting(request, _, Dispatch(_, _, Some(parent)), _) ->
+      Ok(#(parent, request))
+    _ -> Error(create_mismatch(WrongStep))
   }
 }
 
@@ -749,36 +800,110 @@ fn validate_final(
 fn build_state(
   agent: Agent(services, input, output),
   value: input,
-  reference: String,
+  binding: Binding,
   transform: fn(output) -> mapped,
   parent: Option(LocalContract),
 ) -> State(services, mapped) {
-  let binding = create_request_binding(reference)
   case get_path(agent) {
-    Linked(Direct(encode), sequence) -> {
-      let input = encode(value)
+    Initial(pass, [_, ..] as channels) ->
+      build_input_posts(
+        agent,
+        pass(value),
+        channels,
+        binding,
+        transform,
+        parent,
+      )
+    Linked(Direct(encode), sequence) ->
       build_direct_state(
         agent,
         binding,
-        input,
+        encode(value),
         create_checked_cursor(agent, sequence, transform),
         parent,
       )
-    }
     _ -> build_model_state(agent, value, binding, transform, parent)
   }
+}
+
+fn build_input_posts(
+  agent: Agent(services, input, output),
+  value: output,
+  channels: List(Topic(output)),
+  binding: Binding,
+  transform: fn(output) -> mapped,
+  parent: Option(LocalContract),
+) -> State(services, mapped) {
+  case build_deliveries(channels, value) {
+    Error(reason) -> Unprepared(reason)
+    Ok(deliveries) ->
+      build_checked_posts(
+        agent,
+        binding,
+        deliveries,
+        Final(transform(value), parent),
+      )
+  }
+}
+
+fn build_checked_posts(
+  agent: Agent(services, input, output),
+  binding: Binding,
+  deliveries: List(Prepared),
+  next: Response(mapped),
+) -> State(services, mapped) {
+  case try_map(deliveries, validate_post(_, agent)) {
+    Error(reason) -> Unprepared(reason)
+    Ok(_) -> build_posts(binding, deliveries, next, 1)
+  }
+}
+
+fn validate_post(
+  delivery: Prepared,
+  agent: Agent(services, input, output),
+) -> Result(Nil, Error(AgentError)) {
+  use Nil <- try(validate_content(agent, InputText(delivery.body)))
+  validate_delivery(delivery, agent)
+}
+
+fn validate_delivery(
+  delivery: Prepared,
+  agent: Agent(services, input, output),
+) -> Result(Nil, Error(AgentError)) {
+  validate_final(agent, delivery.body)
 }
 
 fn build_direct_state(
   agent: Agent(services, input, output),
   binding: Binding,
-  input: Json,
+  request: Result(Launch, Error(AgentError)),
   cursor: Cursor(mapped),
   parent: Option(LocalContract),
 ) -> State(services, mapped) {
-  case validate_content(agent, InputText(to_string(input))) {
+  case request {
     Error(reason) -> Unprepared(reason)
-    Ok(Nil) -> create_stage(binding, cursor, input, parent)
+    Ok(launch) -> build_direct_launch(agent, binding, launch, cursor, parent)
+  }
+}
+
+fn build_direct_launch(
+  agent: Agent(services, input, output),
+  binding: Binding,
+  launch: Launch,
+  cursor: Cursor(mapped),
+  parent: Option(LocalContract),
+) -> State(services, mapped) {
+  case validate_content(agent, InputText(to_string(launch.input))) {
+    Error(reason) -> Unprepared(reason)
+    Ok(Nil) -> {
+      let next = Cursor(..cursor, position: 1 + length(launch.deliveries))
+      build_checked_posts(
+        agent,
+        binding,
+        launch.deliveries,
+        Dispatch(next, launch.input, parent),
+      )
+    }
   }
 }
 
@@ -791,13 +916,24 @@ fn build_model_state(
 ) -> State(services, mapped) {
   case create_initial_work(agent, value) {
     Error(reason) -> Unprepared(reason)
-    Ok(work) ->
+    Ok(work) -> {
+      let channels = get_model_topics(agent)
       // Only the local state stores the framework callback for typed output.
       Pending(
         Turn(binding, work, [], fn(raw) {
-          apply_transform(raw, agent, transform, parent)
+          apply_transform(raw, agent, transform, parent, channels)
         }),
       )
+    }
+  }
+}
+
+fn get_model_topics(
+  agent: Agent(services, input, output),
+) -> List(Topic(output)) {
+  case get_path(agent) {
+    ModelOnly(channels) -> channels
+    _ -> []
   }
 }
 
@@ -806,20 +942,22 @@ fn apply_transform(
   agent: Agent(services, input, output),
   transform: fn(output) -> mapped,
   parent: Option(LocalContract),
+  channels: List(Topic(output)),
 ) -> Result(Response(mapped), Error(AgentError)) {
   case get_path(agent) {
     Linked(FromModel(_, read), sequence) -> {
       use Nil <- try(validate_content(agent, OutputText(raw)))
-      use input <- try(read(raw))
-      Ok(Dispatch(
-        create_checked_cursor(agent, sequence, transform),
-        input,
-        parent,
-      ))
+      use launch <- try(read(raw))
+      use _ <- try(try_map(launch.deliveries, validate_delivery(_, agent)))
+      let cursor = create_checked_cursor(agent, sequence, transform)
+      let next = Cursor(..cursor, position: 1 + length(launch.deliveries))
+      Ok(Posts(launch.deliveries, Dispatch(next, launch.input, parent)))
     }
     _ -> {
       use value <- try(parse_output(agent, raw))
-      Ok(Final(transform(value)))
+      use deliveries <- try(build_deliveries(channels, value))
+      use _ <- try(try_map(deliveries, validate_delivery(_, agent)))
+      Ok(Posts(deliveries, Final(transform(value), parent)))
     }
   }
 }
@@ -879,9 +1017,31 @@ fn apply_receipt(
   case cursor.remaining {
     [] -> map_result(cursor.read(body), Complete)
     [link, ..rest] -> {
-      use input <- try(link.convert(body))
-      let next = Cursor(link.target, rest, cursor.read, cursor.position + 1)
-      Ok(create_stage(binding, next, input, parent))
+      let next =
+        Cursor(..cursor, remaining: rest, position: cursor.position + 1)
+      apply_link(binding, next, body, parent, link)
+    }
+  }
+}
+
+fn apply_link(
+  binding: Binding,
+  next: Cursor(output),
+  body: Receipt,
+  parent: Option(LocalContract),
+  link: Link,
+) -> Result(State(services, output), Error(AgentError)) {
+  case link {
+    Publish(prepare) -> {
+      use Nil <- try(next.check(body.body))
+      use delivery <- try(prepare(body))
+      use Nil <- try(next.check(delivery.body))
+      let work = PublicationWork(int_to_string(next.position), delivery.build)
+      Ok(Publishing(StepRequest(work, binding, Published), next, body, parent))
+    }
+    Link(target, convert) -> {
+      use input <- try(convert(body))
+      Ok(create_stage(binding, Cursor(..next, target:), input, parent))
     }
   }
 }
@@ -907,6 +1067,7 @@ fn require_binding(
     Complete(_) -> Error(create_mismatch(WrongStep))
     Pending(turn) -> Ok(turn.binding)
     Stage(request, _) -> Ok(request.binding)
+    Publishing(request, ..) | Posting(request, ..) -> Ok(request.binding)
     CollectInput(request, _) -> Ok(request.binding)
   }
 }
@@ -937,6 +1098,20 @@ fn route_reply(
       apply_model_reply(Turn(..turn, work:), answer)
     True, Pending(turn), Ok(ToolAnswers(batch)) ->
       apply_tool_results(turn, batch.results)
+    True, Posting(request, remaining, next, position), Ok(Published(_)) ->
+      Ok(build_posts(
+        create_successor_binding(request.binding),
+        remaining,
+        next,
+        position + 1,
+      ))
+    True, Publishing(request, cursor, body, parent), Ok(Published(_)) ->
+      apply_receipt(
+        create_successor_binding(request.binding),
+        cursor,
+        body,
+        parent,
+      )
     True, Stage(request, schema), Ok(StageAnswer(answer)) ->
       apply_stage_result(request, schema, answer)
     True, CollectInput(_, schema), Ok(SubmittedData(answer)) ->
@@ -997,7 +1172,7 @@ fn apply_final_text(
     [] -> Error(create_mismatch(IncompatibleAnswer))
     texts -> {
       use response <- try(turn.read(concat(texts)))
-      Ok(build_response(response, turn.binding))
+      Ok(build_response(response, create_successor_binding(turn.binding)))
     }
   }
 }
@@ -1007,9 +1182,25 @@ fn build_response(
   binding: Binding,
 ) -> State(services, output) {
   case response {
-    Final(value) -> Complete(value)
+    Posts(deliveries, next) -> build_posts(binding, deliveries, next, 1)
+    Final(value, _) -> Complete(value)
     Dispatch(cursor, input, parent) ->
-      create_stage(create_successor_binding(binding), cursor, input, parent)
+      create_stage(binding, cursor, input, parent)
+  }
+}
+
+fn build_posts(
+  binding: Binding,
+  deliveries: List(Prepared),
+  next: Response(output),
+  position: Int,
+) -> State(services, output) {
+  case deliveries {
+    [] -> build_response(next, binding)
+    [first, ..remaining] -> {
+      let work = PublicationWork(int_to_string(position), first.build)
+      Posting(StepRequest(work, binding, Published), remaining, next, position)
+    }
   }
 }
 

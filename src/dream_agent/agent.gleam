@@ -14,7 +14,8 @@ import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/diagram.{structure_to_mermaid}
 import dream_agent/internal/agent/stages.{
   type Child, type Path, type Structure, FromModel, Initial, Invalid, Linked,
-  ModelOnly, Script, Sequence, Structure, add_child, apply_codec, get_targets,
+  ModelOnly, Script, Sequence, Structure, add_child, add_delivery, build_launch,
+  get_targets,
 }
 import dream_agent/outcome.{
   type Reason, AmbiguousAgent, ConfigInvalid, GuardrailCrashed,
@@ -104,7 +105,7 @@ pub opaque type AgentBinding(services, input, output) {
 /// }
 /// ```
 pub fn agent(name name: String) -> Agent(services, input, input) {
-  Agent(name, None, [], [], [], [], [], None, None, Initial(identity))
+  Agent(name, None, [], [], [], [], [], None, None, Initial(identity, []))
 }
 
 /// Add a model-input transformation. The driver applies these rules in order.
@@ -798,17 +799,46 @@ pub fn add_link(
   child: Child(middle, output),
 ) -> Agent(services, input, output) {
   let path = case agent.path, agent.reader {
-    ModelOnly, Some(reader) -> {
+    ModelOnly(channels), Some(reader) -> {
       // Save the model's own parser before changing the final output type.
       let start =
         FromModel(reader.format, fn(raw) {
-          apply_codec(raw, reader.parse, child.encode)
+          build_launch(raw, reader.parse, child.encode, channels)
         })
       Linked(start, Sequence(child.target, child.choices, [], child.read))
     }
     _, _ -> add_child(agent.path, child)
   }
   Agent(..agent, reader: None, path:)
+}
+
+/// Prepare a named publication without granting permission or dispatching.
+/// Bind a stable candidate message ID before building the delivery. The
+/// harness checks authority and replies with the committed message ID.
+///
+/// ### Request a named publication <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/publish_count.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, add_publication, agent, model, output}
+/// import dream_agent/provider.{type Model}
+/// import dream_agent/schema.{integer_schema}
+/// import dream_agent/topic.{type Topic}
+///
+/// pub fn publish_count(
+///   provider: Model,
+///   counts: Topic(Int),
+/// ) -> Agent(services, String, Int) {
+///   agent(name: "counter")
+///   |> model(provider)
+///   |> output(integer_schema())
+///   |> add_publication(to: counts)
+/// }
+/// ```
+pub fn add_publication(
+  agent: Agent(services, input, output),
+  to channel: Topic(output),
+) -> Agent(services, input, output) {
+  Agent(..agent, path: add_delivery(agent.path, channel))
 }
 
 /// Return a Mermaid flowchart of the declared stages, choices and handoffs.
@@ -891,8 +921,12 @@ fn build_model_path(
   path: Path(input, output),
 ) -> Path(next_input, next_output) {
   case path {
-    Initial(_) | ModelOnly -> ModelOnly
-    Linked(..) | Script(_) | Invalid -> Invalid
+    Initial(_, []) | ModelOnly([]) -> ModelOnly([])
+    Initial(_, [_, ..])
+    | ModelOnly([_, ..])
+    | Linked(..)
+    | Script(_)
+    | Invalid -> Invalid
   }
 }
 
@@ -992,7 +1026,7 @@ fn require_reader(
   agent: Agent(services, input, output),
 ) -> Result(Reader(output), Error(AgentError)) {
   case agent.model, agent.reader, agent.path {
-    Some(_), Some(reader), ModelOnly -> Ok(reader)
+    Some(_), Some(reader), ModelOnly(_) -> Ok(reader)
     _, _, _ -> Error(create_missing_execution(agent.name))
   }
 }

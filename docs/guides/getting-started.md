@@ -7656,3 +7656,50 @@ pub fn build_digest(
 ```
 
 Use a named topic and select the organizations explicitly. Only a timed schedule can enter the registry. The final UTC time is checked by `validate_config`. Read `get_schedules` from the trusted dispatcher. Load current organizations for each tick and keep lookup failures distinct from empty results. Build with the stored planned time and message identity. Check current start authority when committing the tick. Registration starts no timers.
+
+### Request a named publication <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/publish_count.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent, add_publication, agent, model, output}
+import dream_agent/provider.{type Model}
+import dream_agent/schema.{integer_schema}
+import dream_agent/topic.{type Topic}
+
+pub fn publish_count(
+  provider: Model,
+  counts: Topic(Int),
+) -> Agent(services, String, Int) {
+  agent(name: "counter")
+  |> model(provider)
+  |> output(integer_schema())
+  |> add_publication(to: counts)
+}
+```
+
+Use a named topic with the same type as the current value. A publication can start from the input, follow a model result or sit between children. The next stage receives the original typed value. Completion topics belong to their producing runs.
+
+On `NeedPublication`, keep the request private. Resolve the authorized registration and stable execution position. Read any prior receipt before building a candidate. For new work give `PublicationWork.build` the stable message ID from the protected plan. Recheck the exact encoded fields and current publisher and recipient authority. Commit through the publication journal before replying with the accepted ID. A duplicate can resolve to an earlier ID. Failure must not advance the next stage.
+
+Use the same authenticated harness for the reply and the original request. The local branch check correlates replies. Only the trusted writer can establish that the message committed. Persist the receipt separately from the in-memory builder and restore under the original pinned definition.
+
+### Commit a registered publication <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/advance_publication.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/subagent.{type Parent}
+import dream_agent/topic.{type MessageId}
+import dream_agent/turn.{type PublicationWork, type State}
+import dream_agent/workflow.{type StepKey, type Workflow, run_publication_step}
+import dream_errors.{type Error}
+
+pub fn advance_publication(
+  state: State(services, output),
+  flow: Workflow(services),
+  save: fn(Parent, StepKey, PublicationWork) ->
+    Result(MessageId, Error(AgentError)),
+) {
+  run_publication_step(state, flow, save:)
+}
+```
+
+Use `run_publication_step` for a registered state. It checks the run identity and original parent contract before passing work to the trusted writer. The writer reconciles the stored plan and receipt, checks publisher and subscriber permissions, and commits the protected message and original stage result in one transaction. Return only the accepted message identity.
