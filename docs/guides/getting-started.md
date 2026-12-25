@@ -5689,6 +5689,10 @@ Use `stop_failed_group` on recovery or after a required failure. It reloads the 
 
 The trusted writer must lock the current parent and tree, verify the generation, authority, exact plan and recorded failures, and reconcile the active children before committing. Reject a changed snapshot. Stop admission and record cancellation requests together. Deduplicate by the durable group and child identities on replay. Use the same admission fence when saving the original failure. The returned status describes the earlier observation. It cannot prove that an external effect was undone. Keep the plan and failures private.
 
+After migration 62, call `agent_stop_required_group` in the same transaction that records the failed child slot. Lock the tree before reading. Check current access, decode the pinned plan and all private results, then supply the exact failed child IDs and an `agent_sibling_stop` for every active sibling. Use fresh cancellation authority for each. Cancel active descendants first in this transaction. If a terminal child lacks its slot receipt, reconcile it before closing the group. Pass an empty array when no active sibling remains.
+
+The database checks recorded identities and versions. Only the trusted adapter can interpret private outcomes. Any failed control or journal write rolls back the whole transaction. A finished group prevents further admissions. After a lost acknowledgement, read its result and cancellation history under current authority before issuing another command. A cancellation cannot reverse work at a destination.
+
 ### Recover every branch outcome <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/research_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

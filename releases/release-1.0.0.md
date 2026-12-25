@@ -85,6 +85,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 - Use `run_claim` to reserve capacity through commit and recover uncertain work claims without reusing a live reservation.
 
 - Install migration 61 to recover an exact work receipt after a lost acknowledgement.
+- Install migration 62 to close admission and cancel active siblings together after a required group fails.
 
 - Reject outdated MCP tool lists received after a list-change notification. Preserve the outcome of calls already dispatched.
 
