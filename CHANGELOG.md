@@ -12,6 +12,8 @@
 
 ### Added
 
+- Require current, attributable policy evidence at dispatch in migration 75. Keep the original reviewer separate from the executing actor.
+
 - Recheck current authority and the reviewed details at dispatch in migration 74. Leave the conditional business write to the integration.
 
 - Register application review policies by identity and version. Check the current authority version and organization before interpreting evidence.
