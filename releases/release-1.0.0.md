@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Separate private bytes from scoped permanent identities and source links. Record explicit content removal atomically with migration 66.
+
 - Store planned organization ticks and commit each authorized publication once across competing workers with migration 65.
 
 - Resolve active subscriptions by topic version or producer. Prepare named deliveries with the registered input codec.
