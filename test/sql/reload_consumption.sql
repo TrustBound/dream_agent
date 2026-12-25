@@ -15,6 +15,12 @@ SELECT pg_temp.verify((SELECT (snapshot).driver='automatic' AND (snapshot).statu
     AND cardinality(candidates)=1 AND (candidates[1]).trigger_id=pg_temp.id(9339)
     FROM agent_recovery_sources('red',pg_temp.id(9300))),
   'only the second answer is pending after reconnect');
+-- Two queued starts cannot run while this session is waiting. Commit their
+-- acceptance before handling the separate wake for the original question.
+SELECT agent_accept_input('red',pg_temp.id(9301),pg_temp.id(89051),pg_temp.id(89052));
+SELECT agent_accept_input('red',pg_temp.id(9301),pg_temp.id(89051),pg_temp.id(89053));
+COMMIT;
+BEGIN;
 SELECT pg_temp.verify((agent_take_decision_answer('red',pg_temp.id(9300),pg_temp.id(402),3,
     pg_temp.id(9336),pg_temp.id(9340),pg_temp.id(9339),true)).id=pg_temp.id(9331),
   'the automatic driver receives the committed second answer');

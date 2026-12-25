@@ -12,6 +12,8 @@
 
 ### Added
 
+- Verify pending session order after a handoff, answer and database restart.
+
 - Fence manual advancement with both the current claim and the caller’s run version.
 
 - Rediscover claimed wakes after lease expiry, release and ownership changes.
