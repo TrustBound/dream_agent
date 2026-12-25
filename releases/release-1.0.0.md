@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Read authorized message events with `load_message` and `load_messages`. Preserve the accepted event when its private body is removed.
+
 - Save named publications with an explicit fixed or sliding window. Migration 64 preserves original acceptance and orders deliveries once for a duplicate key.
 
 - Prepare a separate Anthropic summary request from authorized history with `serialize_compaction`. Keep the caller’s settings and choose buffered or streamed delivery.

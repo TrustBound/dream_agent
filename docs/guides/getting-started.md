@@ -7156,3 +7156,37 @@ pub fn submit_event(
   save_publication(value, publisher, by: actor, to: channel)
 }
 ```
+
+Bind `MessageStore` to the authenticated connection. Recheck current access to each message in the query before joining private payloads. Resolve the exact codec or producing definition and validate the stored body before returning `Available(value)`. A removed payload leaves an authorized `MessageEvent` with `Removed`. An absent event is `None`. A storage failure is an error. A revoked reader must receive no private event. Collection reads preserve the authorized store order and reject the entire result on a scope mismatch.
+
+Keep the immutable publication and its opaque data reference when removing the body. Invalidate any derived copies, including cached summaries and provider continuations, under the same application policy. Recovery must repeat the authorized read. Never reconstruct a removed body from a journal or routing key.
+
+### Read authorized events after content removal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/message_history.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/topic.{
+  type MessageEvent, type MessageId, type MessageStore, type Topic, load_message,
+  load_messages,
+}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn read_event(
+  id: MessageId,
+  channel: Topic(value),
+  store: MessageStore(connection, value),
+  reader: Principal,
+) -> Result(Option(MessageEvent(value)), Error(AgentError)) {
+  load_message(id, store, by: reader, from: channel)
+}
+
+pub fn read_events(
+  channel: Topic(value),
+  store: MessageStore(connection, value),
+  reader: Principal,
+) -> Result(List(MessageEvent(value)), Error(AgentError)) {
+  load_messages(channel, store, by: reader)
+}
+```
