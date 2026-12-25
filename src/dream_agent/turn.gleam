@@ -47,14 +47,24 @@ import gleam/option.{type Option, None, Some}
 import gleam/result.{map as map_result, try}
 import gleam/string.{concat}
 
+/// Choose how a checked turn handles an answer that fails schema validation.
+pub type CorrectionPolicy {
+  /// Validate the original answer without requesting another one.
+  NoCorrections
+  /// Permit a positive number of additional answers using private feedback.
+  AllowCorrections(
+    count: Int,
+    feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+  )
+}
+
 /// A private turn with an explicit allowance for schema corrections.
 pub opaque type CheckedTurn(services, output) {
   /// Carry the same policy through tool observations and corrected answers.
   CheckedTurn(
     state: State(services, output),
-    remaining: Int,
+    corrections: CorrectionPolicy,
     rejected: Int,
-    feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
   )
 }
 
@@ -615,39 +625,36 @@ pub fn get_child(
   }
 }
 
-/// Count additional model answers. Zero still validates the initial reply.
+/// Validate the original answer and require a positive count for corrections.
 /// Feedback must be pure and return only text cleared for model input.
 ///
-/// ### Check a reply with an explicit correction count <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+/// ### Check a reply with a correction policy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
 /// ```gleam
 /// import dream_agent/error.{type AgentError}
-/// import dream_agent/failure.{type SchemaFault}
 /// import dream_agent/turn.{
-///   type CheckedStep, type Plan, type Reply, type State, apply_checked_reply,
-///   create_checked_turn, get_checked_plan,
+///   type CheckedStep, type CorrectionPolicy, type Plan, type Reply, type State,
+///   apply_checked_reply, create_checked_turn, get_checked_plan,
 /// }
 /// import dream_errors.{type Error}
 /// import gleam/result.{try}
 ///
 /// pub fn check_answer(
 ///   state: State(services, output),
-///   corrections: Int,
-///   feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+///   corrections: CorrectionPolicy,
 ///   answer: fn(Plan(output)) -> Reply,
 /// ) -> Result(CheckedStep(services, output), Error(AgentError)) {
-///   use turn <- try(create_checked_turn(state, corrections:, feedback:))
+///   use turn <- try(create_checked_turn(state, corrections:))
 ///   use plan <- try(get_checked_plan(turn))
 ///   apply_checked_reply(turn, answer(plan))
 /// }
 /// ```
 pub fn create_checked_turn(
   state: State(services, output),
-  corrections count: Int,
-  feedback feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+  corrections policy: CorrectionPolicy,
 ) -> Result(CheckedTurn(services, output), Error(AgentError)) {
-  case count < 0 {
-    True ->
+  case policy {
+    AllowCorrections(count, _) if count <= 0 ->
       Error(
         agent_error_to_dream_error(AgentError(
           None,
@@ -655,31 +662,29 @@ pub fn create_checked_turn(
           ConfigInvalid(InvalidCorrectionCount(count)),
         )),
       )
-    False -> Ok(CheckedTurn(state, count, 0, feedback))
+    _ -> Ok(CheckedTurn(state, policy, 0))
   }
 }
 
 /// Inspect the current plan without consuming a correction.
 ///
-/// ### Check a reply with an explicit correction count <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+/// ### Check a reply with a correction policy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
 /// ```gleam
 /// import dream_agent/error.{type AgentError}
-/// import dream_agent/failure.{type SchemaFault}
 /// import dream_agent/turn.{
-///   type CheckedStep, type Plan, type Reply, type State, apply_checked_reply,
-///   create_checked_turn, get_checked_plan,
+///   type CheckedStep, type CorrectionPolicy, type Plan, type Reply, type State,
+///   apply_checked_reply, create_checked_turn, get_checked_plan,
 /// }
 /// import dream_errors.{type Error}
 /// import gleam/result.{try}
 ///
 /// pub fn check_answer(
 ///   state: State(services, output),
-///   corrections: Int,
-///   feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+///   corrections: CorrectionPolicy,
 ///   answer: fn(Plan(output)) -> Reply,
 /// ) -> Result(CheckedStep(services, output), Error(AgentError)) {
-///   use turn <- try(create_checked_turn(state, corrections:, feedback:))
+///   use turn <- try(create_checked_turn(state, corrections:))
 ///   use plan <- try(get_checked_plan(turn))
 ///   apply_checked_reply(turn, answer(plan))
 /// }
@@ -693,25 +698,23 @@ pub fn get_checked_plan(
 /// Apply a reply once. Only a schema fault in a returned model answer can
 /// request another model call. The harness still authorizes every request.
 ///
-/// ### Check a reply with an explicit correction count <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+/// ### Check a reply with a correction policy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_answer.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
 /// ```gleam
 /// import dream_agent/error.{type AgentError}
-/// import dream_agent/failure.{type SchemaFault}
 /// import dream_agent/turn.{
-///   type CheckedStep, type Plan, type Reply, type State, apply_checked_reply,
-///   create_checked_turn, get_checked_plan,
+///   type CheckedStep, type CorrectionPolicy, type Plan, type Reply, type State,
+///   apply_checked_reply, create_checked_turn, get_checked_plan,
 /// }
 /// import dream_errors.{type Error}
 /// import gleam/result.{try}
 ///
 /// pub fn check_answer(
 ///   state: State(services, output),
-///   corrections: Int,
-///   feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+///   corrections: CorrectionPolicy,
 ///   answer: fn(Plan(output)) -> Reply,
 /// ) -> Result(CheckedStep(services, output), Error(AgentError)) {
-///   use turn <- try(create_checked_turn(state, corrections:, feedback:))
+///   use turn <- try(create_checked_turn(state, corrections:))
 ///   use plan <- try(get_checked_plan(turn))
 ///   apply_checked_reply(turn, answer(plan))
 /// }
@@ -764,20 +767,29 @@ fn build_correction(
   fault: SchemaFault,
 ) -> Result(CheckedStep(services, output), Error(AgentError)) {
   let attempts = turn.rejected + 1
-  case turn.remaining {
-    0 -> Ok(InvalidOutput(OutputInvalid(attempts), fault))
-    remaining -> {
-      use hint <- try(turn.feedback(fault))
+  case turn.corrections {
+    NoCorrections -> Ok(InvalidOutput(OutputInvalid(attempts), fault))
+    AllowCorrections(remaining, feedback) -> {
+      use hint <- try(feedback(fault))
       let next = create_successor(model, UserMessage([UserText(hint)]), [])
-      Ok(NextTurn(
-        CheckedTurn(
-          ..turn,
+      Ok(
+        NextTurn(CheckedTurn(
           state: next,
-          remaining: remaining - 1,
+          corrections: remaining_policy(remaining, feedback),
           rejected: attempts,
-        ),
-      ))
+        )),
+      )
     }
+  }
+}
+
+fn remaining_policy(
+  remaining: Int,
+  feedback: fn(SchemaFault) -> Result(String, Error(AgentError)),
+) -> CorrectionPolicy {
+  case remaining {
+    1 -> NoCorrections
+    _ -> AllowCorrections(remaining - 1, feedback)
   }
 }
 

@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Choose NoCorrections or AllowCorrections with a positive count and private feedback when validating structured output.
+
 - Require a checked positive agent capacity in tree overrides and resolved shapes. Migration 77 checks new and updated capacity settings without rewriting history.
 
 - Require an explicit AtLeast or BestEffort policy for partial agent groups and recheck it on recovery.
@@ -204,7 +206,6 @@ Dream Agent provides building blocks for a harness you control. This first slice
 - Install migration 50 to claim eligible queued work under a capacity reservation without blocking on another owner.
 - Install migration 49 to release fully parked trees and reclaim them with a committed wake-up.
 - Resolve the active text agent at submission with `create_session_request`. Add the optional speaker callback to `RunStore` and handle the `ActiveSession` target.
-- Validate structured output with an explicit correction count, private field diagnostics and harness-approved feedback.
 - Install migration 48 to preserve the active session speaker during handoff and resolve it under current caller authority.
 - Install migration 47 and update dispatch writers together. Supply the original worker and generation on new dispatches and recheck ownership after child admission.
 - Install migration 46 to complete a run under the current tree claim and roll back stale journal work.

@@ -164,7 +164,7 @@ pub type ConfigFault {
   MissingSkillDescription
   /// The decoded description is not text.
   NonTextSkillDescription
-  /// Corrections count additional answers and cannot be negative.
+  /// Enabled corrections require a positive count of additional answers.
   InvalidCorrectionCount(value: Int)
   /// The managed recovery threshold must be a positive stored count.
   InvalidCrashThreshold(value: Int)
