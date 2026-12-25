@@ -1,5 +1,6 @@
 //// Exercise helper storage and typed recovery without a running supervisor.
 
+import checked_capacity.{capacity}
 import dream_access.{
   type Principal, Actor, ForPerson, Principal, create_agent_ref,
 }
@@ -22,7 +23,7 @@ import dream_agent/identity.{
 }
 import dream_agent/limit.{
   AgentLimit, CountExecuting, HelperBudget, RequestCap, ResolvedControls, Shape,
-  create_budget,
+  create_budget, get_agent_capacity,
 }
 import dream_agent/outcome.{
   type Driver, type Reason, Automatic, Cancelled, Completed,
@@ -1242,7 +1243,11 @@ pub fn tests() -> TestSuite {
         HelperStore(..current, start: fn(_, source: Parent, _) {
           Error(problem(
             source.run.id,
-            LimitReached(AgentLimit(source.controls.shape.concurrent_agents)),
+            LimitReached(
+              AgentLimit(get_agent_capacity(
+                source.controls.shape.concurrent_agents,
+              )),
+            ),
           ))
         })
 
@@ -1774,7 +1779,7 @@ fn parent() -> Parent {
     )
   let controls =
     ResolvedControls(
-      Shape(3, 20, 10, CountExecuting),
+      Shape(3, capacity(20), 10, CountExecuting),
       create_budget(RequestCap(4)),
       [HelperBudget(max, create_budget(RequestCap(3)))],
     )

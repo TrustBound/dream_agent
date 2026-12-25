@@ -66,12 +66,18 @@ pub type AgentCounting {
   CountExecuting
 }
 
+/// A positive number of agent slots shared by the run tree.
+pub opaque type AgentCapacity {
+  /// Only the checked constructor can supply a caller-selected capacity.
+  AgentCapacity(slots: Int)
+}
+
 /// Partial overrides for independent run settings.
 pub opaque type Limits {
   /// An omitted field inherits the next applicable setting.
   Limits(
     depth: Option(Int),
-    concurrent_agents: Option(Int),
+    concurrent_agents: Option(AgentCapacity),
     turns: Option(Int),
     agent_counting: Option(AgentCounting),
   )
@@ -82,7 +88,7 @@ pub type Shape {
   /// Depth and agent concurrency cover a tree. Turns belong to each agent.
   Shape(
     depth: Int,
-    concurrent_agents: Int,
+    concurrent_agents: AgentCapacity,
     turns: Int,
     agent_counting: AgentCounting,
   )
@@ -136,24 +142,55 @@ pub type ResolvedControls(identity) {
   )
 }
 
+/// Keep the opaque constructor and its positive invariant together.
+@internal
+pub fn validate_capacity(slots: Int) -> Option(AgentCapacity) {
+  case slots > 0 {
+    True -> Some(AgentCapacity(slots))
+    False -> None
+  }
+}
+
+/// Read the positive slot count for a trusted scheduler or storage adapter.
+///
+/// ### Read a checked slot count <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/agent_capacity.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/limit.{type Shape, get_agent_capacity}
+///
+/// pub fn get_slots(shape: Shape) -> Int {
+///   get_agent_capacity(shape.concurrent_agents)
+/// }
+/// ```
+pub fn get_agent_capacity(capacity: AgentCapacity) -> Int {
+  capacity.slots
+}
+
 /// Leave every shape setting open to inheritance.
 ///
 /// ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
 /// ```gleam
+/// import dream_agent/config.{create_agent_capacity}
+/// import dream_agent/error.{type AgentError}
 /// import dream_agent/limit.{
 ///   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
 ///   set_max_depth, set_max_turns,
 /// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
 ///
 /// pub fn run_shape(
 ///   depth depth: Int,
 ///   agents agents: Int,
 ///   turns turns: Int,
-/// ) -> Shape {
+/// ) -> Result(Shape, Error(AgentError)) {
+///   use capacity <- try(create_agent_capacity(agents))
 ///   let defaults =
-///     create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
-///   create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+///     create_limits()
+///     |> set_max_depth(depth)
+///     |> set_max_concurrent_agents(capacity)
+///   Ok(create_limits() |> set_max_turns(turns) |> apply_limits(defaults))
 /// }
 /// ```
 pub fn create_limits() -> Limits {
@@ -165,19 +202,26 @@ pub fn create_limits() -> Limits {
 /// ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
 /// ```gleam
+/// import dream_agent/config.{create_agent_capacity}
+/// import dream_agent/error.{type AgentError}
 /// import dream_agent/limit.{
 ///   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
 ///   set_max_depth, set_max_turns,
 /// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
 ///
 /// pub fn run_shape(
 ///   depth depth: Int,
 ///   agents agents: Int,
 ///   turns turns: Int,
-/// ) -> Shape {
+/// ) -> Result(Shape, Error(AgentError)) {
+///   use capacity <- try(create_agent_capacity(agents))
 ///   let defaults =
-///     create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
-///   create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+///     create_limits()
+///     |> set_max_depth(depth)
+///     |> set_max_concurrent_agents(capacity)
+///   Ok(create_limits() |> set_max_turns(turns) |> apply_limits(defaults))
 /// }
 /// ```
 pub fn set_max_depth(limits: Limits, depth: Int) -> Limits {
@@ -189,22 +233,32 @@ pub fn set_max_depth(limits: Limits, depth: Int) -> Limits {
 /// ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
 /// ```gleam
+/// import dream_agent/config.{create_agent_capacity}
+/// import dream_agent/error.{type AgentError}
 /// import dream_agent/limit.{
 ///   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
 ///   set_max_depth, set_max_turns,
 /// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
 ///
 /// pub fn run_shape(
 ///   depth depth: Int,
 ///   agents agents: Int,
 ///   turns turns: Int,
-/// ) -> Shape {
+/// ) -> Result(Shape, Error(AgentError)) {
+///   use capacity <- try(create_agent_capacity(agents))
 ///   let defaults =
-///     create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
-///   create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+///     create_limits()
+///     |> set_max_depth(depth)
+///     |> set_max_concurrent_agents(capacity)
+///   Ok(create_limits() |> set_max_turns(turns) |> apply_limits(defaults))
 /// }
 /// ```
-pub fn set_max_concurrent_agents(limits: Limits, agents: Int) -> Limits {
+pub fn set_max_concurrent_agents(
+  limits: Limits,
+  agents: AgentCapacity,
+) -> Limits {
   Limits(..limits, concurrent_agents: Some(agents))
 }
 
@@ -236,19 +290,26 @@ pub fn set_agent_counting(limits: Limits, counting: AgentCounting) -> Limits {
 /// ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
 /// ```gleam
+/// import dream_agent/config.{create_agent_capacity}
+/// import dream_agent/error.{type AgentError}
 /// import dream_agent/limit.{
 ///   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
 ///   set_max_depth, set_max_turns,
 /// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
 ///
 /// pub fn run_shape(
 ///   depth depth: Int,
 ///   agents agents: Int,
 ///   turns turns: Int,
-/// ) -> Shape {
+/// ) -> Result(Shape, Error(AgentError)) {
+///   use capacity <- try(create_agent_capacity(agents))
 ///   let defaults =
-///     create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
-///   create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+///     create_limits()
+///     |> set_max_depth(depth)
+///     |> set_max_concurrent_agents(capacity)
+///   Ok(create_limits() |> set_max_turns(turns) |> apply_limits(defaults))
 /// }
 /// ```
 pub fn set_max_turns(limits: Limits, turns: Int) -> Limits {
@@ -261,19 +322,26 @@ pub fn set_max_turns(limits: Limits, turns: Int) -> Limits {
 /// ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///
 /// ```gleam
+/// import dream_agent/config.{create_agent_capacity}
+/// import dream_agent/error.{type AgentError}
 /// import dream_agent/limit.{
 ///   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
 ///   set_max_depth, set_max_turns,
 /// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
 ///
 /// pub fn run_shape(
 ///   depth depth: Int,
 ///   agents agents: Int,
 ///   turns turns: Int,
-/// ) -> Shape {
+/// ) -> Result(Shape, Error(AgentError)) {
+///   use capacity <- try(create_agent_capacity(agents))
 ///   let defaults =
-///     create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
-///   create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+///     create_limits()
+///     |> set_max_depth(depth)
+///     |> set_max_concurrent_agents(capacity)
+///   Ok(create_limits() |> set_max_turns(turns) |> apply_limits(defaults))
 /// }
 /// ```
 pub fn apply_limits(run: Limits, defaults: Limits) -> Shape {
@@ -281,7 +349,7 @@ pub fn apply_limits(run: Limits, defaults: Limits) -> Shape {
     depth: unwrap(or(run.depth, defaults.depth), 3),
     concurrent_agents: unwrap(
       or(run.concurrent_agents, defaults.concurrent_agents),
-      20,
+      AgentCapacity(20),
     ),
     turns: unwrap(or(run.turns, defaults.turns), 50),
     agent_counting: unwrap(

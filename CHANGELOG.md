@@ -12,6 +12,8 @@
 
 ### Added
 
+- Require a checked positive agent capacity in tree overrides and resolved shapes. Migration 77 checks new and updated capacity settings without rewriting history.
+
 - Require an explicit AtLeast or BestEffort policy for partial agent groups and recheck it on recovery.
 
 - Check Linux bubblewrap cancellation with a blocked descendant holding an actual workspace lock.
