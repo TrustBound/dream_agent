@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Resolve approval details from immutable decision snapshots and reviewed versions in migration 71.
+
 - Deduplicate action observations by organization, source and observation identity across attempts in migration 70.
 
 - Reapply content removals during recovery and check the independent journal before pruning a derived checkpoint in migration 69.

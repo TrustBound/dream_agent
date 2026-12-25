@@ -7418,3 +7418,9 @@ Compare each run with its independent ordered step history using `agent_check_re
 Apply migration 70. The trusted adapter verifies the destination and maps its source and observation identifiers to stable references. Reuse the original observation time and private references on replay. Write the fact and any receipt through the scoped content store. Call `agent_save_action_evidence` in the same transaction. Supply an attempt only when the correlation is known.
 
 The same observation returns its first evidence reference even when another run discovers it. A conflicting fact, receipt, action, revision or observation time fails. Distinct sources can use the same local identifier. Removal leaves the evidence and its original attribution intact. Check current reader permissions and all sources before resolving private content. The evaluator decides how the evidence affects the goal.
+
+## Inspect a changed approval
+
+Apply migration 71. After checking current access, use `agent_load_approval_history` with the organization and decision ID. Each position returns its recorded fact and the requested and effective details references. A refused submission may name a previous revision. Resolve its requested details only when that revision was recorded for the reviewed version of this decision. An unverified request and a legacy record without a snapshot supply no such binding.
+
+Authorize each content read separately. Keep the original revision and refusal visible to authorized readers after content removal. Never transfer authority to the replacement action by reading a historical approval.
