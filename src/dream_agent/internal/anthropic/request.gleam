@@ -49,20 +49,44 @@ pub fn serialize_body(
   request: ModelRequest,
   endpoint: Endpoint,
 ) -> Result(String, ProviderFailure) {
-  build_body(request, endpoint, [])
+  build_body(request, endpoint, [], build_parameters(request, endpoint))
 }
 
 pub fn serialize_followup(
   request: ModelRequest,
   block: Json,
 ) -> Result(String, ProviderFailure) {
-  build_body(request, Direct, [create_message("assistant", [block])])
+  build_body(
+    request,
+    Direct,
+    [create_message("assistant", [block])],
+    build_parameters(request, Direct),
+  )
+}
+
+pub fn serialize_summary(
+  request: ModelRequest,
+  stream: Bool,
+  previous: List(Json),
+) -> Result(String, ProviderFailure) {
+  let parameters = [
+    #("model", string(request.model.id)),
+    #("max_tokens", int(request.max_output_tokens)),
+    #("stream", bool(stream)),
+    #("compaction", object([#("type", string("summarize"))])),
+  ]
+  let prefix = case previous {
+    [] -> []
+    blocks -> [create_message("assistant", blocks)]
+  }
+  build_body(request, Direct, prefix, parameters)
 }
 
 fn build_body(
   request: ModelRequest,
   endpoint: Endpoint,
   prefix: List(Json),
+  parameters: Fields,
 ) -> Result(String, ProviderFailure) {
   use _ <- try(validate_request(request, endpoint))
   use transcript <- try(try_fold(
@@ -76,7 +100,6 @@ fn build_body(
     #("output_config", build_output_config(request.effort, request.output)),
     ..build_fields(request, messages)
   ]
-  let parameters = build_parameters(request, endpoint)
   Ok(to_string(object(append(parameters, fields))))
 }
 
