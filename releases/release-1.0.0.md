@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Check the winning receipt and disposition together after capacity returns.
+
 - Keep the original accepted version to observe the caller’s selected transition after takeover.
 
 - Reconcile both reservation and ownership before reclaiming an interrupted wake.
