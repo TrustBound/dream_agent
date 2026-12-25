@@ -805,7 +805,7 @@ pub fn add_link(
         FromModel(reader.format, fn(raw) {
           build_launch(raw, reader.parse, child.encode, channels)
         })
-      Linked(start, Sequence(child.target, child.choices, [], child.read))
+      Linked(start, Sequence(child.targets, child.choices, [], child.read))
     }
     _, _ -> add_child(agent.path, child)
   }

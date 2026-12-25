@@ -12,13 +12,13 @@ import dream_agent/topic.{
   Named, Publication, build_message, get_source,
 }
 import dream_errors.{type Error}
-import gleam/json.{type Json, to_string}
-import gleam/list.{filter_map, reverse, try_map}
+import gleam/json.{type Json, preprocessed_array, to_string}
+import gleam/list.{filter_map, map as list_map, reverse, try_map}
 import gleam/option.{type Option}
 import gleam/result.{map, try}
 
 pub type Structure {
-  Structure(name: String, stages: List(Target), handoffs: List(Structure))
+  Structure(name: String, stages: List(List(Target)), handoffs: List(Structure))
 }
 
 pub type Target {
@@ -44,8 +44,30 @@ pub type Selected {
   Selected(target: Target, input: Json)
 }
 
+pub type Requirement {
+  Every
+  Minimum(Int)
+  AnyOutcome
+}
+
+pub type Branch {
+  Branch(
+    selected: Selected,
+    validate: fn(String) -> Result(Nil, Error(AgentError)),
+  )
+}
+
+pub type Batch {
+  Batch(rule: Requirement, branches: List(Branch))
+}
+
+pub type DispatchInput {
+  Send(Selected)
+  Scatter(Batch)
+}
+
 pub type Receipt {
-  Receipt(contract: LocalContract, body: String)
+  Receipt(contract: LocalContract, body: String, parts: List(#(Int, String)))
 }
 
 pub type Bound(state) {
@@ -61,9 +83,9 @@ pub type Bound(state) {
 
 pub type Child(input, output) {
   Child(
-    target: Target,
+    targets: List(Target),
     choices: fn() -> Result(List(#(String, output)), Error(AgentError)),
-    encode: fn(input) -> Json,
+    encode: fn(input) -> DispatchInput,
     read: fn(Receipt) -> Result(output, Error(AgentError)),
   )
 }
@@ -86,7 +108,7 @@ pub type Start(input) {
 
 pub type Sequence(output) {
   Sequence(
-    target: Target,
+    targets: List(Target),
     choices: fn() -> Result(List(#(String, output)), Error(AgentError)),
     reversed: List(Link),
     read: fn(Receipt) -> Result(output, Error(AgentError)),
@@ -94,7 +116,7 @@ pub type Sequence(output) {
 }
 
 pub type Launch {
-  Launch(input: Json, deliveries: List(Prepared))
+  Launch(input: DispatchInput, deliveries: List(Prepared))
 }
 
 pub type Prepared {
@@ -103,12 +125,14 @@ pub type Prepared {
 
 pub type Link {
   Publish(prepare: fn(Receipt) -> Result(Prepared, Error(AgentError)))
-  Link(target: Target, convert: fn(Receipt) -> Result(Json, Error(AgentError)))
+  Link(
+    targets: List(Target),
+    convert: fn(Receipt) -> Result(DispatchInput, Error(AgentError)),
+  )
 }
 
 pub type Cursor(output) {
   Cursor(
-    target: Target,
     remaining: List(Link),
     read: fn(Receipt) -> Result(output, Error(AgentError)),
     position: Int,
@@ -116,13 +140,20 @@ pub type Cursor(output) {
   )
 }
 
-pub fn get_targets(path: Path(input, output)) -> List(Target) {
+pub fn get_targets(path: Path(input, output)) -> List(List(Target)) {
   case path {
     Linked(_, sequence) -> [
-      sequence.target,
+      sequence.targets,
       ..filter_map(reverse(sequence.reversed), find_target)
     ]
     _ -> []
+  }
+}
+
+pub fn input_to_json(input: DispatchInput) -> Json {
+  case input {
+    Send(selected) -> selected.input
+    Scatter(batch) -> preprocessed_array(list_map(batch.branches, get_argument))
   }
 }
 
@@ -135,7 +166,7 @@ pub fn add_child(
       // The first stage retains the input type proof from the empty agent.
       Linked(
         Direct(fn(value) { apply_input(value, pass, child.encode, channels) }),
-        Sequence(child.target, child.choices, [], child.read),
+        Sequence(child.targets, child.choices, [], child.read),
       )
     Linked(start, sequence) -> Linked(start, add_next(sequence, child))
     ModelOnly(_) | Script(_) | Invalid -> Invalid
@@ -145,8 +176,8 @@ pub fn add_child(
 pub fn apply_codec(
   body: body,
   read: fn(body) -> Result(value, Error(AgentError)),
-  encode: fn(value) -> Json,
-) -> Result(Json, Error(AgentError)) {
+  encode: fn(value) -> DispatchInput,
+) -> Result(DispatchInput, Error(AgentError)) {
   map(read(body), encode)
 }
 
@@ -157,7 +188,6 @@ pub fn create_cursor(
 ) -> Cursor(mapped) {
   // Project only the final typed value. Intermediate replies belong to their own children.
   Cursor(
-    sequence.target,
     reverse(sequence.reversed),
     fn(body) { apply_transform(body, sequence.read, transform, check) },
     1,
@@ -180,7 +210,7 @@ pub fn add_delivery(
 pub fn build_launch(
   raw: String,
   read: fn(String) -> Result(value, Error(AgentError)),
-  encode: fn(value) -> Json,
+  encode: fn(value) -> DispatchInput,
   channels: List(Topic(value)),
 ) -> Result(Launch, Error(AgentError)) {
   use value <- try(read(raw))
@@ -194,9 +224,13 @@ pub fn build_deliveries(
   try_map(reverse(channels), build_named(_, value))
 }
 
+fn get_argument(branch: Branch) -> Json {
+  branch.selected.input
+}
+
 fn create_launch(
   value: value,
-  encode: fn(value) -> Json,
+  encode: fn(value) -> DispatchInput,
   channels: List(Topic(value)),
 ) -> Result(Launch, Error(AgentError)) {
   use deliveries <- try(build_deliveries(channels, value))
@@ -251,7 +285,7 @@ fn build_publication(
   Publication(codec.name, codec.version, id, message.key, message.subject, body)
 }
 
-fn find_target(link: Link) -> Result(Target, Nil) {
+fn find_target(link: Link) -> Result(List(Target), Nil) {
   case link {
     Link(target, _) -> Ok(target)
     Publish(_) -> Error(Nil)
@@ -271,7 +305,7 @@ fn apply_transform(
 fn apply_input(
   value: input,
   pass: fn(input) -> middle,
-  encode: fn(middle) -> Json,
+  encode: fn(middle) -> DispatchInput,
   channels: List(Topic(middle)),
 ) -> Result(Launch, Error(AgentError)) {
   create_launch(pass(value), encode, channels)
@@ -284,9 +318,9 @@ fn add_next(
   // Store only the previous decoder with the next encoder while their shared type is known.
   let read = sequence.read
   let encode = child.encode
-  let link = Link(child.target, fn(body) { apply_codec(body, read, encode) })
+  let link = Link(child.targets, fn(body) { apply_codec(body, read, encode) })
   Sequence(
-    sequence.target,
+    sequence.targets,
     child.choices,
     [link, ..sequence.reversed],
     child.read,

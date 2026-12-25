@@ -30,7 +30,7 @@ fn add_agent(drawing: Drawing, agent: Structure, edge: String) -> Drawing {
   let lines = append(edges, [node, ..drawing.lines])
   let start = Drawing(drawing.next + 1, lines, [id])
   let current = fold(agent.handoffs, start, add_handoff)
-  fold(agent.stages, current, add_target)
+  fold(agent.stages, current, add_stage)
 }
 
 fn create_edge(source: String, edge: String, target: String) -> String {
@@ -40,6 +40,21 @@ fn create_edge(source: String, edge: String, target: String) -> String {
 fn add_handoff(drawing: Drawing, agent: Structure) -> Drawing {
   let branch = add_agent(drawing, agent, " -.->|handoff| ")
   Drawing(..branch, ends: drawing.ends)
+}
+
+fn add_stage(drawing: Drawing, targets: List(Target)) -> Drawing {
+  case targets {
+    [] -> drawing
+    _ -> {
+      let paths = fold(targets, Paths(drawing.ends, drawing, []), add_branch)
+      Drawing(..paths.drawing, ends: flatten(reverse(paths.exits)))
+    }
+  }
+}
+
+fn add_branch(paths: Paths, target: Target) -> Paths {
+  let branch = add_target(Drawing(..paths.drawing, ends: paths.sources), target)
+  Paths(paths.sources, branch, [branch.ends, ..paths.exits])
 }
 
 fn add_target(drawing: Drawing, target: Target) -> Drawing {

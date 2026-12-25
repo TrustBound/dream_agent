@@ -12,6 +12,8 @@
 
 ### Added
 
+- Compose parallel stages that join typed child outputs in declaration order.
+
 - Assemble approved skill folders with `create_skill_loader` and narrow current tool bindings with `find_skill_tools`.
 
 - Restore schedules and route clock signals through a running registration with `restore_schedules` and `handle_schedule_tick`.
