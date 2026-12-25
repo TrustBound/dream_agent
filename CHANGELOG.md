@@ -12,6 +12,8 @@
 
 ### Added
 
+- Reserve managed slots across workers and check current capacity when recovering a committed claim.
+
 - Restore scheduled messages through the existing timer keeper with the original planned time and message ID.
 
 - Follow a typed service alert from publication to recovery in the event-driven agents guide.
