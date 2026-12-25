@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Recover accepted drafts, pending feedback and admitted feedback from ordered rounds with `get_review_progress`.
+
 - Use `save_review_feedback` to route rejected review rounds through a trusted session adapter and validate the committed receipt.
 
 - Install migration 54 to queue authorized review feedback once in the original writer session. Grant trusted writers select and insert access to `agent_review_feedback`.

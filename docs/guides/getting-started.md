@@ -4967,6 +4967,25 @@ pub fn review_delivery(
 }
 ```
 
+Load the complete, ordered review history under current permissions in one consistent snapshot. Verify the pinned stage, draft, verdict and writer input for each round. Pass the first `ReviewRecord` and all subsequent records to `get_review_progress`. An `AcceptedDraft` carries the reviewed value. For `FeedbackPending`, reconcile the original key and check policy before delivery. For `AwaitingRevision`, locate the writer step for the admitted input. Admission alone cannot prove that the writer ran. This pure check cannot detect omitted entries or authorize a write.
+
+### Recover progress without repeating a review <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_history.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/workflow.{
+  type ReviewProgress, type ReviewRecord, get_review_progress,
+}
+import dream_errors.{type Error}
+
+pub fn review_history(
+  first: ReviewRecord(draft, verdict),
+  later: List(ReviewRecord(draft, verdict)),
+) -> Result(ReviewProgress(draft, verdict), Error(AgentError)) {
+  get_review_progress(first, later)
+}
+```
+
 ### Derive separate group and child journal keys <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_keys.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
