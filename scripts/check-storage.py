@@ -1426,18 +1426,33 @@ def check_lost_claim(psql, env, support):
             driver.stdin.close()
         if driver.wait():
             raise SystemExit("Unconfirmed claim driver failed")
-    recovered = subprocess.check_output(
-        [*psql, "-v", f"claim_transaction={transaction}"], env=env, text=True,
-        input=scope + """
-            SELECT count(*)=1 AND bool_and(claimed_generation=2 AND observed_generation=2)
-            FROM agent_load_work_receipt(ROW(:'claim_transaction'::xid8,'red',pg_temp.id(40031),
-              pg_temp.id(40000),pg_temp.id(40011),pg_temp.id(40000),pg_temp.id(40002),2,
-              pg_temp.id(40042),true)::agent_work_admission);
-            SELECT NOT EXISTS(SELECT FROM agent_steps WHERE run_id=pg_temp.id(40000));
-        """,
-    )
-    if recovered.splitlines() != ["t", "t"]:
-        raise SystemExit("Could not recover the exact claim without advancing manual work")
+    # A replacement VM can inspect the original claim but has no dispatch handle.
+    slot = "01940000-0000-7000-8000-000000040042"
+    with subprocess.Popen(["gleam", "run", "-m", "claim_fixture"], cwd=ROOT, **options) as recovery:
+        try:
+            if recovery.stdout.readline().strip() != "target" or read_session(recovery, "recover") != "reservation":
+                raise SystemExit("Recovery did not ask for the original reservation")
+            if read_session(recovery, slot) != f"lookup {slot}":
+                raise SystemExit("Recovery attempted another reservation or dispatch")
+            recovered = subprocess.check_output(
+                [*psql, "-v", f"claim_transaction={transaction}", "-v", f"slot={slot}"],
+                env=env, text=True, input=scope + """
+                    SELECT capacity_ref, claimed_generation, observed_generation
+                    FROM agent_load_work_receipt(ROW(:'claim_transaction'::xid8,'red',pg_temp.id(40031),
+                      pg_temp.id(40000),pg_temp.id(40011),pg_temp.id(40000),pg_temp.id(40002),2,
+                      :'slot'::uuid,true)::agent_work_admission);
+                    SELECT NOT EXISTS(SELECT FROM agent_steps WHERE run_id=pg_temp.id(40000));
+                """,
+            ).splitlines()
+            if recovered != [f"{slot}|2|2", "t"]:
+                raise SystemExit("Could not recover the exact claim without advancing manual work")
+            held, generation, _observed = recovered[0].split("|")
+            if read_session(recovery, held) != "generation" or read_session(recovery, generation) != f"recorded {slot} 2":
+                raise SystemExit("The replacement VM lost the committed claim evidence")
+        finally:
+            recovery.stdin.close()
+        if recovery.wait() or recovery.stdout.read().strip():
+            raise SystemExit("Unexpected work after receipt lookup")
     print("Verified lost claim acknowledgement in a fresh session without manual advancement")
 
 

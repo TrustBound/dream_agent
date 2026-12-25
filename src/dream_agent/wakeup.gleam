@@ -70,8 +70,18 @@ pub type ClaimFailure(slot, problem) {
   ClaimRejected(reason: problem)
   /// Recover the transaction outcome before dispatch or release.
   ClaimUnconfirmed(reservation: slot, reason: problem)
+  /// A failed receipt read leaves the original commit unresolved.
+  ReceiptLookupFailed(reservation: slot, reason: problem, original: problem)
+  /// The returned receipt belongs to another reservation. Withhold it.
+  ReceiptMismatch(reservation: slot, reason: problem)
   /// Reconcile the release. Keep the original rollback reason if present.
   ReleaseFailed(reservation: slot, reason: problem, rollback: Option(problem))
+}
+
+/// Evidence of a past claim. Never use it as current authority to dispatch.
+pub type HistoricalClaim(slot, receipt, problem) {
+  /// Keep the original acknowledgement error alongside the recovered record.
+  HistoricalClaim(reservation: slot, receipt: receipt, original: problem)
 }
 
 const channel = "dream_agent_wakeups"
@@ -181,6 +191,60 @@ pub fn run_claim(
   case reserved {
     None -> Ok(NoCapacity)
     Some(slot) -> handle_claim(store.commit(target, slot), slot, store.release)
+  }
+}
+
+/// Inspect an unconfirmed claim without reserving, releasing or dispatching.
+/// The trusted reader must use the original admission in a fresh authorized
+/// snapshot. Return the reservation from the stored row with its receipt.
+/// A miss preserves the uncertainty. Other failures pass through unchanged.
+///
+/// ### Recover a claim from its original reservation <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/claim_history.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/wakeup.{
+///   type ClaimFailure, type HistoricalClaim, load_claim_receipt,
+/// }
+/// import gleam/option.{type Option}
+///
+/// pub fn claim_history(
+///   failure: ClaimFailure(slot, problem),
+///   lookup: fn(slot) -> Result(Option(#(slot, receipt)), problem),
+/// ) -> Result(
+///   HistoricalClaim(slot, receipt, problem),
+///   ClaimFailure(slot, problem),
+/// ) {
+///   load_claim_receipt(failure, using: lookup)
+/// }
+/// ```
+pub fn load_claim_receipt(
+  failure: ClaimFailure(slot, problem),
+  using lookup: fn(slot) -> Result(Option(#(slot, receipt)), problem),
+) -> Result(
+  HistoricalClaim(slot, receipt, problem),
+  ClaimFailure(slot, problem),
+) {
+  case failure {
+    ClaimUnconfirmed(slot, original) ->
+      validate_receipt(lookup(slot), slot, original)
+    _ -> Error(failure)
+  }
+}
+
+fn validate_receipt(
+  found: Result(Option(#(slot, receipt)), problem),
+  slot: slot,
+  original: problem,
+) -> Result(
+  HistoricalClaim(slot, receipt, problem),
+  ClaimFailure(slot, problem),
+) {
+  case found {
+    Ok(Some(#(actual, receipt))) if actual == slot ->
+      Ok(HistoricalClaim(slot, receipt, original))
+    Ok(Some(_)) -> Error(ReceiptMismatch(slot, original))
+    Ok(None) -> Error(ClaimUnconfirmed(slot, original))
+    Error(reason) -> Error(ReceiptLookupFailed(slot, reason, original))
   }
 }
 

@@ -2899,6 +2899,29 @@ pub fn claim_work(
 }
 ```
 
+### Recover a claim from its original reservation <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/claim_history.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/wakeup.{
+  type ClaimFailure, type HistoricalClaim, load_claim_receipt,
+}
+import gleam/option.{type Option}
+
+pub fn claim_history(
+  failure: ClaimFailure(slot, problem),
+  lookup: fn(slot) -> Result(Option(#(slot, receipt)), problem),
+) -> Result(
+  HistoricalClaim(slot, receipt, problem),
+  ClaimFailure(slot, problem),
+) {
+  load_claim_receipt(failure, using: lookup)
+}
+```
+
+Pass the original `ClaimUnconfirmed` to `load_claim_receipt`. The reservation must identify the durable admission across process loss. In a fresh authorized transaction resolve that admission and use `agent_load_work_receipt` from migration 61. Return the reservation from the row. A mismatch withholds the foreign receipt. Missing evidence leaves the original claim unresolved. Preserve both errors when the lookup fails.
+
+A `HistoricalClaim` records the original failure and the committed receipt. Recheck current ownership and authority before dispatch. This lookup never advances a manual run or frees capacity.
+
 ### Discover work after a committed subscription <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/wakeup_listener.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

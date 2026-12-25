@@ -2,8 +2,9 @@ import dream_agent/wakeup.{
   type ClaimFailure, type ClaimOutcome, type CommitFailure, type Listener,
   type ListenerFailure, CapacityAvailable, ClaimMissed, ClaimRejected,
   ClaimStore, ClaimUnconfirmed, Claimed, CommitUnknown, DiscoveryFailed,
-  NoCapacity, Notification, OwnershipExpired, OwnershipReleased, ReleaseFailed,
-  ReservationFailed, RolledBack, SubscriptionFailed,
+  HistoricalClaim, NoCapacity, Notification, OwnershipExpired, OwnershipReleased,
+  ReceiptLookupFailed, ReceiptMismatch, ReleaseFailed, ReservationFailed,
+  RolledBack, SubscriptionFailed,
 }
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
@@ -11,6 +12,7 @@ import dream_test/unit.{describe, it}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/list.{reverse}
 import gleam/option.{type Option, None, Some}
+import snippets/claim_history.{claim_history}
 import snippets/claim_work.{claim_work}
 import snippets/wakeup_listener.{connect, revisit}
 
@@ -31,6 +33,81 @@ const query =
 
 pub fn tests() -> TestSuite {
   describe("Durable work discovery", [
+    it(
+      "retain the reservation and original error alongside a historical receipt",
+      fn() {
+        // Arrange
+        let problem: ClaimFailure(String, String) =
+          ClaimUnconfirmed("held", "lost")
+        // Act
+        let actual =
+          claim_history(problem, fn(slot) { Ok(Some(#(slot, "generation"))) })
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(HistoricalClaim("held", "generation", "lost")))
+        |> or_fail_with(
+          "Expected recovery to retain the reservation and original error alongside a historical receipt",
+        )
+      },
+    ),
+    it("keep a missing receipt unresolved", fn() {
+      // Arrange
+      let problem: ClaimFailure(String, String) =
+        ClaimUnconfirmed("held", "lost")
+      // Act
+      let actual = claim_history(problem, fn(_) { Ok(None) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem))
+      |> or_fail_with("Expected recovery to keep a missing receipt unresolved")
+    }),
+    it("withhold a different reservation and its receipt", fn() {
+      // Arrange
+      let problem: ClaimFailure(String, String) =
+        ClaimUnconfirmed("held", "lost")
+      // Act
+      let actual =
+        claim_history(problem, fn(_) { Ok(Some(#("other", "private"))) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(ReceiptMismatch("held", "lost")))
+      |> or_fail_with(
+        "Expected recovery to withhold a different reservation and its receipt",
+      )
+    }),
+    it(
+      "preserve both the receipt lookup error and the lost acknowledgement",
+      fn() {
+        // Arrange
+        let problem: ClaimFailure(String, String) =
+          ClaimUnconfirmed("held", "lost")
+        // Act
+        let actual = claim_history(problem, fn(_) { Error("offline") })
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(ReceiptLookupFailed("held", "offline", "lost")))
+        |> or_fail_with(
+          "Expected recovery to preserve both the receipt lookup error and the lost acknowledgement",
+        )
+      },
+    ),
+    it("skip receipt lookup for a confirmed rollback", fn() {
+      // Arrange
+      let problem: ClaimFailure(String, String) = ClaimRejected("rollback")
+      // Act
+      let actual = claim_history(problem, fn(_) { panic as "unexpected lookup" })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem))
+      |> or_fail_with(
+        "Expected recovery to skip receipt lookup for a confirmed rollback",
+      )
+    }),
     it("leave the queue untouched when capacity is exhausted", fn() {
       // Arrange
       let reservation = Ok(None)
