@@ -287,6 +287,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## Testing
 
+- Verify both PostgreSQL lock orders when withdrawal races with use of a standing approval.
+
 - Exercise lease renewal with a parked lead and a warm child during drain. Verify rollback, recovery and per-run crash accounting.
 
 Use `escript scripts/check-seatbelt.escript` on a macOS host to check workspace isolation and cleanup. This checks the host capability only.

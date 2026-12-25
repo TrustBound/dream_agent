@@ -85,12 +85,15 @@ CREATE FUNCTION pg_temp.withdraw_rule(permission text) RETURNS void LANGUAGE sql
     pg_temp.id(63136),pg_temp.id(63140),permission)::agent_rule_revocation_authority,pg_temp.id(63141)) FROM who
 $$;
 SELECT pg_temp.reject($q$SELECT pg_temp.withdraw_rule('deny')$q$,'42501');
+SAVEPOINT withdrawal;
 SELECT pg_temp.withdraw_rule('allow');
 SELECT pg_temp.verify(agent_standing_candidate('red',pg_temp.id(63136),pg_temp.id(63100),pg_temp.id(63121)) IS NULL
   AND (SELECT count(*)=1 FROM agent_standing_rules)
   AND EXISTS(SELECT FROM agent_rule_revocations WHERE event_key=pg_temp.id(63141)),
   'revocation disables matching without removing grant history');
-ROLLBACK;
+-- Retain the accepted grant for independent connection races.
+ROLLBACK TO withdrawal;
+COMMIT;
 RESET ROLE;
 RESET dream_agent.organization;
 \echo Verified one-time and scoped approvals, current grant authority and revocation
