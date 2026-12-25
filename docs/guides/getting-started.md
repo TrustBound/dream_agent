@@ -7931,3 +7931,9 @@ Call `agent_reserve_slot` and commit before handing out the reservation. False m
 After discovery call `run_ready_work` with the target, a trusted `ClaimStore` and the automatic start adapter. Read the persisted driver with the committed receipt. For managed reservations use `agent_claim_reserved_work` and verify current authority and ownership with `agent_lock_reserved_work` in the startup transaction. A missed claim returns unused capacity. A full pool leaves work queued for rediscovery after a capacity signal.
 
 Return `ManualClaim` to the explicit driver without starting a worker. A confirmed automatic start transfers the slot and receipt to that worker. Preserve both on `StartUnconfirmed` and reconcile durable state before release. A remote caller observes the original accepted version through `agent_observe_run` using its selected return condition. A capacity change does not alter that choice.
+
+## Start an admitted automatic run
+
+Use migration 89 and `agent_start_reserved_run(original, fresh, next_version)` inside the automatic start callback for an ordinary initial run. Supply the committed admission, fresh evidence of eligibility under current authority and a new version. The transaction checks the live reservation, worker, generation, run and trigger, then consumes that wake together with the transition to running. Start execution only after commit. If confirmation is lost, reconcile the stored version and disposition before acting.
+
+A rolled-back claim leaves the original wake available. A rolled-back start leaves the committed claim intact. Keep manual runs with the caller. Use the dedicated transition for a delivery or decision.

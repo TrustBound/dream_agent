@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Use migration 89 to start an ordinary automatic run under a committed capacity reservation.
+
 - Call `run_ready_work` after discovery to keep manual work separate from automatic worker startup.
 
 - Use migration 88 for durable capacity reservations selected by the trusted allocator. Released reservations cannot authorize new work.
