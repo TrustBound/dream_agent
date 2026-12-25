@@ -4946,6 +4946,27 @@ pub fn review_round(
 }
 ```
 
+Call `save_review_feedback` only with a round recovered under current access. An accepted draft returns `Ok(None)`. For a rejection the trusted callback receives the full round, verifies it against durable evidence and applies the round policy before admitting the verdict. Return a `FeedbackReceipt` from the committed input and the verified writer and step. Its position belongs to the writer session. A missing or mismatched receipt leaves delivery uncertain. Reconcile under the original key before advancing the workflow.
+
+### Admit feedback for a rejected review <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_delivery.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/workflow.{
+  type FeedbackReceipt, type ReviewRound, save_review_feedback,
+}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn review_delivery(
+  round: ReviewRound(draft, verdict),
+  commit: fn(ReviewRound(draft, verdict)) ->
+    Result(FeedbackReceipt, Error(AgentError)),
+) -> Result(Option(FeedbackReceipt), Error(AgentError)) {
+  save_review_feedback(round, commit)
+}
+```
+
 ### Derive separate group and child journal keys <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_keys.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

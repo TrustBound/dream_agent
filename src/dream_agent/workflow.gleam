@@ -182,6 +182,17 @@ pub type ReviewRound(draft, verdict) {
   )
 }
 
+/// A private admission receipt. A position records acceptance, not execution.
+pub type FeedbackReceipt {
+  /// Return the original position on a freshly authorized replay.
+  FeedbackReceipt(
+    step: StepKey,
+    writer: Writer,
+    key: InputKey,
+    accepted_position: Int,
+  )
+}
+
 /// The pinned route and complete ordered request. Store argument bodies in
 /// removable payloads. Missing data cannot establish a match for replay.
 pub type Plan {
@@ -813,6 +824,41 @@ pub fn run_review_step(
   Ok(ReviewRound(plan.step, writer, draft, report.child, verdict, action))
 }
 
+/// Submit a rejected verdict to the trusted session adapter. An accepted
+/// draft returns None without a write. Before committing, the adapter must
+/// verify the entire round against the journal, enforce the round policy
+/// and recheck authority, ownership and eligibility under lock. Return
+/// only the committed receipt. A failed acknowledgement may hide a write.
+///
+/// ### Admit feedback for a rejected review <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_delivery.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{
+///   type FeedbackReceipt, type ReviewRound, save_review_feedback,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn review_delivery(
+///   round: ReviewRound(draft, verdict),
+///   commit: fn(ReviewRound(draft, verdict)) ->
+///     Result(FeedbackReceipt, Error(AgentError)),
+/// ) -> Result(Option(FeedbackReceipt), Error(AgentError)) {
+///   save_review_feedback(round, commit)
+/// }
+/// ```
+pub fn save_review_feedback(
+  round: ReviewRound(draft, verdict),
+  commit: fn(ReviewRound(draft, verdict)) ->
+    Result(FeedbackReceipt, Error(AgentError)),
+) -> Result(Option(FeedbackReceipt), Error(AgentError)) {
+  case round.action {
+    DraftAccepted -> Ok(None)
+    ReturnFeedback(key) -> save_rejection(round, key, commit)
+  }
+}
+
 fn create_stage_position(routing: Routing, key: String) -> Position {
   case routing {
     Destination(agent, version) -> Routed(Pin(agent, version), key <> "/choice")
@@ -1365,5 +1411,30 @@ fn get_review_action(
       let source = InputSource("workflow_review", uuid_to_string(id))
       ReturnFeedback(InputKey(writer.organization, writer.session, source))
     }
+  }
+}
+
+fn save_rejection(
+  round: ReviewRound(draft, verdict),
+  key: InputKey,
+  commit: fn(ReviewRound(draft, verdict)) ->
+    Result(FeedbackReceipt, Error(AgentError)),
+) -> Result(Option(FeedbackReceipt), Error(AgentError)) {
+  use Nil <- try(validate_writer(round.step, round.writer))
+  use Nil <- try(validate_feedback_key(round))
+  use receipt <- try(commit(round))
+  let expected = #(round.step, round.writer, key)
+  case #(receipt.step, receipt.writer, receipt.key) == expected {
+    True -> Ok(Some(receipt))
+    False -> Error(workflow_error(round.step, WorkflowChanged(round.step.key)))
+  }
+}
+
+fn validate_feedback_key(
+  round: ReviewRound(draft, verdict),
+) -> Result(Nil, Error(AgentError)) {
+  case round.action == get_review_action(round.writer, round.reviewer, False) {
+    True -> Ok(Nil)
+    False -> Error(workflow_error(round.step, WorkflowChanged(round.step.key)))
   }
 }

@@ -1288,6 +1288,65 @@ def check_review_feedback(psql, env, support):
     compete_for_work(psql, env, connection, accept, accept + "COMMIT;\n")
 
 
+def check_feedback_driver(psql, env, support):
+    scope = support + """
+        SET ROLE fixture_writer;
+        BEGIN;
+        SET LOCAL dream_agent.organization='red';
+    """
+
+    def query(statement, **values):
+        params = [arg for k, value in values.items() for arg in ("-v", f"{k}={value}")]
+        return subprocess.check_output(
+            [*psql, *params], env=env, text=True, input=scope + statement + "\nCOMMIT;\n"
+        ).strip()
+
+    with subprocess.Popen(["gleam", "run", "-m", "feedback_fixture"], env=env,
+                          cwd=ROOT, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
+        try:
+            if vm.stdout.readline().strip() != "load":
+                raise SystemExit("Feedback driver did not request its saved round")
+            evidence = query("""
+                SELECT p.organization,p.id,p.agent_ref,p.definition_version,w.id,w.session_id,
+                       w.agent_ref,w.definition_version,r.id,d.result_ref,v.result_ref
+                FROM agent_runs p
+                JOIN agent_runs w ON w.parent_run_id=p.id AND w.organization=p.organization
+                JOIN agent_runs r ON r.parent_run_id=p.id AND r.organization=p.organization
+                JOIN agent_steps d ON d.run_id=w.id AND d.organization=w.organization
+                JOIN agent_steps v ON v.run_id=r.id AND v.organization=r.organization
+                WHERE p.id=pg_temp.id(44000) AND w.id=pg_temp.id(44100) AND r.id=pg_temp.id(44200)
+                  AND d.kind='run_finished' AND v.kind='run_finished';
+            """)
+            vm.stdin.write(evidence + "\n")
+            vm.stdin.flush()
+            name, _, data = vm.stdout.readline().strip().partition(" ")
+            fields = data.split("|")
+            if name != "save" or fields[7] != "workflow_review":
+                raise SystemExit("Unexpected feedback source")
+            keys = ("tenant", "parent", "writer", "session", "agent", "pin", "draft",
+                    "source", "reviewer", "step", "verdict")
+            saved = query("""
+                WITH requested AS (
+                  SELECT ROW(:'tenant',:'parent',:'writer',:'session',:'agent',:'pin',:'draft',
+                    :'reviewer',json_build_array(:'step'::text)::text,:'verdict',pg_temp.id(44301))
+                    ::agent_review_target AS target, owner, generation
+                  FROM agent_run_trees WHERE organization=:'tenant' AND root_run_id=:'parent'
+                )
+                SELECT f.writer_id,f.writer_session,f.reviewer_id,f.accepted_position
+                FROM requested, LATERAL agent_accept_review_feedback(target,owner,generation,
+                  pg_temp.id(44002),ROW(pg_current_xact_id(),true,pg_temp.id(44306),target)
+                  ::agent_review_grant) f;
+            """, **dict(zip(keys, fields, strict=True)))
+            vm.stdin.write(saved + "\n")
+            vm.stdin.flush()
+            if vm.stdout.readline().strip() != "position 2":
+                raise SystemExit("Feedback driver did not recover the original position")
+        finally:
+            vm.stdin.close()
+        if vm.wait():
+            raise SystemExit("Feedback driver failed")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1374,7 +1433,10 @@ def check_schema(psql, env):
     check_delivery_order(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_delivery_order.sql").read_text())
     check_review_feedback(psql, env, support)
+    check_feedback_driver(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_review_feedback.sql").read_text())
+    check_feedback_driver(psql, env, support)
+    print("Verified feedback receipt through fresh VMs before and after takeover")
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
