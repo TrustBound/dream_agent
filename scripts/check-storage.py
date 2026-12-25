@@ -1128,6 +1128,31 @@ def check_dispatch_race(psql, env, support):
     compete_for_work(psql, env, connection, first, second)
 
 
+def check_session_race(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+    """
+    first = """
+        BEGIN;
+        DO $$ BEGIN PERFORM agent_lock_worker('red',pg_temp.id(38000),pg_temp.id(38003),1); END $$;
+        UPDATE agent_runs SET agent_ref=pg_temp.id(38005),run_version=pg_temp.id(38006)
+          WHERE organization='red' AND id=pg_temp.id(38000);
+        SELECT agent_save_speaker('red',pg_temp.id(38000),pg_temp.id(38003),1,
+          pg_temp.id(38006),pg_temp.id(38004))=pg_temp.id(38005);
+    """
+    second = """
+        BEGIN;
+        SELECT pg_temp.verify((SELECT active_agent=pg_temp.id(38005) AND input_order='per_source'
+          FROM agent_load_session_request(ROW('red','sam',NULL,'{}')::agent_respondent,pg_temp.id(38001),
+            ROW(pg_current_xact_id(),ROW('red','sam',NULL,'{}')::agent_respondent,
+              pg_temp.id(38001),pg_temp.id(38030),true)::agent_session_authority)),
+          'waiting caller resolves the committed speaker');
+        COMMIT;
+    """
+    compete_for_work(psql, env, connection, first, second)
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1201,6 +1226,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/batch_support.sql").read_text() + (ROOT / "test/sql/reload_complete_run.sql").read_text())
     check_dispatch_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_dispatch_fence.sql").read_text())
+    check_session_race(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_session_request.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
