@@ -462,6 +462,27 @@ pub fn tests() -> TestSuite {
       )
       |> or_fail_with("Expected the scoped store failure")
     }),
+    it("route different alert keys to one service subject", fn() {
+      // Arrange
+      let channel = alert_topic()
+      let opened = Alert("opened", "invoices")
+      let closed = Alert("closed", "invoices")
+      // Act
+      let first = deliver_alert(channel, opened, MessageId(max))
+      let second = deliver_alert(channel, closed, MessageId(nil))
+      // Assert
+      #(first, second)
+      |> should
+      |> be_equal(#(
+        Some(
+          Ok(Message(MessageId(max), "opened", Some("service/invoices"), opened)),
+        ),
+        Some(
+          Ok(Message(MessageId(nil), "closed", Some("service/invoices"), closed)),
+        ),
+      ))
+      |> or_fail_with("Two events must retain separate IDs and one subject")
+    }),
     it("preserve an alert identity and its independent routing facts", fn() {
       // Arrange
       let body = Alert("opened", "invoices")

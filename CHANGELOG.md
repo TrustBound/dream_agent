@@ -12,6 +12,8 @@
 
 ### Added
 
+- Follow a typed service alert from publication to recovery in the event-driven agents guide.
+
 - Queue each new ordinary ready run with its initial version in the admission transaction.
 
 - Verify combined feed order across competing child commits and a restart of the isolated PostgreSQL fixture.
