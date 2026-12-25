@@ -844,6 +844,40 @@ def check_competing_grants(psql, env, support):
     print("Verified both lock orders for stand-in withdrawal and a competing authority check")
 
 
+def check_standing_revocation(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        BEGIN;
+        SET LOCAL dream_agent.organization='red';
+    """
+    candidate = "agent_standing_candidate('red',pg_temp.id(63136),pg_temp.id(63100),pg_temp.id(63121))"
+    withdraw = """
+        WITH who AS (SELECT ROW('red','lee',NULL,'{}')::agent_respondent AS caller),
+        changed AS MATERIALIZED (
+          SELECT agent_revoke_rule(caller,pg_temp.id(63136),ROW(pg_current_xact_id(),caller,
+            pg_temp.id(63136),pg_temp.id(63140),'allow')::agent_rule_revocation_authority,
+            pg_temp.id(63141)) FROM who
+        ) SELECT count(*)=1 FROM changed;
+    """
+    # A reader protects the active marker. The waiting withdrawal rolls back.
+    compete_for_work(psql, env, connection, f"SELECT ({candidate}).granted_by='lee';",
+                     withdraw + " ROLLBACK;")
+    verify = f"SELECT pg_temp.verify(({candidate}).granted_by='lee','rollback retains the grant');"
+    subprocess.run(psql, input=connection + verify + " COMMIT;", text=True, env=env, check=True)
+
+    # Reverse the lock order. A blocked reader must not reuse its old snapshot.
+    revoked = f"SELECT pg_temp.verify({candidate} IS NULL,'the grant was withdrawn');"
+    compete_for_work(psql, env, connection, withdraw, revoked + " COMMIT;")
+    history = """
+        SELECT pg_temp.verify((SELECT count(*)=1 FROM agent_standing_rules s
+          JOIN agent_rule_revocations r ON (s.organization,s.id)=(r.organization,r.rule_id)
+          WHERE s.id=pg_temp.id(63136) AND r.event_key=pg_temp.id(63141)),
+          'the grant and its withdrawal remain attributable after reconnect');
+    """
+    subprocess.run(psql, input=connection + revoked + history + " COMMIT;", text=True, env=env, check=True)
+    print("Verified standing grant rollback and revocation in both lock orders")
+
+
 def check_competing_exits(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -1797,6 +1831,7 @@ def check_schema(psql, env):
     check_writer_revision(psql, env, revision)
     execute(revision + (ROOT / "test/sql/reload_revision.sql").read_text())
     check_competing_grants(psql, env, support)
+    check_standing_revocation(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
     check_competing_team_mail(psql, env, mail_support)

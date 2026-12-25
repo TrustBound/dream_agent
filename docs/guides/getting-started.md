@@ -7063,6 +7063,8 @@ pub fn approve_once(
 }
 ```
 
+Hold the active marker lock through the protected transaction. If use locks first, withdrawal waits for that transaction to finish. If withdrawal locks first and commits, the waiting lookup cannot reuse its earlier snapshot. After a rollback the grant remains eligible for fresh checks. A failed transaction provides no permission to act.
+
 ### Check a standing grant against current arguments <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/standing_match.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
