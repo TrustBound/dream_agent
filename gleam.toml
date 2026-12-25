@@ -19,7 +19,7 @@ extra_applications = ["crypto"]
 
 [dependencies]
 gleam_erlang = ">= 1.3.0 and < 2.0.0"
-dream_access = { git = "https://github.com/TrustBound/dream_access.git", ref = "ae5dde6ab64c8781dce7b4f77b7e91d4fb5598dc" }
+dream_access = { git = "https://github.com/TrustBound/dream_access.git", ref = "7a19b172c215c5cf0a1ff04406802a97d1111772" }
 dream_errors = ">= 2.0.0 and < 3.0.0"
 dream_uuid = ">= 1.0.0 and < 2.0.0"
 gleam_json = ">= 3.0.2 and < 4.0.0"

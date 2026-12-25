@@ -2,10 +2,10 @@
 
 import dream_access.{
   type Actor, type AuditRecord, type Principal, type Rules, Action, Actor, Allow,
-  Ask, AuditRecord, Deny, ForPerson, GrantId, InvalidScope, MatchedRule,
-  Principal, StandingInFor, Unmatched, add_approval, allow, anyone, ask,
-  authorize_action, create_agent_ref, deny, owner, permission, role, rules,
-  through,
+  Ask, AuditRecord, Combined, Deny, ForPerson, GrantId, InvalidScope,
+  MatchedRule, Outstanding, Principal, StandingInFor, Unmatched, add_approval,
+  allow, anyone, ask, authorize_action, create_agent_ref, deny, owner,
+  permission, role, rules, through,
 }
 import dream_agent/access.{type Operation, Dispatch, ReadConversation, ReadRuns}
 import dream_agent/access_test.{operations}
@@ -270,6 +270,54 @@ pub fn tests() -> TestSuite {
         "Expected the store to retain the owner permission check after live consent",
       )
     }),
+    it(
+      "preserve the two original reviews when the stand-in calls a helper",
+      fn() {
+        // Arrange
+        let first = create_agent_ref(nil)
+        let helper = create_agent_ref(max)
+        let actor = Actor(delegation().authority, [first, helper])
+        let personal = ask(answered_by: role("owner-review"))
+        let delegated = ask(answered_by: role("agent-review"))
+        let policy =
+          rules()
+          |> allow(anyone(), to: add_approval(permission(dispatch()), personal))
+          |> allow(
+            through(anyone(), first),
+            to: add_approval(permission(dispatch()), delegated),
+          )
+          |> allow(through(anyone(), helper), to: permission(dispatch()))
+        let store = create_store(Current(actor, "red", None, policy))
+        let required = Outstanding(personal, delegated)
+        let audit =
+          AuditRecord(
+            actor,
+            Action(dispatch(), "red", None),
+            Ask(required),
+            Combined(
+              MatchedRule(2, anyone(), []),
+              MatchedRule(1, through(anyone(), first), [first]),
+            ),
+          )
+
+        // Act
+        let actual = grant_trace(store, Ok(Some(consent_key())))
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Ok(ReviewRequired(required)), [
+            Loaded(dispatch(), "signed"),
+            Locked(consent_key()),
+            Recorded(audit),
+          ]),
+        )
+        |> or_fail_with(
+          "The helper must neither duplicate the personal review nor dispatch while review is pending",
+        )
+      },
+    ),
     it("check the original agent and deny an unauthorized helper", fn() {
       // Arrange
       let actor =

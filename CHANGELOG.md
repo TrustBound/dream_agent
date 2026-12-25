@@ -13,6 +13,7 @@
 ### Added
 
 - Check the exact live owner grant through `run_stand_in` before applying a managed operation.
+- Preserve the original review requirements and their audit sources when a stand-in calls another helper.
 
 - Recover failed required branches with `stop_failed_group` and pass the exact plan and sibling identities to the trusted cancellation transaction.
 - Drive a required group with `run_required_group`. Check recorded failures before scheduling, then revalidate the journal after the join.
