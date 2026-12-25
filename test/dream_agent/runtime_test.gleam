@@ -35,14 +35,19 @@ import dream_agent/outcome.{
   RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, TextOutput,
   WaitingForTask,
 }
+import dream_agent/protection.{add_text, create_secrets}
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/runtime.{
   type Activity, type DrainStore, type Isolation, type LiveAccess,
   type RegistryShutdown, type RestartPolicy, type Runtime, type RuntimeConfig,
   type RuntimeName, ApplyingFunction, CallingModel, DrainAuthority, DrainReceipt,
   DrainStore, Idle, Isolated, LiveAccess, LiveMetrics, MetricTimer,
-  RegistryShutdown, RestartPolicy, RunningTool, RuntimeConfig, Unsafe,
-  WaitingFor, run_with_activity,
+  RegistryShutdown, RestartPolicy, RunningTool, RuntimeConfig, TraceModel,
+  TraceTool, Unsafe, WaitingFor, run_with_activity,
+}
+import dream_agent/trace.{
+  type SpanDescription, AgentRun, CheckedContent, Exporter, ModelCall,
+  ToolExecution, build_span, create_trace, run_span,
 }
 import dream_agent/turn.{
   type Plan, NeedModel, Produced, apply_reply, create_reply, get_plan,
@@ -61,7 +66,7 @@ import gleam/erlang/process.{
   selector_receive_forever, self, send, spawn_unlinked,
 }
 import gleam/erlang/reference.{type Reference}
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/time/duration.{seconds}
 import gleam/time/timestamp.{add as advance, system_time}
 
@@ -84,6 +89,14 @@ import snippets/registered.{text_definition}
 import snippets/runtime_preflight.{runtime_preflight}
 import snippets/runtime_snapshot.{runtime_snapshot}
 import snippets/stop_selected.{stop_selected}
+
+import snippets/traced_activity.{traced_activity}
+
+type ActivityEvent {
+  StartedSpan(Option(String), SpanDescription, Option(String))
+  FinishedSpan(String, Bool)
+  EndOfSpans
+}
 
 type Selection =
   Result(Pin, Error(AgentError))
@@ -1141,6 +1154,131 @@ pub fn tests() -> TestSuite {
         "A dead worker must disappear without a final status write",
       )
     }),
+    it(
+      "trace live model work under its parent without exporting configured secrets",
+      fn() {
+        // Arrange
+        let runtime = live_runtime()
+        let log = new_subject()
+        let root = live_trace(log)
+        let model = Model("sensitive-host", "v-local", ModelOptions([]))
+
+        // Act
+        let result =
+          run_span(root, AgentRun("lead"), content: None, work: fn(parent) {
+            use _ <- traced_activity(
+              live_run("lab"),
+              runtime,
+              parent,
+              TraceModel(model),
+            )
+            let assert Ok(Applied([item])) = inspect_workers(runtime, "lab")
+            Ok(#(item.doing, "private reply"))
+          })
+        let actual = #(
+          result,
+          activity_events(log),
+          inspect_workers(runtime, "lab"),
+        )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok(#(CallingModel("[secret]-host", "v-local"), "private reply")),
+          [
+            StartedSpan(None, build_span(AgentRun("lead")), None),
+            StartedSpan(
+              Some("invoke_agent lead"),
+              build_span(
+                ModelCall(Model("[secret]-host", "v-[secret]", ModelOptions([]))),
+              ),
+              None,
+            ),
+            FinishedSpan("chat v-[secret]", True),
+            FinishedSpan("invoke_agent lead", True),
+          ],
+          Ok(Applied([])),
+        ))
+        |> or_fail_with(
+          "Expected runtime and trace filters to protect the complete model span",
+        )
+      },
+    ),
+    it(
+      "pass a live tool span to a helper and preserve the private failure",
+      fn() {
+        // Arrange
+        let runtime = live_runtime()
+        let log = new_subject()
+        let failure = problem(RunFinished(Completed(TextOutput("private"))))
+
+        // Act
+        let result =
+          traced_activity(
+            live_run("lab"),
+            runtime,
+            live_trace(log),
+            TraceTool("sensitive-tool", "private-call"),
+            fn(parent) {
+              let assert Ok(Applied([item])) = inspect_workers(runtime, "lab")
+              let assert RunningTool("[secret]-tool", "private-call") =
+                item.doing
+              use _ <- run_span(parent, AgentRun("helper"), content: None)
+              Error(failure)
+            },
+          )
+        let actual = #(
+          result,
+          activity_events(log),
+          inspect_workers(runtime, "lab"),
+        )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Error(failure),
+          [
+            StartedSpan(None, build_span(ToolExecution("[secret]-tool")), None),
+            StartedSpan(
+              Some("execute_tool [secret]-tool"),
+              build_span(AgentRun("helper")),
+              None,
+            ),
+            FinishedSpan("invoke_agent helper", False),
+            FinishedSpan("execute_tool [secret]-tool", False),
+          ],
+          Ok(Applied([])),
+        ))
+        |> or_fail_with(
+          "Only the local registry should see the call ID and only the caller should see the error",
+        )
+      },
+    ),
+    it("open no span when the runtime refuses activity", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let log = new_subject()
+      let assert Ok(Nil) = stop_selected(runtime)
+
+      // Act
+      let result =
+        traced_activity(
+          live_run("lab"),
+          runtime,
+          live_trace(log),
+          TraceTool("read", "call"),
+          fn(_) { panic },
+        )
+      let actual = #(result, activity_events(log))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Error(problem(RuntimeNotFound)), []))
+      |> or_fail_with("A stopped runtime cannot start traced work")
+    }),
     it("protect the path and both model labels", fn() {
       // Arrange
       let runtime = live_runtime()
@@ -1557,6 +1695,34 @@ fn access(organization: String) -> LiveAccess(ManagedAuthority) {
 
 fn inspect_workers(runtime: Runtime(Nil), organization: String) {
   observe_workers(runtime, access(organization), operator(organization))
+}
+
+fn live_trace(log: Subject(ActivityEvent)) {
+  let exporter =
+    Exporter(
+      fn(parent, span, text) {
+        send(log, StartedSpan(parent, span, text))
+        span.name
+      },
+      fn(name, ok) { send(log, FinishedSpan(name, ok)) },
+    )
+  create_trace(
+    exporter,
+    secrets: add_text(create_secrets(), "local"),
+    capture: CheckedContent,
+  )
+}
+
+fn activity_events(log: Subject(ActivityEvent)) {
+  send(log, EndOfSpans)
+  read_spans(log)
+}
+
+fn read_spans(log: Subject(ActivityEvent)) -> List(ActivityEvent) {
+  case receive_forever(log) {
+    EndOfSpans -> []
+    item -> [item, ..read_spans(log)]
+  }
 }
 
 fn read_activity(runtime: Runtime(Nil), activity: Activity) {

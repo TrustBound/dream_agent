@@ -238,6 +238,7 @@
 - Read streamed Anthropic text and tool replies with explicit stop reasons and cumulative usage.
 - Encode streamed Anthropic Messages requests with typed tool definitions and correlated observations.
 - Build versioned OpenTelemetry span descriptions for agent runs, model calls and tools.
+- Use `run_traced_activity` to register live model and tool work and carry its protected child span into helpers.
 - Rebuild model history for the current audience and keep the origin of each permitted part.
 - Store topic codec versions, publication and delivery identities, subject mappings and the active agent during handoff.
 - Read incremental provider events across byte boundaries and reject incomplete responses.
