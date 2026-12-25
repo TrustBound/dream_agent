@@ -3973,6 +3973,8 @@ Use `apply_run_control` with an authorized snapshot and a transaction-scoped `Co
 
 The writer must bind approval to the exact operation, version and details. Recheck authority, lease generation and ownership at the write. Use `agent_control_run` with removable reason content for cancellation or an authorized reconstructed transcript for resume. Cancel descendants first in the same transaction. Roll back on error. Commit before returning a new snapshot to observers or stopping workers for the cancelled version. Re-read on uncertain commit. Resume returns a cancelled run to `Ready` for separate admission and preserves its goal assessment.
 
+The storage check exercises this boundary across three independent VMs. The first commits a cancellation. The second submits the earlier snapshot and rolls back before the writer runs. The third resumes the cancelled version. A fresh connection checks both audit records and the ready state. The fixture uses a fixed principal and policy for this scenario. A real adapter must load current permissions and transcript sources in the transaction.
+
 ### Apply a change to a checked run snapshot <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_control.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

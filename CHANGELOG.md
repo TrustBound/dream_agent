@@ -10,6 +10,8 @@
 
 ### Added
 
+- Verify cancellation, stale snapshot rejection and explicit resume across independent VMs and PostgreSQL connections.
+
 - Apply authorized cancellation and explicit resume through `apply_run_control`.
 
 - Document and verify fresh VM recovery after interruption during model settlement.
