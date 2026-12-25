@@ -1,28 +1,203 @@
 //// Exercise typed topic contracts through the public API.
 
-import dream_access.{create_agent_ref}
+import dream_access.{type Principal, Principal, create_agent_ref}
 import dream_agent/agent.{type Agent, agent, create_binding}
-import dream_agent/error.{AgentError}
-import dream_agent/failure.{Field, MissingField, SchemaFault}
-import dream_agent/identity.{DefinitionVersion}
-import dream_agent/outcome.{AnswerInvalid, DefinitionUnavailable}
-import dream_agent/topic.{
-  Message, MessageId, Named, Publication, build_message, deserialize_publication,
-  get_source, serialize_publication, set_message_key, set_message_subject,
+import dream_agent/error.{type AgentError, AgentError}
+import dream_agent/execution.{
+  type WindowMode, FixedWindow, PublicationWriter, SlidingWindow,
 }
-import dream_errors.{Failed, Invalid}
+import dream_agent/failure.{
+  Field, InvalidPublicationWindow, MissingField, SchemaFault,
+}
+import dream_agent/identity.{DefinitionVersion}
+import dream_agent/outcome.{AnswerInvalid, ConfigInvalid, DefinitionUnavailable}
+import dream_agent/topic.{
+  type MessageId, type Publication, Message, MessageId, Named, Publication,
+  build_message, deserialize_publication, get_source, serialize_publication,
+  set_message_key, set_message_subject,
+}
+import dream_errors.{type Error, Failed, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, nil, to_string}
 import gleam/option.{None, Some}
+import gleam/time/duration.{nanoseconds, seconds}
 import snippets/alert_topic.{Alert, alert_topic}
 import snippets/completion_channel.{completion_channel}
 import snippets/deliver_alert.{deliver_alert}
 import snippets/text_channel.{text_channel}
+import snippets/windowed_message.{submit_event}
 
 pub fn tests() -> TestSuite {
   describe("Typed message topics", [
+    it(
+      "pass the exact fixed window and return the previous message identity",
+      fn() {
+        // Arrange
+        let actor = Principal("lee", "red", [])
+        let writer =
+          PublicationWriter(
+            #(FixedWindow, 1_000_000_000),
+            MessageId(max),
+            commit_event,
+          )
+        // Act
+        let actual =
+          submit_event(
+            Alert("opened", "invoices"),
+            alert_topic(),
+            writer,
+            actor,
+            FixedWindow,
+            seconds(1),
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(MessageId(nil)))
+        |> or_fail_with("Expected the original ID from the authorized writer")
+      },
+    ),
+    it(
+      "pass the exact sliding window and return the previous message identity",
+      fn() {
+        // Arrange
+        let actor = Principal("lee", "red", [])
+        let writer =
+          PublicationWriter(#(SlidingWindow, 1), MessageId(max), commit_event)
+        // Act
+        let actual =
+          submit_event(
+            Alert("opened", "invoices"),
+            alert_topic(),
+            writer,
+            actor,
+            SlidingWindow,
+            nanoseconds(1),
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(MessageId(nil)))
+        |> or_fail_with("Expected the original ID from the authorized writer")
+      },
+    ),
+    it("reject a zero publication window before saving", fn() {
+      // Arrange
+      let actor = Principal("lee", "red", [])
+      let writer =
+        PublicationWriter(#(FixedWindow, 1), MessageId(max), commit_event)
+      let window = seconds(0)
+      // Act
+      let actual =
+        submit_event(
+          Alert("opened", "invoices"),
+          alert_topic(),
+          writer,
+          actor,
+          FixedWindow,
+          window,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Publication window must be positive",
+          AgentError(
+            None,
+            None,
+            ConfigInvalid(InvalidPublicationWindow(window)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected validation before calling the writer")
+    }),
+    it("reject a negative publication window before saving", fn() {
+      // Arrange
+      let actor = Principal("lee", "red", [])
+      let writer =
+        PublicationWriter(#(FixedWindow, 1), MessageId(max), commit_event)
+      let window = nanoseconds(-1)
+      // Act
+      let actual =
+        submit_event(
+          Alert("opened", "invoices"),
+          alert_topic(),
+          writer,
+          actor,
+          FixedWindow,
+          window,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Publication window must be positive",
+          AgentError(
+            None,
+            None,
+            ConfigInvalid(InvalidPublicationWindow(window)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected validation before calling the writer")
+    }),
+    it("reserve completion topics for their managed producer", fn() {
+      // Arrange
+      let subject: Agent(Nil, String, String) = agent(name: "notes")
+      let channel =
+        completion_channel(create_binding(
+          subject,
+          reference: create_agent_ref(nil),
+        ))
+      let writer =
+        PublicationWriter(#(FixedWindow, 1), MessageId(max), commit_event)
+      // Act
+      let actual =
+        submit_event(
+          "event",
+          channel,
+          writer,
+          Principal("lee", "red", []),
+          FixedWindow,
+          nanoseconds(1),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Definition unavailable",
+          AgentError(None, None, DefinitionUnavailable),
+        )),
+      )
+      |> or_fail_with("Expected no direct publication for a completion topic")
+    }),
+    it("preserve a refused write without returning the proposed ID", fn() {
+      // Arrange
+      let writer =
+        PublicationWriter(#(FixedWindow, 1), MessageId(max), commit_event)
+      // Act
+      let actual =
+        submit_event(
+          Alert("opened", "invoices"),
+          alert_topic(),
+          writer,
+          Principal("lee", "other", []),
+          FixedWindow,
+          nanoseconds(1),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed("Refused", AgentError(None, None, DefinitionUnavailable))),
+      )
+      |> or_fail_with("Expected the scoped store failure")
+    }),
     it("preserve an alert identity and its independent routing facts", fn() {
       // Arrange
       let body = Alert("opened", "invoices")
@@ -234,4 +409,30 @@ pub fn tests() -> TestSuite {
 
 fn unexpected(_text: String) -> String {
   panic as "Stored publications already have their routing facts"
+}
+
+fn commit_event(
+  expected: #(WindowMode, Int),
+  who: Principal,
+  publication: Publication,
+  mode: WindowMode,
+  ns: Int,
+) -> Result(MessageId, Error(AgentError)) {
+  let event =
+    Publication(
+      "alert.fired",
+      DefinitionVersion("v1"),
+      MessageId(max),
+      "opened",
+      Some("service/invoices"),
+      "{\"id\":\"opened\",\"service\":\"invoices\"}",
+    )
+  case
+    #(expected, who, publication)
+    == #(#(mode, ns), Principal("lee", "red", []), event)
+  {
+    True -> Ok(MessageId(nil))
+    False ->
+      Error(Failed("Refused", AgentError(None, None, DefinitionUnavailable)))
+  }
 }

@@ -7124,3 +7124,33 @@ pub fn request_summary(
   serialize_compaction(view, prepare, delivery:, schema:)
 }
 ```
+
+Configure each publisher with a positive duration and a mode. `FixedWindow` measures from acceptance. `SlidingWindow` moves the deadline on every duplicate. The exact deadline starts a new window. Use a fresh key for a distinct intentional event and preserve that key across attempts. Without a key extractor the proposed message ID supplies the key, so the trusted writer must reuse it across attempts of the same intent.
+
+After verifying current publishing authority, call `agent_publish_in_window` from migration 64 in the protected transaction. Pass the exact duration in nanoseconds. PostgreSQL observes time at its native clock resolution and compares without rounding the duration. The returned ID identifies the accepted message. A duplicate adds no delivery or wake. Commit before returning the ID. Completion topics use the producing agent's pinned result path.
+
+### Publish with a fixed or sliding window <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/windowed_message.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{
+  type PublicationWriter, type WindowMode, create_publisher, save_publication,
+}
+import dream_agent/topic.{type MessageId, type Topic}
+import dream_errors.{type Error}
+import gleam/result.{try}
+import gleam/time/duration.{type Duration}
+
+pub fn submit_event(
+  value: value,
+  channel: Topic(value),
+  writer: PublicationWriter(connection),
+  actor: Principal,
+  policy: WindowMode,
+  window: Duration,
+) -> Result(MessageId, Error(AgentError)) {
+  use publisher <- try(create_publisher(writer, mode: policy, duration: window))
+  save_publication(value, publisher, by: actor, to: channel)
+}
+```

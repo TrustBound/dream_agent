@@ -1063,15 +1063,10 @@ def check_publication_race(psql, env, support):
         SET ROLE fixture_writer;
         SET dream_agent.organization='red';
         CREATE FUNCTION pg_temp.publish_once(candidate integer) RETURNS uuid LANGUAGE plpgsql AS $$
-        DECLARE existing uuid;
         BEGIN
-          PERFORM agent_lock_publication('red','orders','concurrent');
-          SELECT (SELECT id FROM agent_topic_messages
-            WHERE organization='red' AND topic='orders' AND message_key='concurrent'
-              AND status='accepted') INTO existing;
-          RETURN agent_save_publication('red','orders','concurrent',existing,pg_temp.id(candidate),
-            'v1',NULL,pg_temp.id(33003),pg_temp.id(33004),NULL,
-            ARRAY[ROW(pg_temp.id(candidate+1),pg_temp.id(33007),NULL)::agent_delivery_target]);
+          RETURN agent_publish_in_window('red','orders','concurrent','sliding',3600000000000,
+            pg_temp.id(candidate),'v1',NULL,pg_temp.id(33003),pg_temp.id(33004),NULL,
+            ARRAY[ROW(pg_temp.id(candidate+1),pg_temp.id(33007),NULL,pg_temp.id(candidate+2))::agent_ordered_delivery]);
         END
         $$;
     """
