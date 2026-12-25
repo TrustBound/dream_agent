@@ -4741,6 +4741,35 @@ pub fn proxy_request(
 }
 ```
 
+For a text request with a placeholder, return a `MaskedRoute` from trusted preparation. Bind the field to a configured credential name and canonical destination. Keep the resolver outside the job. Recheck the current run and credential authority inside the resolver. A different host needs its own binding even if the network policy allows it.
+
+The callback receives the prepared destination and value separately. Inject the value only into the bound field over a verified connection. Never log it or pass it to a redirect. The adapter removes literal echoes and rejects redirect locations containing the secret. The transport must screen transformed or encoded data before returning it. Resolver and dispatch exceptions become reason-free private failures so their argument lists cannot escape.
+
+### Bind proxy credentials to a host <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/masked_proxy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/egress.{
+  type Destination, type MaskedRoute, type Reply, create_masked_transport,
+  create_proxy, run_request,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/failure.{type SandboxFailure}
+import dream_agent/sandbox.{type Scope}
+import dream_errors.{type Error}
+
+pub fn masked_proxy(
+  scope: Scope,
+  hosts: List(String),
+  request: String,
+  prepare: fn(Scope, String) ->
+    Result(Destination(MaskedRoute(route)), SandboxFailure),
+) -> Result(Reply(String, String), Error(AgentError)) {
+  let transport = create_masked_transport(prepare)
+  let proxy = create_proxy(scope, domains: hosts, transport:)
+  run_request(proxy, request)
+}
+```
+
 ### Attach a remote workspace to a run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/remote_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
