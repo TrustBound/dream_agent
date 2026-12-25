@@ -1563,6 +1563,72 @@ def check_work_race(psql, env, support):
     return transaction
 
 
+def check_missed_wake_race(psql, env, support):
+    _, discovery = subprocess.check_output(
+        ["gleam", "run", "-m", "wakeup_fixture"], cwd=ROOT, env=env, text=True
+    ).splitlines()
+
+    def execute(sql):
+        subprocess.run(psql, env=env, text=True, check=True, input=support + sql.replace(":discovery", discovery))
+
+    # No listener at acceptance. A busy slot cannot consume the trigger.
+    execute((ROOT / "test/sql/accept_wake_race.sql").read_text())
+    execute("""
+        SET ROLE agent_runtime;
+        SET dream_agent.scope='runtime';
+        CREATE FUNCTION pg_temp.reserve(worker integer, slot integer, reservation integer)
+        RETURNS boolean LANGUAGE sql AS $$
+          SELECT agent_reserve_slot('red',pg_temp.id(worker),pg_temp.id(slot),pg_temp.id(reservation),
+            pg_temp.id(89502),pg_temp.id(89500))
+        $$;
+        SELECT pg_temp.verify(pg_temp.reserve(89520,89511,89521),'slot occupied');
+        SELECT pg_temp.verify(NOT pg_temp.reserve(89510,89511,89512),'no capacity');
+        SELECT pg_temp.verify(EXISTS(SELECT FROM (:discovery) w WHERE trigger_id=pg_temp.id(89502)),
+          'accepted trigger survived the missed signal and busy slot');
+        SELECT pg_temp.verify(agent_release_slot('red',pg_temp.id(89520),pg_temp.id(89521)),'return slot');
+        SELECT pg_temp.verify(pg_temp.reserve(89510,89511,89512) AND pg_temp.reserve(89513,89514,89515),
+          'independent reservations');
+    """)
+    connection = support + """
+        SET ROLE agent_runtime;
+        SET dream_agent.scope='runtime';
+        CREATE FUNCTION pg_temp.claim_start(server integer, reservation integer)
+        RETURNS agent_wakeups LANGUAGE sql AS $$
+          SELECT agent_claim_reserved_work(ROW(pg_current_xact_id(),'red',pg_temp.id(server),
+            pg_temp.id(89500),pg_temp.id(89502),pg_temp.id(89500),pg_temp.id(89502),0,
+            pg_temp.id(reservation),true)::agent_work_admission,9007199254740993)
+        $$;
+    """
+    options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with subprocess.Popen(psql, **options) as first, subprocess.Popen(psql, **options) as other:
+        try:
+            if read_session(first, connection + "BEGIN; SELECT (pg_temp.claim_start(89510,89512)).claimed_generation=1;") != "t":
+                raise SystemExit("Missing start claim")
+            if read_session(other, connection + "SELECT pg_temp.claim_start(89513,89515) IS NULL;") != "t":
+                raise SystemExit("Competing claim advanced")
+            if read_session(first, "COMMIT; SELECT 1;") != "1":
+                raise SystemExit("Claim did not commit")
+        finally:
+            first.stdin.close()
+            other.stdin.close()
+        if first.wait() or other.wait():
+            raise SystemExit("Start claimant failed")
+    execute("""
+        BEGIN;
+        SET LOCAL ROLE agent_runtime;
+        SET LOCAL dream_agent.scope='runtime';
+        SELECT pg_temp.verify(agent_release_slot('red',pg_temp.id(89513),pg_temp.id(89515)),'return losing slot');
+        SELECT pg_temp.verify((agent_start_reserved_run(
+          ROW(claimed_in,organization,worker,target_id,trigger_id,target_id,trigger_id,0,capacity_ref,true),
+          ROW(pg_current_xact_id(),organization,worker,target_id,trigger_id,target_id,trigger_id,1,capacity_ref,true),
+          pg_temp.id(89516))).status='running','consume exactly the winning wake')
+          FROM agent_capacity_reservations WHERE capacity_ref=pg_temp.id(89512);
+        COMMIT;
+    """)
+    execute((ROOT / "test/sql/inspect_wake_race.sql").read_text())
+    print("Verified one accepted wake, one winning disposition and no dormant dispatch")
+
+
 def check_budget_race(psql, env, support):
     takeover = support + """
         SET ROLE fixture_writer;
@@ -2291,6 +2357,7 @@ def check_schema(psql, env, restart):
     execute(support + (ROOT / "test/sql/reload_dispatch_fence.sql").read_text())
     check_session_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_session_request.sql").read_text())
+    check_missed_wake_race(psql, env, support)
     check_park_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_park_tree.sql").read_text())
     check_slot_race(psql, env, support)

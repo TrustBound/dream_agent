@@ -12,6 +12,8 @@
 
 ### Added
 
+- Exercise missed signals and competing reservations against an unrelated parked tree.
+
 - Verify committed wait choices across a pause, takeover and successful completion.
 
 - Test the recovery of a reserved wake after a lost reply and a database restart.

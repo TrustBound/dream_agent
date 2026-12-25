@@ -7965,3 +7965,7 @@ On capacity return, scan again. Recheck current eligibility and reserve a fresh 
 ## Observe a pause followed by completion
 
 Pass the accepted run version and the caller’s choice to `agent_observe_run` on each authorized read. Suppose one server commits a pause and another resumes and completes the run before the caller receives a hint. From the original version, `OnPauseOrFinish` returns the pause and `OnFinish` returns the successful finish. The same choices apply on the original server and after reconnect. Recheck access separately before loading output.
+
+## Check a missed signal under contention
+
+After a missed hint, read the original trigger and target. If capacity is occupied, leave them pending. When two workers hold different slots for that target, only one can commit the claim. Return the losing reservation after a confirmed miss. Verify one receipt and a consumed wake under the winning generation. A separate parked tree without an eligible trigger keeps its original version and ownership state.
