@@ -7785,3 +7785,9 @@ pub fn get_slots(shape: Shape) -> Int {
 ```
 
 Tree capacity must be positive. Omit the override to inherit the configured count. Store the checked count as a JSON number and revalidate it when loading a run. The counting mode remains independent.
+
+## Recovering a subscriber run
+
+Use migration 78 for ordered topic deliveries. In a protected runtime transaction resolve and lock the subscriber's subject mapping or allocate a fresh session for a message without a subject. Bind the pending delivery to that session. Verify the active subscription, actor, definition and current permissions through commit. Supply those checked facts to `agent_start_delivery`. The database checks the exact delivery and session. It cannot authenticate an assertion from an untrusted caller.
+
+A busy session or an earlier unprocessed input in the applicable order leaves the wake ready and returns SQL NULL. On success the original wake records its binding. A separate ready wake names the new root run. A lost acknowledgement can be reconciled with the same delivery and session under current authorization. The original run ID is returned even when the proposed run ID changes. Claim the runnable wake separately through `agent_claim_eligible_work` with current capacity and authority. A binding is never permission to perform a tool effect.

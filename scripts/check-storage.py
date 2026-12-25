@@ -1491,6 +1491,58 @@ def check_remote_wait(psql, env, support):
     subprocess.run(psql, input=connection + finish, env=env, text=True, check=True)
 
 
+def check_delivery_binding(psql, env, support):
+    connection = support + """
+        SET ROLE agent_runtime;
+        CREATE FUNCTION pg_temp.launch(worker integer,candidate integer) RETURNS uuid LANGUAGE sql AS $$
+          SELECT agent_start_delivery(ROW(pg_current_xact_id(),true,pg_temp.id(worker),'red',pg_temp.id(79001),
+            pg_temp.id(79004),pg_temp.id(79005),pg_temp.id(79000),pg_temp.id(candidate),pg_temp.id(candidate+1),
+            'v1','receiver','lee',ARRAY['member'],'{}','explicit')::agent_delivery_start)
+        $$;
+        BEGIN;
+        DO $$ BEGIN PERFORM agent_use_runtime_scope(); END $$;
+    """
+    # Closing a connection without commit must release both the lock and provisional run.
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + """
+        SELECT pg_temp.verify(pg_temp.launch(79010,79011)=pg_temp.id(79011),'claim before disconnect');
+    """)
+    first = "SELECT pg_temp.launch(79020,79021)=pg_temp.id(79021);"
+    second = "SELECT pg_temp.verify(pg_temp.launch(79030,79031)=pg_temp.id(79021),'one binding'); COMMIT;"
+    compete_for_work(psql, env, connection, first, second)
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + """
+        SELECT pg_temp.verify(pg_temp.launch(79040,79041)=pg_temp.id(79021),'recover lost acknowledgement');
+        SELECT pg_temp.verify((SELECT count(*)=1 AND bool_and(id=pg_temp.id(79021))
+            FROM agent_runs WHERE caused_by_message=pg_temp.id(79001))
+          AND (SELECT count(*)=1 FROM agent_input_processing WHERE session_id=pg_temp.id(79000))
+          AND (SELECT disposition='bound' AND root_run_id=pg_temp.id(79021) FROM agent_wakeups
+            WHERE trigger_id=pg_temp.id(79001) AND target_id=pg_temp.id(79004))
+          AND (SELECT count(*)=1 AND bool_and(disposition='ready' AND target_id=pg_temp.id(79021))
+            FROM agent_wakeups WHERE trigger_id=pg_temp.id(79004)), 'one processing receipt and runnable wake');
+        COMMIT;
+    """)
+    def claim(server, generation):
+        return f"""
+            SELECT pg_temp.verify((agent_claim_eligible_work(ROW(pg_current_xact_id(),'red',pg_temp.id({server}),
+              pg_temp.id(79021),pg_temp.id(79004),pg_temp.id(79021),pg_temp.id(79022),{generation},
+              pg_temp.id({server}+1),true)::agent_work_admission,9007199254740993)).claimed_generation={generation}+1,
+              'claim the committed delivery run');
+        """
+
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + claim(79050, 0) + "COMMIT;")
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + """
+        UPDATE agent_run_trees SET lease_until=clock_timestamp() WHERE root_run_id=pg_temp.id(79021);
+        COMMIT;
+    """)
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + claim(79060, 1) + """
+        SELECT pg_temp.verify(pg_temp.launch(79060,79062)=pg_temp.id(79021),'takeover returns original run');
+        SELECT pg_temp.reject($q$SELECT agent_lock_worker('red',pg_temp.id(79021),pg_temp.id(79050),1)$q$,'55000');
+        SELECT pg_temp.verify((SELECT count(*)=2 AND count(DISTINCT target_id)=1
+          FROM agent_work_receipts WHERE trigger_id=pg_temp.id(79004)), 'both generations name one run');
+        COMMIT;
+    """)
+    print("Verified one delivery run across disconnect, competing dispatchers and takeover")
+
+
 def check_delivery_order(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -2004,6 +2056,7 @@ def check_schema(psql, env):
     check_remote_wait(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_wait_history.sql").read_text())
     check_delivery_order(psql, env, support)
+    check_delivery_binding(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_delivery_order.sql").read_text())
     check_review_feedback(psql, env, support)
     check_feedback_driver(psql, env, support)
