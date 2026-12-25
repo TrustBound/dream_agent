@@ -1771,9 +1771,24 @@ def check_schema(psql, env):
     print("PostgreSQL migrations applied, reversed and reapplied successfully")
 
 
+def configure_fixture_logging(env):
+    # Every VM uses stdout as a protocol channel. Keep OTP diagnostics
+    # visible on stderr, including reports emitted before main starts.
+    flags = "-kernel logger [{handler,default,logger_std_h,#{config=>#{type=>standard_error}}}]"
+    env["ERL_AFLAGS"] = (env.get("ERL_AFLAGS", "") + " " + flags).strip()
+    probe = subprocess.run(
+        ["erl", "-noshell", "-eval",
+         'logger:notice("fixture diagnostic"),io:format("target~n"),init:stop().'],
+        env=env, text=True, capture_output=True, check=True,
+    )
+    if probe.stdout != "target\n" or "fixture diagnostic" not in probe.stderr:
+        raise SystemExit(f"Expected separate VM diagnostics, got {probe.stdout!r}, {probe.stderr!r}")
+
+
 def main():
     tools = server_tools()
     env = {name: value for name, value in os.environ.items() if not name.startswith("PG")}
+    configure_fixture_logging(env)
     subprocess.run([tools / "postgres", "--version"], env=env, check=True)
     # The fresh server has no network listener. Its socket is inside a directory
     # private to this process's user. Never use an application connection.
