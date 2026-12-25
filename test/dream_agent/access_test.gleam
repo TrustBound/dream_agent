@@ -36,6 +36,7 @@ import snippets/echo_tool.{echo_tool}
 import snippets/memory_predicate.{memory_predicate}
 import snippets/publication_access.{publication_access}
 import snippets/registered_tool.{inspect_tool, register_tool}
+import snippets/skill_tools.{skill_tools}
 import snippets/text_channel.{text_channel}
 import snippets/tool_access.{tool_access}
 
@@ -185,6 +186,93 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "The trusted registration keeps its authority after a rename",
       )
+    }),
+    it(
+      "keep skill bindings in offered order despite repeated declarations",
+      fn() {
+        // Arrange
+        let first = register_tool(echo_tool(), nil)
+        let second = register_tool(echo_tool(), max)
+
+        let selected = [
+          create_tool_ref(max),
+          create_tool_ref(nil),
+          create_tool_ref(max),
+        ]
+        // Act
+        let actual =
+          skill_tools([first, second], selected)
+          |> map(fn(binding) { inspect_tool(binding).0 })
+        // Assert
+        actual
+        |> should
+        |> be_equal([nil, max])
+        |> or_fail_with(
+          "Expected to keep skill bindings in offered order despite repeated declarations",
+        )
+      },
+    ),
+    it("exclude a same-name replacement from a skill", fn() {
+      // Arrange
+      let second = register_tool(echo_tool(), max)
+
+      let selected = [create_tool_ref(nil)]
+      // Act
+      let actual =
+        skill_tools([second], selected)
+        |> map(fn(binding) { inspect_tool(binding).0 })
+      // Assert
+      actual
+      |> should
+      |> be_equal([])
+      |> or_fail_with(
+        "Expected to exclude a same-name replacement from a skill",
+      )
+    }),
+    it("omit a requested tool missing from the current offer", fn() {
+      // Arrange
+      let first = register_tool(echo_tool(), nil)
+
+      let selected = [create_tool_ref(nil), create_tool_ref(max)]
+      // Act
+      let actual =
+        skill_tools([first], selected)
+        |> map(fn(binding) { inspect_tool(binding).0 })
+      // Assert
+      actual
+      |> should
+      |> be_equal([nil])
+      |> or_fail_with(
+        "Expected to omit a requested tool missing from the current offer",
+      )
+    }),
+    it("offer no skill tools for an empty selection", fn() {
+      // Arrange
+      let first = register_tool(echo_tool(), nil)
+
+      let selected = []
+      // Act
+      let actual =
+        skill_tools([first], selected)
+        |> map(fn(binding) { inspect_tool(binding).0 })
+      // Assert
+      actual
+      |> should
+      |> be_equal([])
+      |> or_fail_with("Expected to offer no skill tools for an empty selection")
+    }),
+    it("require permission even for a selected skill tool", fn() {
+      // Arrange
+      let offered = register_tool(echo_tool(), max)
+      let policy = permit(CallTool(create_tool_ref(nil)))
+      let assert [binding] = skill_tools([offered], [create_tool_ref(max)])
+      // Act
+      let actual = tool_access(binding, policy, person(), "studio")
+      // Assert
+      actual
+      |> should
+      |> be_equal(unmatched())
+      |> or_fail_with("A skill must not grant a call")
     }),
     it("refuse a replacement with the same model name and schema", fn() {
       // Arrange
