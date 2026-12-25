@@ -3103,19 +3103,26 @@ Read the original terms from each exposure during recovery. A later budget edit 
 ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
+import dream_agent/config.{create_agent_capacity}
+import dream_agent/error.{type AgentError}
 import dream_agent/limit.{
   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
   set_max_depth, set_max_turns,
 }
+import dream_errors.{type Error}
+import gleam/result.{try}
 
 pub fn run_shape(
   depth depth: Int,
   agents agents: Int,
   turns turns: Int,
-) -> Shape {
+) -> Result(Shape, Error(AgentError)) {
+  use capacity <- try(create_agent_capacity(agents))
   let defaults =
-    create_limits() |> set_max_depth(depth) |> set_max_concurrent_agents(agents)
-  create_limits() |> set_max_turns(turns) |> apply_limits(defaults)
+    create_limits()
+    |> set_max_depth(depth)
+    |> set_max_concurrent_agents(capacity)
+  Ok(create_limits() |> set_max_turns(turns) |> apply_limits(defaults))
 }
 ```
 
@@ -7768,3 +7775,15 @@ pub fn partial_agents(
 ```
 
 Choose `AtLeast(count)` for a positive minimum within the group or `BestEffort` when all branches may fail. Store the complete plan including each partial position. A changed policy must fail recovery at the original key. Join unfinished siblings even when the minimum has been reached. Preserve failures privately and return successful results in assignment order. The driver asks the trusted stop writer to close an impossible group before scheduling or on return. During live work the scheduler must also check feasibility at each failure and fence new admissions under the tree lock.
+
+### Read a checked slot count <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/agent_capacity.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/limit.{type Shape, get_agent_capacity}
+
+pub fn get_slots(shape: Shape) -> Int {
+  get_agent_capacity(shape.concurrent_agents)
+}
+```
+
+Tree capacity must be positive. Omit the override to inherit the configured count. Store the checked count as a JSON number and revalidate it when loading a run. The counting mode remains independent.

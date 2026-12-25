@@ -172,6 +172,8 @@ pub type ConfigFault {
   InvalidRestartCount(value: Int)
   /// The requested minimum is outside the assigned group's positive range.
   InvalidSuccessCount(count: Int, agents: Int)
+  /// A run tree must admit at least its lead.
+  InvalidAgentCapacity(value: Int)
   /// The built-in batch runner requires positive read capacity.
   InvalidReadCapacity(value: Int)
   /// The restart period in seconds must be positive.

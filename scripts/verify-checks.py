@@ -56,12 +56,22 @@ def check_schedule_forms(copy):
                       ["Type mismatch", "String", "Int"], imports)
 
 
+def check_agent_capacity(copy):
+    expect_type_error(copy, "raw capacity in a limits override",
+                      "limit.set_max_concurrent_agents(limit.create_limits(), 0)",
+                      ["Type mismatch", "AgentCapacity", "Int"], "import dream_agent/limit")
+    expect_type_error(copy, "raw capacity in a resolved shape",
+                      "limit.Shape(3, 0, 50, limit.CountExecuting)",
+                      ["Type mismatch", "AgentCapacity", "Int"], "import dream_agent/limit")
+
+
 def main():
     package = tomllib.loads(Path("gleam.toml").read_text())["name"]
     with tempfile.TemporaryDirectory() as directory:
         copy = Path(directory) / package
         shutil.copytree(".", copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
         check_schedule_forms(copy)
+        check_agent_capacity(copy)
         guide = copy / "build/dev/docs" / package / "guides/index.html"
         rendered = guide.read_text()
         guide.write_text(rendered.replace("</body>", (

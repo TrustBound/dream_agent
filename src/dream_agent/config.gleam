@@ -11,6 +11,7 @@ import dream_agent/compaction.{validate_compactions}
 import dream_agent/error.{type AgentError}
 import dream_agent/failure.{
   DuplicateAgentName, DuplicateProvider, DuplicateReviewPolicy,
+  InvalidAgentCapacity,
 }
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
@@ -20,8 +21,9 @@ import dream_agent/internal/agent/stages.{
 }
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/limit.{
-  type Budget, type InheritedBudget, type Limits, type ResolvedControls,
-  ResolvedControls, apply_limits, create_limits,
+  type AgentCapacity, type Budget, type InheritedBudget, type Limits,
+  type ResolvedControls, ResolvedControls, apply_limits, create_limits,
+  validate_capacity,
 }
 import dream_agent/outcome.{
   AmbiguousAgent, BudgetNotSet, ConfigInvalid, DefinitionUnavailable,
@@ -1204,6 +1206,43 @@ pub fn add_secret_text(
 /// ```
 pub fn get_secrets(registry: Registry(services)) -> Secrets {
   registry.secrets
+}
+
+/// Validate tree capacity before registration or storage. Zero cannot admit
+/// even the lead on resume. Omit the override to inherit a capacity.
+///
+/// ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{create_agent_capacity}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/limit.{
+///   type Shape, apply_limits, create_limits, set_max_concurrent_agents,
+///   set_max_depth, set_max_turns,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn run_shape(
+///   depth depth: Int,
+///   agents agents: Int,
+///   turns turns: Int,
+/// ) -> Result(Shape, Error(AgentError)) {
+///   use capacity <- try(create_agent_capacity(agents))
+///   let defaults =
+///     create_limits()
+///     |> set_max_depth(depth)
+///     |> set_max_concurrent_agents(capacity)
+///   Ok(create_limits() |> set_max_turns(turns) |> apply_limits(defaults))
+/// }
+/// ```
+pub fn create_agent_capacity(
+  slots: Int,
+) -> Result(AgentCapacity, Error(AgentError)) {
+  case validate_capacity(slots) {
+    Some(capacity) -> Ok(capacity)
+    None -> Error(create_error(ConfigInvalid(InvalidAgentCapacity(slots))))
+  }
 }
 
 /// Begin an application or run selection without overriding any field.

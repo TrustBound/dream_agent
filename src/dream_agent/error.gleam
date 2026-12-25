@@ -12,28 +12,29 @@ import dream_agent/failure.{
   DuplicateProvider, DuplicateReviewPolicy, DuplicateReviewSchedule,
   ExposedProbe, FolderNotRead, FutureMigration, GrantBindingChanged,
   GrantScopesChanged, HiddenProbe, InactivePolicy, InterfaceUnavailable,
-  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidChallenge,
-  InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
-  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
-  InvalidIssuerLocation, InvalidPacket, InvalidPublicationWindow,
-  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
-  InvalidRemoteValue, InvalidRequest, InvalidResourceLocation,
-  InvalidRestartCount, InvalidRestartPeriod, InvalidSuccessCount,
-  InvalidTokenMeasurement, InvalidTokenResponse, InvalidTokenThreshold,
-  InvalidWarmDuration, MissingBrowserState, MissingExecution, MissingFrontmatter,
-  MissingRemoteReply, MissingSkillDescription, MissingSkillName,
-  NonTextSkillDescription, NonTextSkillName, OperationDenied, OperationFailed,
-  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
-  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
-  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
-  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
-  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
-  ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
-  ScheduleInvalid, ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed,
-  SourceNotRead, StateConsumptionCrashed, StateMismatch, TaskChanged,
-  TimestampInUse, ToolListChanged, UnclosedFrontmatter, UnexpectedRemoteReply,
-  UnexpectedRequest, UnfinishedLine, UnmatchedResponse, WorkflowChanged,
-  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
+  InvalidAgentCapacity, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
+  InvalidChallenge, InvalidCopyCommand, InvalidCorrectionCount,
+  InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidEvent,
+  InvalidHttpResponse, InvalidIssuerLocation, InvalidPacket,
+  InvalidPublicationWindow, InvalidReadCapacity, InvalidRecentCount,
+  InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
+  InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
+  InvalidSuccessCount, InvalidTokenMeasurement, InvalidTokenResponse,
+  InvalidTokenThreshold, InvalidWarmDuration, MissingBrowserState,
+  MissingExecution, MissingFrontmatter, MissingRemoteReply,
+  MissingSkillDescription, MissingSkillName, NonTextSkillDescription,
+  NonTextSkillName, OperationDenied, OperationFailed, Overloaded,
+  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
+  RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure, RemoteFailure,
+  RemoteJobChanged, RemoteProtocolFailure, RemoteRestrictionsChanged,
+  RemoteScopeChanged, RemoteSetupFailed, RepeatedAuthorizationParameter,
+  RepeatedChallengeParameter, RepeatedMember, ResourceDiscoveryCrashed,
+  ReusedRequest, SandboxInterrupted, SandboxMismatch, ScheduleInvalid,
+  ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed, SourceNotRead,
+  StateConsumptionCrashed, StateMismatch, TaskChanged, TimestampInUse,
+  ToolListChanged, UnclosedFrontmatter, UnexpectedRemoteReply, UnexpectedRequest,
+  UnfinishedLine, UnmatchedResponse, WorkflowChanged, WorkflowIncomplete,
+  WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -267,6 +268,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid run crash threshold", error)
     ConfigInvalid(InvalidSuccessCount(..)) ->
       Invalid("Invalid success requirement", error)
+    ConfigInvalid(InvalidAgentCapacity(_)) ->
+      Invalid("Tree capacity must be positive", error)
     ConfigInvalid(InvalidReadCapacity(_)) ->
       Invalid("Read capacity must be positive", error)
     ConfigInvalid(_) -> Invalid("Invalid schema definition", error)
