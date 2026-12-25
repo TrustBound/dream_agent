@@ -32,7 +32,8 @@ import dream_agent/provider.{
 import dream_agent/tool.{type Tool}
 import dream_agent/topic.{
   type MessageSource, type PayloadCodec, type Publication, type Source,
-  Completion, Named, deserialize_publication, get_message_source, get_source,
+  Completion, Named, ProducerSource, deserialize_publication, get_message_source,
+  get_source,
 }
 import dream_agent/turn.{type State, create_registered_state}
 import dream_errors.{type Error}
@@ -40,8 +41,8 @@ import gleam/dict.{type Dict, get, has_key, insert, new, upsert}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json.{type DecodeError, type Json, parse, to_string}
 import gleam/list.{
-  filter_map, find, flatten, fold, map, prepend, reverse, try_fold, try_map,
-  unique,
+  contains as includes, filter_map, find, flatten, fold, map, prepend, reverse,
+  try_fold, try_map, unique,
 }
 import gleam/option.{type Option, None, Some, or}
 import gleam/result.{map_error, try}
@@ -859,6 +860,56 @@ pub fn serialize_delivery(
       entry.deliver(publication)
     }
   }
+}
+
+/// Prepare an authorized completion under the original producer definition.
+/// Check the exact active subscriber before invoking either codec.
+///
+/// ### Deliver a pinned completion to a typed listener <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/completion_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{
+///   type Branch, type Registry, type StoredInput, type StoredOutput,
+///   serialize_completion,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn prepare_completion(
+///   output: StoredOutput,
+///   source: Branch(services, input, result),
+///   target: Branch(services, result, final),
+///   registry: Registry(services),
+/// ) -> Result(StoredInput, Error(AgentError)) {
+///   serialize_completion(output, from: source, to: target, using: registry)
+/// }
+/// ```
+pub fn serialize_completion(
+  output: StoredOutput,
+  from source: Branch(services, input, result),
+  to target: Branch(services, result, final),
+  using registry: Registry(services),
+) -> Result(StoredInput, Error(AgentError)) {
+  let pin = Pin(get_agent_ref(target.agent), target.definition.version)
+  use Nil <- try(require_subscription(output.pin, pin, registry))
+  use Nil <- try(require_definition(
+    pin,
+    registry,
+    of: target.agent,
+    definition: target.definition,
+  ))
+  use Nil <- try(require_definition(
+    output.pin,
+    registry,
+    of: source.agent,
+    definition: source.definition,
+  ))
+  use value <- try(deserialize_output(
+    output,
+    source.agent,
+    definition: source.definition,
+  ))
+  Ok(serialize_input(value, target.agent, definition: target.definition))
 }
 
 /// Resolve a provider from the model selected by the trusted definition.
@@ -1749,4 +1800,16 @@ fn match_publication(
   publication: Publication,
 ) -> Bool {
   codec.name == publication.name && codec.version == publication.version
+}
+
+fn require_subscription(
+  producer: Pin,
+  recipient: Pin,
+  registry: Registry(services),
+) -> Result(Nil, Error(AgentError)) {
+  let listeners = find_subscribers(ProducerSource(producer.agent), registry)
+  case includes(listeners, recipient) {
+    True -> Ok(Nil)
+    False -> Error(create_error(DefinitionUnavailable))
+  }
 }

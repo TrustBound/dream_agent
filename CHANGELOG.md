@@ -12,6 +12,8 @@
 
 ### Added
 
+- Prepare completion inputs with the original producer codec and the exact active subscribed binding.
+
 - Bind tool attempts to the original scoped action revision, details reference and dispatch step across runs in migration 68.
 
 - Resolve scoped event bodies under current access. Preserve the original event position after removal and distinguish denial from an authorized miss.

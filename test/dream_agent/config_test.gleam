@@ -6,11 +6,11 @@ import dream_agent/agent.{
   instructions, model,
 }
 import dream_agent/config.{
-  type Definition, type Pin, type Registration, type Registry, Codec, Definition,
-  Pin, StoredInput, StoredOutput, add_agent, add_child, add_historical_agent,
-  add_provider, add_registration, create_config, create_registration,
-  deserialize_output, find_active_pin, find_subscribers, restore_state,
-  serialize_input, validate_config,
+  type Definition, type Pin, type Registration, type Registry, Branch, Codec,
+  Definition, Pin, StoredInput, StoredOutput, add_agent, add_child,
+  add_historical_agent, add_provider, add_registration, create_config,
+  create_registration, deserialize_output, find_active_pin, find_subscribers,
+  restore_state, serialize_input, validate_config,
 }
 import dream_agent/error.{AgentError}
 import dream_agent/execution.{
@@ -53,6 +53,7 @@ import gleam/option.{None, Some}
 import gleam/result
 import snippets/adapter.{adapter}
 import snippets/calculator.{calculator}
+import snippets/completion_input.{prepare_completion}
 import snippets/current_pin.{current_pin}
 import snippets/echo_tool.{echo_tool}
 import snippets/mapped_turn.{mapped_turn}
@@ -68,6 +69,155 @@ import snippets/registered_provider.{registered_provider}
 
 pub fn tests() -> TestSuite {
   describe("Versioned registrations", [
+    it(
+      "read a retained producer with its original codec on completion delivery",
+      fn() {
+        // Arrange
+        let #(first, second) = delivery_bindings()
+        let source = Branch(first, text_definition(DefinitionVersion("old")))
+        let listener =
+          Branch(second, text_definition(DefinitionVersion("next")))
+        let stored =
+          StoredOutput(
+            Pin(create_agent_ref(nil), DefinitionVersion("old")),
+            "\"triage\"",
+          )
+        let registry = delivery_registry()
+
+        // Act
+        let actual = prepare_completion(stored, source, listener, registry)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(StoredInput(
+            Pin(create_agent_ref(max), DefinitionVersion("next")),
+            "\"triage\"",
+          )),
+        )
+        |> or_fail_with(
+          "Expected to read a retained producer with its original codec",
+        )
+      },
+    ),
+
+    it("refuse a substituted producer on completion delivery", fn() {
+      // Arrange
+      let #(first, second) = delivery_bindings()
+      let source = Branch(first, text_definition(DefinitionVersion("old")))
+      let listener = Branch(second, text_definition(DefinitionVersion("next")))
+      let stored =
+        StoredOutput(
+          Pin(create_agent_ref(nil), DefinitionVersion("old")),
+          "\"triage\"",
+        )
+      let registry = delivery_registry()
+
+      // Act
+      let actual =
+        prepare_completion(
+          stored,
+          Branch(binding("other", nil), source.definition),
+          listener,
+          registry,
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(unavailable())
+      |> or_fail_with("Expected to refuse a substituted producer")
+    }),
+
+    it("refuse a substituted recipient on completion delivery", fn() {
+      // Arrange
+      let #(first, second) = delivery_bindings()
+      let source = Branch(first, text_definition(DefinitionVersion("old")))
+      let listener = Branch(second, text_definition(DefinitionVersion("next")))
+      let stored =
+        StoredOutput(
+          Pin(create_agent_ref(nil), DefinitionVersion("old")),
+          "\"triage\"",
+        )
+      let registry = delivery_registry()
+
+      // Act
+      let actual =
+        prepare_completion(
+          stored,
+          source,
+          Branch(binding("second", max), listener.definition),
+          registry,
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(unavailable())
+      |> or_fail_with("Expected to refuse a substituted recipient")
+    }),
+
+    it("refuse a historical recipient on completion delivery", fn() {
+      // Arrange
+      let #(first, second) = delivery_bindings()
+      let source = Branch(first, text_definition(DefinitionVersion("old")))
+      let listener =
+        Branch(second, text_definition(DefinitionVersion("former listener")))
+      let stored =
+        StoredOutput(
+          Pin(create_agent_ref(nil), DefinitionVersion("old")),
+          "\"triage\"",
+        )
+      let registry = delivery_registry()
+
+      // Act
+      let actual = prepare_completion(stored, source, listener, registry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(unavailable())
+      |> or_fail_with("Expected to refuse a historical recipient")
+    }),
+
+    it(
+      "refuse a current listener with another version on completion delivery",
+      fn() {
+        // Arrange
+        let #(first, second) = delivery_bindings()
+        let source = Branch(first, text_definition(DefinitionVersion("old")))
+        let listener =
+          Branch(second, text_definition(DefinitionVersion("next")))
+        let stored =
+          StoredOutput(
+            Pin(create_agent_ref(nil), DefinitionVersion("old")),
+            "\"triage\"",
+          )
+        let registry = delivery_registry()
+
+        // Act
+        let actual =
+          prepare_completion(
+            stored,
+            source,
+            Branch(
+              listener.agent,
+              text_definition(DefinitionVersion("changed")),
+            ),
+            registry,
+          )
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(unavailable())
+        |> or_fail_with(
+          "Expected to refuse a current listener with another version",
+        )
+      },
+    ),
+
     it("keep distinct active subscribers to the same source", fn() {
       // Arrange
       let channel =
@@ -1477,7 +1627,10 @@ fn publication() -> Publication {
   )
 }
 
-fn delivery_registry() -> Registry(Nil) {
+fn delivery_bindings() -> #(
+  AgentBinding(Nil, String, String),
+  AgentBinding(Nil, String, String),
+) {
   let version = DefinitionVersion("wire")
   let channel = create_text_topic(name: "alert", version:)
   let first = binding("first", nil) |> listen(channel) |> listen(channel)
@@ -1485,6 +1638,11 @@ fn delivery_registry() -> Registry(Nil) {
     binding("second", max)
     |> listen(create_text_topic(name: "triaged", version:))
     |> listen(get_completion_topic(first))
+  #(first, second)
+}
+
+fn delivery_registry() -> Registry(Nil) {
+  let #(first, second) = delivery_bindings()
   let assert Ok(registry) =
     create_config()
     |> add_provider(adapter())
@@ -1495,6 +1653,10 @@ fn delivery_registry() -> Registry(Nil) {
     |> add_agent(
       first,
       definition: text_definition(DefinitionVersion("active")),
+    )
+    |> add_historical_agent(
+      second,
+      definition: text_definition(DefinitionVersion("former listener")),
     )
     |> add_agent(second, definition: text_definition(DefinitionVersion("next")))
     |> validate_config
