@@ -7907,3 +7907,9 @@ Apply a fresh selection in the same transaction as its operation. Roll back both
 Use the organization and combined feed ID with the last committed position for replay. Both single and batched finishes allocate under the scoped feed lock. A child step sequence identifies its local origin and can repeat across siblings. Keep the event ID, run, session, local sequence, visibility, payload and provenance references with the committed position. Recheck the current audience and visibility in the reader query.
 
 The storage test rolls back a provisional finish, then makes two siblings with local sequence one contend for the same feed. A single finish commits before a waiting batch. After restarting the private database, resuming beyond the first committed position returns only the second event to an authorized diagnostic reader.
+
+## Discover a newly ready run
+
+Migration 87 queues an ordinary run inserted as ready. The initial run version identifies the trigger, the run ID identifies the target and the tree identifies the ownership scope. Supply wake insert and read privileges to the trusted admitting writer. Let the trigger enqueue the start once. Topic starts retain their existing delivery identity.
+
+Recheck the persisted driver and current eligibility before dispatch. A manual start only records availability. An automatic worker still needs capacity, permission and the current tree claim. Rediscover committed rows after reconnect even if no listener received the hint. Keep each timer, answer, child report, release and delivery trigger independent.

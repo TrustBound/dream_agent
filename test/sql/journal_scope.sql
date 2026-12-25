@@ -47,7 +47,7 @@ GRANT SELECT, INSERT, UPDATE ON agent_sessions, agent_steps, agent_run_trees, ag
 SET LOCAL ROLE agent_runtime;
 SET LOCAL dream_agent.scope = 'runtime';
 SELECT pg_temp.verify((SELECT array_agg(DISTINCT organization ORDER BY organization)
-  FROM agent_runs) = ARRAY['blue','red'], 'trusted runtime sees both organizations');
+  FROM agent_runs) = ARRAY['blue','listener-fixture','red'], 'trusted runtime sees all three organizations');
 SELECT pg_temp.verify(NOT EXISTS (SELECT FROM agent_load_history(
   'red',pg_temp.id(3),ARRAY[pg_temp.id(20)])), 'explicit local history predicate');
 SELECT pg_temp.verify(NOT EXISTS (SELECT FROM agent_load_history(

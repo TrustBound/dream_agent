@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Apply migration 87 to enqueue ordinary ready starts even when no listener is connected. Topic starts keep their existing delivery wake.
+
 - Resume combined feeds by the original organization, feed ID and committed position across child runs and restarts.
 
 - Use migration 86 to recognize redelivery before starting ordinary work. Inbound positions remain separate from feed positions.

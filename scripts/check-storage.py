@@ -260,6 +260,41 @@ def check_wakeup_listener(psql, env, support):
         with session() as recovered:
             listen(recovered)
             verify(recovered, "3|6|6|6")
+            start = """
+                BEGIN;
+                SET LOCAL ROLE fixture_writer;
+                SET LOCAL dream_agent.organization='listener-fixture';
+                INSERT INTO agent_sessions(organization,id,created_by)
+                  VALUES('listener-fixture',pg_temp.id(88100),'lee');
+                INSERT INTO agent_run_trees(organization,root_run_id,generation)
+                  VALUES('listener-fixture',pg_temp.id(88101),0);
+                INSERT INTO agent_runs(organization,id,session_id,agent_ref,agent_name,definition_version,
+                  run_version,root_run_id,depth,agent_path,agent_refs,status,started_by,started_by_roles,
+                  limits,mode,driver)
+                VALUES('listener-fixture',pg_temp.id(88101),pg_temp.id(88100),pg_temp.id(88102),'worker','v1',
+                  pg_temp.id(88103),pg_temp.id(88101),0,'worker',ARRAY[pg_temp.id(88102)],'ready','lee',
+                  ARRAY['member'],'{}','explicit','automatic');
+            """
+            execute(writer, start)
+            verify(recovered, "3|6|6|6")
+            execute(writer, "ROLLBACK;")
+            verify(recovered, "3|6|6|6")
+            execute(writer, start)
+        # No listener at commit. The original run version is the trigger.
+        execute(writer, "COMMIT;")
+        with session() as reconnected:
+            listen(reconnected)
+            verify(reconnected, "3|7|7|6")
+        execute(writer, """
+            BEGIN;
+            SET LOCAL ROLE fixture_writer;
+            SET LOCAL dream_agent.organization='listener-fixture';
+            SELECT pg_temp.verify((SELECT count(*)=1 FROM agent_ready_wakeups() w JOIN agent_runs r
+              ON r.organization=w.organization AND r.id=w.target_id AND r.root_run_id=w.root_run_id
+              WHERE w.cause='run_start' AND w.trigger_id=r.run_version AND r.id=pg_temp.id(88101)
+                AND w.accepted_at=r.created_at AND r.driver='automatic'), 'committed run identity');
+            COMMIT;
+        """)
     print("Verified LISTEN before discovery, transaction rollback, empty coalesced hints, release, missed signals and reconnect")
 
     # Leave the listening session in a transaction. PostgreSQL defers
