@@ -31,6 +31,49 @@ pub opaque type Listener(work, problem) {
   Listener(discover: fn(String) -> Result(work, problem))
 }
 
+/// The trusted adapter binds an exclusive capacity reservation to a target.
+/// Keep the reservation discoverable across process loss. Check authority,
+/// eligibility and the tree generation inside the claim transaction.
+pub type ClaimStore(target, slot, claim, problem) {
+  /// Reserve returns None when full. Commit returns None only for a known
+  /// miss. Release must identify the original reservation even after recovery.
+  ClaimStore(
+    reserve: fn(target) -> Result(Option(slot), problem),
+    commit: fn(target, slot) -> Result(Option(claim), CommitFailure(problem)),
+    release: fn(slot) -> Result(Nil, problem),
+  )
+}
+
+/// Preserve the distinction between rollback and a lost acknowledgement.
+pub type CommitFailure(problem) {
+  /// The adapter established that no claim committed.
+  RolledBack(reason: problem)
+  /// The adapter cannot establish the outcome. Reconcile before reuse.
+  CommitUnknown(reason: problem)
+}
+
+/// A claim does not advance a run or change its wait policy.
+pub type ClaimOutcome(slot, claim) {
+  /// Leave the target discoverable until capacity is available.
+  NoCapacity
+  /// No eligible row was claimed and the reservation was returned.
+  ClaimMissed
+  /// The worker takes over the reservation and the committed ownership proof.
+  Claimed(reservation: slot, receipt: claim)
+}
+
+/// Preserve private recovery evidence for the trusted driver.
+pub type ClaimFailure(slot, problem) {
+  /// No reservation was returned by the capacity adapter.
+  ReservationFailed(reason: problem)
+  /// No claim committed and the unused reservation was returned.
+  ClaimRejected(reason: problem)
+  /// Recover the transaction outcome before dispatch or release.
+  ClaimUnconfirmed(reservation: slot, reason: problem)
+  /// Reconcile the release. Keep the original rollback reason if present.
+  ReleaseFailed(reservation: slot, reason: problem, rollback: Option(problem))
+}
+
 const channel = "dream_agent_wakeups"
 
 const discovery =
@@ -112,8 +155,63 @@ pub fn handle_signal(
   }
 }
 
+/// Reserve capacity before claiming an eligible target. Return unused
+/// capacity on a confirmed miss or rollback. Transfer a committed reservation
+/// to the driver and leave uncertain outcomes for explicit reconciliation.
+///
+/// ### Reserve capacity for a durable work claim <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/claim_work.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/wakeup.{
+///   type ClaimFailure, type ClaimOutcome, type ClaimStore, run_claim,
+/// }
+///
+/// pub fn claim_work(
+///   target: target,
+///   store: ClaimStore(target, slot, claim, problem),
+/// ) -> Result(ClaimOutcome(slot, claim), ClaimFailure(slot, problem)) {
+///   run_claim(target, store)
+/// }
+/// ```
+pub fn run_claim(
+  target: target,
+  store: ClaimStore(target, slot, claim, problem),
+) -> Result(ClaimOutcome(slot, claim), ClaimFailure(slot, problem)) {
+  use reserved <- try(store.reserve(target) |> map_error(ReservationFailed))
+  case reserved {
+    None -> Ok(NoCapacity)
+    Some(slot) -> handle_claim(store.commit(target, slot), slot, store.release)
+  }
+}
+
 fn load_work(
   listener: Listener(work, problem),
 ) -> Result(work, ListenerFailure(problem)) {
   listener.discover(discovery) |> map_error(DiscoveryFailed)
+}
+
+fn handle_claim(
+  result: Result(Option(claim), CommitFailure(problem)),
+  slot: slot,
+  release: fn(slot) -> Result(Nil, problem),
+) -> Result(ClaimOutcome(slot, claim), ClaimFailure(slot, problem)) {
+  case result {
+    Ok(Some(receipt)) -> Ok(Claimed(slot, receipt))
+    Ok(None) -> handle_release(release(slot), slot, None)
+    Error(RolledBack(reason)) ->
+      handle_release(release(slot), slot, Some(reason))
+    Error(CommitUnknown(reason)) -> Error(ClaimUnconfirmed(slot, reason))
+  }
+}
+
+fn handle_release(
+  result: Result(Nil, problem),
+  slot: slot,
+  rollback: Option(problem),
+) -> Result(ClaimOutcome(slot, claim), ClaimFailure(slot, problem)) {
+  case result, rollback {
+    Error(reason), _ -> Error(ReleaseFailed(slot, reason, rollback))
+    Ok(Nil), None -> Ok(ClaimMissed)
+    Ok(Nil), Some(reason) -> Error(ClaimRejected(reason))
+  }
 }

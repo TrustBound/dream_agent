@@ -2671,6 +2671,23 @@ Give start_listener two callbacks. The first subscribes to the supplied channel 
 
 Process the initial discovery, then pass hints to handle_signal. Rescan after registering for capacity or lease changes to close the race with discovery. A result identifies candidates only. Recheck eligibility and the current tree lease atomically at claim. The harness controls connection cleanup, reconnect and dispatch. On disconnect discard the old listener and start again, including the initial scan. No signal starts an agent, changes its driver or consumes a trigger.
 
+Use `run_claim` with a trusted `ClaimStore`. Reserve capacity atomically under the configured policy and retain a recoverable reservation identity. Verify the exact target, permissions and lease under lock. Report `Ok(Some(receipt))` only after commit, `Ok(None)` for a confirmed miss, and `RolledBack` only for a known rollback. Report `CommitUnknown` when the acknowledgement is lost. Reconcile the transaction and reservation before dispatch or reuse. A release failure preserves both the reservation and any rollback error. The driver owns capacity after a successful claim and still honors manual stepping and the caller's wait choice.
+
+### Reserve capacity for a durable work claim <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/claim_work.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/wakeup.{
+  type ClaimFailure, type ClaimOutcome, type ClaimStore, run_claim,
+}
+
+pub fn claim_work(
+  target: target,
+  store: ClaimStore(target, slot, claim, problem),
+) -> Result(ClaimOutcome(slot, claim), ClaimFailure(slot, problem)) {
+  run_claim(target, store)
+}
+```
+
 ### Discover work after a committed subscription <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/wakeup_listener.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
