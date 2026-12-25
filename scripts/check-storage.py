@@ -1491,6 +1491,28 @@ def check_remote_wait(psql, env, support):
     subprocess.run(psql, input=connection + finish, env=env, text=True, check=True)
 
 
+def check_subject_resolution(psql, env, support):
+    connection = support + """
+        SET ROLE agent_runtime;
+        CREATE FUNCTION pg_temp.resolve(n integer) RETURNS uuid LANGUAGE sql AS $$
+          SELECT agent_resolve_delivery_session('red',pg_temp.id(n+2),pg_temp.id(n+3),
+            'lee','shared',pg_current_xact_id(),pg_temp.id(82006),true)
+        $$;
+        BEGIN;
+        DO $$ BEGIN PERFORM agent_use_runtime_scope(); END $$;
+    """
+    first = "SELECT pg_temp.resolve(82010)=pg_temp.id(82013);"
+    second = "SELECT pg_temp.verify(pg_temp.resolve(82020)=pg_temp.id(82013),'one mapping'); COMMIT;"
+    compete_for_work(psql, env, connection, first, second)
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + """
+        SELECT pg_temp.verify(NOT EXISTS(SELECT FROM agent_sessions WHERE id=pg_temp.id(82023))
+          AND (SELECT array_agg(source_item ORDER BY accepted_position)=ARRAY[pg_temp.id(82012),pg_temp.id(82022)]
+            FROM agent_session_inputs WHERE session_id=pg_temp.id(82013)), 'one session and two inputs');
+        COMMIT;
+    """)
+    print("Verified concurrent subject resolution without duplicate sessions")
+
+
 def check_message_caps(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -2086,6 +2108,7 @@ def check_schema(psql, env):
     check_delivery_order(psql, env, support)
     check_delivery_binding(psql, env, support)
     check_message_caps(psql, env, support)
+    check_subject_resolution(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_delivery_order.sql").read_text())
     check_review_feedback(psql, env, support)
     check_feedback_driver(psql, env, support)

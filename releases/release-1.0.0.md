@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Apply migration 82 to map deliveries to sessions while preserving existing input order and the original source.
+
 - Apply publication and delivery quotas independently with migration 81. A refused fan-out records its reason and creates no deliveries.
 
 - Apply migration 80 to preserve publisher ancestry, shared budgets and ownership when dispatching a subscriber.
