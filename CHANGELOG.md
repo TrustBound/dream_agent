@@ -12,6 +12,8 @@
 
 ### Added
 
+- Queue each new ordinary ready run with its initial version in the admission transaction.
+
 - Verify combined feed order across competing child commits and a restart of the isolated PostgreSQL fixture.
 
 - Select ordinary inputs in shared or per-source order and identify replayed processing receipts.
