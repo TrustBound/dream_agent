@@ -26,7 +26,7 @@ import dream_agent/migration.{validate_schema}
 import dream_agent/outcome.{
   type Wait, ConfigInvalid, Finished, IsolationFailed, ProviderTurn, RunFinished,
   RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed, StandInChanged,
-  WaitingForTask,
+  StandInUnavailable, WaitingForTask,
 }
 import dream_agent/protection.{type Secrets, remove_secrets}
 import dream_agent/provider.{type Model, Model}
@@ -63,7 +63,9 @@ import gleam/result.{flatten, map_error, try}
 import gleam/time/duration.{
   type Duration, compare, subtract, to_seconds_and_nanoseconds,
 }
-import gleam/time/timestamp.{type Timestamp, difference, system_time}
+import gleam/time/timestamp.{
+  type Timestamp, compare as compare_time, difference, system_time,
+}
 
 /// Restart intensity for the runtime supervisor. This never retries a call.
 pub type RestartPolicy {
@@ -329,6 +331,70 @@ pub type StandInWriter(connection) {
     save: fn(connection, Principal, StandInChange) ->
       Result(StandInChange, Error(AgentError)),
   )
+}
+
+/// A scoped consent snapshot. Recheck authority before every protected use.
+pub type StandIn {
+  /// Resolve the owner's current roles independently of the submitted identity.
+  StandIn(
+    key: StandInKey,
+    owner: Principal,
+    issued_at: Timestamp,
+    expires_at: Timestamp,
+    withdrawn_at: Option(Timestamp),
+    checked_at: Timestamp,
+  )
+}
+
+/// Resolve one original grant under authenticated access inside the store.
+pub type StandInReader(connection) {
+  /// Return None for absent or unauthorized records. Read the database clock
+  /// after locking the record. Preserve failures separately from refusals.
+  StandInReader(
+    connection: connection,
+    grant: GrantId,
+    load: fn(connection, Principal, StandInKey) ->
+      Result(Option(StandIn), Error(AgentError)),
+  )
+}
+
+/// Read a live grant for the authenticated owner. Treat any mismatched,
+/// unavailable, withdrawn or expired grant as the same typed refusal.
+///
+/// ### Check current delegated consent <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/live_stand_in.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/runtime.{type StandIn, type StandInReader, load_stand_in}
+/// import dream_errors.{type Error}
+///
+/// pub fn check_consent(
+///   binding: AgentBinding(services, input, output),
+///   reader: StandInReader(connection),
+///   owner: Principal,
+/// ) -> Result(StandIn, Error(AgentError)) {
+///   load_stand_in(binding, reader, by: owner)
+/// }
+/// ```
+pub fn load_stand_in(
+  binding: AgentBinding(services, input, output),
+  reader: StandInReader(connection),
+  by person: Principal,
+) -> Result(StandIn, Error(AgentError)) {
+  let key =
+    StandInKey(
+      person.organization,
+      reader.grant,
+      person.id,
+      get_agent_ref(binding),
+    )
+  use record <- try(reader.load(reader.connection, person, key))
+  case record {
+    None -> Error(create_error(StandInUnavailable))
+    Some(saved) -> require_consent(saved, key)
+  }
 }
 
 /// Record consent for this managed agent. Use the result only as a lookup
@@ -1513,5 +1579,28 @@ fn save_consent(
   case recorded == change {
     True -> Ok(Nil)
     False -> Error(create_error(StandInChanged))
+  }
+}
+
+fn require_consent(
+  saved: StandIn,
+  key: StandInKey,
+) -> Result(StandIn, Error(AgentError)) {
+  case match_consent(saved, key) {
+    True -> Ok(saved)
+    False -> Error(create_error(StandInUnavailable))
+  }
+}
+
+fn match_consent(saved: StandIn, key: StandInKey) -> Bool {
+  let actual = #(saved.key, saved.owner.organization, saved.owner.id)
+  let expected = #(key, key.organization, key.owner)
+  case
+    actual == expected,
+    saved.withdrawn_at,
+    compare_time(saved.checked_at, saved.expires_at)
+  {
+    True, None, Lt -> True
+    _, _, _ -> False
   }
 }
