@@ -7889,3 +7889,9 @@ To recover, read `agent_completion_topics` under current permissions by organiza
 Use `PublishMessage(message)` and `DeliverMessage(message, delivery)` with authorized identifiers in `run_span`. Both carry `messaging.message.id`. The process span also carries `dream_agent.delivery.id`. These operations suppress content even with checked capture enabled. Propagate permitted context through the harness. For independent workers correlate spans by the shared ID in the authorized organization.
 
 Migration 85 writes `message.publication` and `message.delivery` events in the originating transaction. Grant scoped writers audit insert and run path read access. Apply current reader and audience checks in the store query before exporting metadata. Join the publication target to the delivery's message ID and the delivery target to its delivery ID within the same organization. The started event links the subscriber run. The actor field identifies the operational source. It confers no authority.
+
+## Check siblings while saving an assignment
+
+Call `stop_failed_agents` in the trusted runner's save transaction after recording a failed assignment. Use `AllRequired` for `run_required_agents` or `PartialSuccess(policy)` for `run_partial_agents`. Bind the journal loader and stop writer to that same transaction under the tree lock. Match the original group key, input, pins, ordered targets and success rule. The check never schedules work.
+
+For an impossible group, close admission and record sibling cancellation with `agent_stop_required_group` before commit. Roll back the report on uncertainty. On recovery or join, check the committed closure before repeating the write. For a reachable minimum or best effort leave admission open. Recheck admission and authority before each dispatch.

@@ -12,6 +12,8 @@
 
 ### Added
 
+- Check required and partial sibling cancellation in the branch report transaction with `stop_failed_agents`.
+
 - Correlate message spans and durable audit events by publication and delivery ID without capturing bodies.
 
 - Link a checked completion topic and its terminal feed entry through one protected transaction.
