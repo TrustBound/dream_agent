@@ -16,7 +16,8 @@ import dream_agent/oauth.{
   type AuthorizationCode, type Binding, type BrowserState, type Issuer,
   type Metadata, type Resource, AuthorizationCode, Binding, BrowserSessionId,
   BrowserState, Callback, Challenge, ClientId, Discovery, Issuer, Metadata,
-  Resource, SignInAdapter, SignInId, StoredState, TokenChallenge,
+  Resource, SignInAdapter, SignInId, StoredState, StoredVerifier, TokenChallenge,
+  TokenRequest,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Failed, Invalid}
@@ -35,6 +36,7 @@ import snippets/oauth_discovery.{discover_sign_in}
 import snippets/oauth_issuer_locations.{issuer_locations}
 import snippets/oauth_resource_locations.{resource_locations}
 import snippets/oauth_return.{finish_sign_in}
+import snippets/oauth_token_request.{prepare_exchange}
 
 type Event {
   ReadResource(Resource)
@@ -54,6 +56,333 @@ type Behavior {
 
 pub fn tests() -> TestSuite {
   describe("MCP sign-in", [
+    it("bind the public client and verifier to one token endpoint", fn() {
+      // Arrange
+      let original =
+        Binding(
+          ..binding(),
+          client_id: ClientId("client"),
+          redirect_uri: "https://app.test/return",
+          resource: Resource("https://tools.test/item"),
+        )
+      let proof =
+        StoredVerifier(
+          original,
+          "synthetic-verifier-for-a-private-browser-return_12345",
+        )
+      let current = original
+      let code = AuthorizationCode("a+b")
+      // Act
+      let actual = prepare_exchange(current, proof, code)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(TokenRequest(
+          "https://auth.test/token",
+          "grant_type=authorization_code&client_id=client&redirect_uri=https%3A%2F%2Fapp.test%2Freturn&resource=https%3A%2F%2Ftools.test%2Fitem&code=a%2Bb&code_verifier=synthetic-verifier-for-a-private-browser-return_12345",
+        )),
+      )
+      |> or_fail_with(
+        "Expected to bind the public client and verifier to one token endpoint",
+      )
+    }),
+    it("encode form delimiters and unicode once", fn() {
+      // Arrange
+      let original =
+        Binding(
+          ..binding(),
+          client_id: ClientId("café +"),
+          redirect_uri: "https://app.test/return?a=1&b=2",
+          resource: Resource("https://tools.test/a%2Fb?q=a+b"),
+        )
+      let proof =
+        StoredVerifier(
+          original,
+          "synthetic-verifier-for-a-private-browser-return_12345",
+        )
+      let current = original
+      let code = AuthorizationCode("a +&code_verifier=other%23#λ")
+      // Act
+      let actual = prepare_exchange(current, proof, code)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(TokenRequest(
+          "https://auth.test/token",
+          "grant_type=authorization_code&client_id=caf%C3%A9+%2B&redirect_uri=https%3A%2F%2Fapp.test%2Freturn%3Fa%3D1%26b%3D2&resource=https%3A%2F%2Ftools.test%2Fa%252Fb%3Fq%3Da%2Bb&code=a+%2B%26code_verifier%3Dother%2523%23%CE%BB&code_verifier=synthetic-verifier-for-a-private-browser-return_12345",
+        )),
+      )
+      |> or_fail_with("Expected to encode form delimiters and unicode once")
+    }),
+    it("preserve a literal percent escape in the decoded code", fn() {
+      // Arrange
+      let original =
+        Binding(
+          ..binding(),
+          client_id: ClientId("client"),
+          redirect_uri: "https://app.test/return",
+          resource: Resource("https://tools.test/item"),
+        )
+      let proof =
+        StoredVerifier(
+          original,
+          "synthetic-verifier-for-a-private-browser-return_12345",
+        )
+      let current = original
+      let code = AuthorizationCode("%2B")
+      // Act
+      let actual = prepare_exchange(current, proof, code)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(TokenRequest(
+          "https://auth.test/token",
+          "grant_type=authorization_code&client_id=client&redirect_uri=https%3A%2F%2Fapp.test%2Freturn&resource=https%3A%2F%2Ftools.test%2Fitem&code=%252B&code_verifier=synthetic-verifier-for-a-private-browser-return_12345",
+        )),
+      )
+      |> or_fail_with(
+        "Expected to preserve a literal percent escape in the decoded code",
+      )
+    }),
+    it("withhold the verifier after a changed sign in", fn() {
+      // Arrange
+      let original = binding()
+      let proof =
+        StoredVerifier(
+          original,
+          "synthetic-verifier-for-a-private-browser-return_12345",
+        )
+      let current = Binding(..original, sign_in: SignInId(nil))
+      let code = AuthorizationCode("private")
+      // Act
+      let actual = prepare_exchange(current, proof, code)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The sign-in binding changed",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", AuthorizationBindingChanged),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold the verifier after a changed sign in",
+      )
+    }),
+    it("withhold the verifier after a changed account", fn() {
+      // Arrange
+      let original = binding()
+      let proof =
+        StoredVerifier(
+          original,
+          "synthetic-verifier-for-a-private-browser-return_12345",
+        )
+      let current = Binding(..original, account: "bob")
+      let code = AuthorizationCode("private")
+      // Act
+      let actual = prepare_exchange(current, proof, code)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The sign-in binding changed",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", AuthorizationBindingChanged),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold the verifier after a changed account",
+      )
+    }),
+    it("withhold the verifier after a changed organization", fn() {
+      // Arrange
+      let original = binding()
+      let proof =
+        StoredVerifier(
+          original,
+          "synthetic-verifier-for-a-private-browser-return_12345",
+        )
+      let current = Binding(..original, organization: "other")
+      let code = AuthorizationCode("private")
+      // Act
+      let actual = prepare_exchange(current, proof, code)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The sign-in binding changed",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", AuthorizationBindingChanged),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold the verifier after a changed organization",
+      )
+    }),
+    it("withhold the verifier after a changed resource", fn() {
+      // Arrange
+      let original = binding()
+      let proof =
+        StoredVerifier(
+          original,
+          "synthetic-verifier-for-a-private-browser-return_12345",
+        )
+      let current =
+        Binding(..original, resource: Resource("https://tools.test/other"))
+      let code = AuthorizationCode("private")
+      // Act
+      let actual = prepare_exchange(current, proof, code)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The sign-in binding changed",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", AuthorizationBindingChanged),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold the verifier after a changed resource",
+      )
+    }),
+    it("withhold the verifier after a changed client id", fn() {
+      // Arrange
+      let original = binding()
+      let proof =
+        StoredVerifier(
+          original,
+          "synthetic-verifier-for-a-private-browser-return_12345",
+        )
+      let current = Binding(..original, client_id: ClientId("foreign"))
+      let code = AuthorizationCode("private")
+      // Act
+      let actual = prepare_exchange(current, proof, code)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The sign-in binding changed",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", AuthorizationBindingChanged),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold the verifier after a changed client id",
+      )
+    }),
+    it("withhold the verifier after a changed issuer", fn() {
+      // Arrange
+      let original = binding()
+      let proof =
+        StoredVerifier(
+          original,
+          "synthetic-verifier-for-a-private-browser-return_12345",
+        )
+      let current = Binding(..original, issuer: Issuer("https://other.test"))
+      let code = AuthorizationCode("private")
+      // Act
+      let actual = prepare_exchange(current, proof, code)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The sign-in binding changed",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", AuthorizationBindingChanged),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold the verifier after a changed issuer",
+      )
+    }),
+    it("withhold the verifier after a changed redirect uri", fn() {
+      // Arrange
+      let original = binding()
+      let proof =
+        StoredVerifier(
+          original,
+          "synthetic-verifier-for-a-private-browser-return_12345",
+        )
+      let current =
+        Binding(..original, redirect_uri: "https://app.test/elsewhere")
+      let code = AuthorizationCode("private")
+      // Act
+      let actual = prepare_exchange(current, proof, code)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The sign-in binding changed",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", AuthorizationBindingChanged),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold the verifier after a changed redirect uri",
+      )
+    }),
+    it("withhold the verifier after a changed token endpoint", fn() {
+      // Arrange
+      let original = binding()
+      let proof =
+        StoredVerifier(
+          original,
+          "synthetic-verifier-for-a-private-browser-return_12345",
+        )
+      let current =
+        Binding(..original, token_endpoint: "https://other.test/token")
+      let code = AuthorizationCode("private")
+      // Act
+      let actual = prepare_exchange(current, proof, code)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The sign-in binding changed",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", AuthorizationBindingChanged),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold the verifier after a changed token endpoint",
+      )
+    }),
+
     it("use the advertised location from the chosen scheme", fn() {
       // Arrange
       let identifier = "https://tools.example:8443/tenant"

@@ -4772,6 +4772,29 @@ pub fn finish_sign_in(
 }
 ```
 
+For a public client, recover the original binding and validated PKCE verifier together from authenticated storage. Release `StoredVerifier` only after consumption commits. In the exchange callback, call `build_token_request` with that proof, the independently checked live binding and the decoded code. It rejects a changed binding before constructing a form.
+
+The trusted transport must recheck the destination and POST the returned body unchanged as `application/x-www-form-urlencoded` to the bound HTTPS token endpoint. Never forward this body to another origin. Keep the proof, body and token response out of logs, events and model input. This helper leaves verifier generation and validation, sending, response verification and sealed storage with the adapter.
+
+### Prepare a private authorization code exchange <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_token_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/oauth.{
+  type AuthorizationCode, type Binding, type StoredVerifier, type TokenRequest,
+  build_token_request,
+}
+import dream_errors.{type Error}
+
+pub fn prepare_exchange(
+  current: Binding,
+  proof: StoredVerifier,
+  code: AuthorizationCode,
+) -> Result(TokenRequest, Error(AgentError)) {
+  build_token_request(proof, current:, code:)
+}
+```
+
 Inside the state consumer, load the original binding, browser session reference and secret from authenticated storage under lock. Pass these to `validate_browser_state` with the current binding, independently authenticated session and decoded state from the callback. Never take the expected secret or browser identity from the redirect. The application generates and protects its unpredictable state secret. Keep the entire `StoredState` private.
 
 The helper compares the exact state bytes using OTP for equal-size inputs. It cannot commit consumption. Recheck live authority and consume in the same transaction before returning proof to the code exchange.

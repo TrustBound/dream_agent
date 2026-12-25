@@ -4,9 +4,9 @@
 import dream_agent/error.{AgentError}
 import dream_agent/failure.{AuthorizationBindingChanged, BrowserStateChanged}
 import dream_agent/oauth.{
-  type Binding, type StoredState, AuthorizationCode, Binding, BrowserSessionId,
-  BrowserState, ClientId, Issuer, Metadata, Resource, SignInAdapter, SignInId,
-  StoredState,
+  type Binding, type StoredState, Binding, BrowserSessionId, BrowserState,
+  ClientId, Issuer, Metadata, Resource, SignInAdapter, SignInId, StoredState,
+  StoredVerifier, TokenRequest,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Invalid}
@@ -17,6 +17,7 @@ import gleam/result.{try}
 import snippets/browser_state.{check_browser}
 import snippets/oauth_binding.{check_discovery}
 import snippets/oauth_return.{finish_sign_in}
+import snippets/oauth_token_request.{prepare_exchange}
 
 pub fn main() -> Nil {
   let assert Ok(id) = from_string(exchange("sign-in"))
@@ -74,21 +75,28 @@ fn consume(stored: StoredState, binding: Binding, state) {
       <> " "
       <> binding.account,
     )
-  get_consumption(outcome, binding.sign_in)
+  get_consumption(outcome, stored.binding)
 }
 
-fn get_consumption(outcome, reference) {
+fn get_consumption(outcome, original) {
   case outcome {
-    "committed" -> Ok(reference)
+    "committed" ->
+      Ok(StoredVerifier(
+        original,
+        "synthetic-verifier-for-a-private-browser-return_12345",
+      ))
     "replay" -> Error(refusal())
     _ -> panic as "Unexpected state outcome"
   }
 }
 
 fn send_code(binding: Binding, proof, code) {
-  let assert True = binding.sign_in == proof
-  let assert AuthorizationCode("test+code") = code
-  let assert "stored" = exchange("exchange " <> binding.token_endpoint)
+  let assert Ok(TokenRequest(endpoint, body)) =
+    prepare_exchange(binding, proof, code)
+  let assert True =
+    body
+    == "grant_type=authorization_code&client_id=client&redirect_uri=https%3A%2F%2Fapp.test%2Freturn&resource=https%3A%2F%2Ftools.test%2Fitem&code=test%2Bcode&code_verifier=synthetic-verifier-for-a-private-browser-return_12345"
+  let assert "stored" = exchange("exchange " <> endpoint)
   Ok("signed in")
 }
 

@@ -152,6 +152,19 @@ pub type AuthorizationCode {
   AuthorizationCode(String)
 }
 
+/// Private proof from the trusted consumer after committed state consumption.
+/// Recover the original binding and its validated PKCE verifier together.
+pub type StoredVerifier {
+  /// Never reconstruct the binding from the return URL.
+  StoredVerifier(binding: Binding, secret: String)
+}
+
+/// Private POST for the trusted token transport. The body contains secrets.
+pub type TokenRequest {
+  /// Send the body as application/x-www-form-urlencoded over authenticated TLS.
+  TokenRequest(endpoint: String, body: String)
+}
+
 /// Trusted operations for an authenticated callback endpoint.
 pub type SignInAdapter(proof, receipt) {
   /// Consume state atomically against the binding and authenticated session.
@@ -200,6 +213,54 @@ type ServerDocument {
 type Answer {
   Granted(AuthorizationCode)
   Refused
+}
+
+/// Prepare a public client's authorization code exchange inside the trusted
+/// adapter. Check the stored verifier's binding against the live callback.
+/// Supply a validated verifier from private storage. This function neither
+/// consumes state nor sends a request. Never log the request or proof.
+///
+/// ### Prepare a private authorization code exchange <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_token_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/oauth.{
+///   type AuthorizationCode, type Binding, type StoredVerifier, type TokenRequest,
+///   build_token_request,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn prepare_exchange(
+///   current: Binding,
+///   proof: StoredVerifier,
+///   code: AuthorizationCode,
+/// ) -> Result(TokenRequest, Error(AgentError)) {
+///   build_token_request(proof, current:, code:)
+/// }
+/// ```
+pub fn build_token_request(
+  proof: StoredVerifier,
+  current current: Binding,
+  code code: AuthorizationCode,
+) -> Result(TokenRequest, Error(AgentError)) {
+  use _ <- try(require_match(
+    proof.binding == current,
+    current,
+    AuthorizationBindingChanged,
+  ))
+  let ClientId(client) = current.client_id
+  let Resource(resource) = current.resource
+  let AuthorizationCode(value) = code
+  let body =
+    build_form([
+      #("grant_type", "authorization_code"),
+      #("client_id", client),
+      #("redirect_uri", current.redirect_uri),
+      #("resource", resource),
+      #("code", value),
+      #("code_verifier", proof.secret),
+    ])
+  Ok(TokenRequest(current.token_endpoint, body))
 }
 
 /// Resolve the selected challenge or use well-known resource locations.
@@ -812,3 +873,7 @@ fn is_same_secret(expected: BitArray, actual: BitArray) -> Bool {
 
 @external(erlang, "crypto", "hash_equals")
 fn is_equal_secret(expected: BitArray, actual: BitArray) -> Bool
+
+// All form keys and values are UTF-8 binaries, so OTP returns a binary.
+@external(erlang, "uri_string", "compose_query")
+fn build_form(fields: List(#(String, String))) -> String

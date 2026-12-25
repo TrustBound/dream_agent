@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Prepare bound public-client OAuth forms with `build_token_request`.
+
 - Build ordered MCP discovery locations with `get_resource_locations` and `get_issuer_locations`.
 
 - Parse MCP authentication challenges with `dream_agent/oauth.parse_challenges`, preserving scheme-specific metadata and scope.
