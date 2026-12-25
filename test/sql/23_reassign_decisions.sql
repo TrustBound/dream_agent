@@ -20,18 +20,6 @@ SELECT FROM agent_open_decision('red',pg_temp.id(10100),pg_temp.id(401),2,
   ARRAY[ROW(pg_temp.id(10112),'deny',pg_temp.id(10113),'2030-01-01 03:00+00')::agent_decision_timer],
   ROW(pg_temp.id(10114),pg_temp.id(10104),'creator',NULL)::agent_opening_event);
 COMMIT;
-CREATE FUNCTION pg_temp.transfer() RETURNS agent_reassignment_authority LANGUAGE sql AS $$
-  SELECT ROW(pg_current_xact_id(),ROW('red','manager',NULL,ARRAY[]::uuid[])::agent_respondent,
-    ROW(pg_temp.id(10105),pg_temp.id(10106),pg_temp.id(10108),pg_temp.id(10109),
-      'sam',pg_temp.id(10115))::agent_reassignment,
-    pg_temp.id(10116),pg_temp.id(10106),'lee','reviewer',NULL,NULL,'allow')::agent_reassignment_authority
-$$;
-CREATE FUNCTION pg_temp.save_transfer(basis agent_reassignment_authority,event_key integer)
-RETURNS agent_decision_records LANGUAGE sql AS $$
-  SELECT agent_reassign_decision(basis.actor,basis.request,basis,pg_temp.id(10117),
-    ARRAY[ROW(pg_temp.id(10118),'deny',pg_temp.id(10113),'2030-01-01 03:00+00')::agent_decision_timer],
-    pg_temp.id(event_key))
-$$;
 CREATE TEMPORARY TABLE previous_check AS SELECT pg_temp.transfer() AS basis;
 BEGIN;
 SET LOCAL dream_agent.organization='blue';
@@ -82,11 +70,5 @@ SELECT pg_temp.verify((SELECT assigned_to='lee' AND version=pg_temp.id(10106)
   AND NOT EXISTS(SELECT FROM agent_timers WHERE id=pg_temp.id(10118))
   AND NOT EXISTS(SELECT FROM agent_audit WHERE id=pg_temp.id(10125)),
   'rollback preserves original assignment, timers and history');
-BEGIN;
-SELECT pg_temp.verify((pg_temp.save_transfer(pg_temp.transfer(),10125)).action='reassigned',
-  'an authorized change advances the assignment');
-SELECT pg_temp.verify((pg_temp.save_transfer(pg_temp.transfer(),10126)).refusal='changed',
-  'an earlier screen cannot replace the new assignment');
-COMMIT;
 RESET dream_agent.organization;
 RESET ROLE;

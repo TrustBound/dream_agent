@@ -1397,6 +1397,38 @@ def check_writer_revision(psql, env, support):
     compete_for_work(psql, env, connection, launch, launch + "COMMIT;\n")
 
 
+def check_assignment(psql, env, helpers):
+    scope = helpers + "SET ROLE fixture_writer; SET dream_agent.organization='red';\n"
+
+    def read_row(sql):
+        return subprocess.check_output(psql, env=env, text=True, input=scope + sql).strip()
+
+    with subprocess.Popen(["gleam", "run", "-m", "assignment_fixture"], cwd=ROOT,
+                          env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
+        try:
+            if vm.stdout.readline().strip() != "view":
+                raise SystemExit("No request for reviewed assignment")
+            view = read_row("""
+                SELECT organization,id,version,action_ref,revision,assigned_to
+                FROM agent_decisions WHERE id=pg_temp.id(10105) AND status='open';
+            """)
+            if read_session(vm, view) != view + "|manager|sam|on leave":
+                raise SystemExit("Writer did not bind the exact displayed assignment")
+            read_row((ROOT / "test/sql/commit_assignment.sql").read_text())
+            receipt = read_row("""
+                SELECT organization,decision_id,reviewed_version,requested_action_ref,
+                    requested_revision,previous_assignee,actor,requested_assignee,effective_version
+                FROM agent_decision_records WHERE id=pg_temp.id(10125) AND action='reassigned';
+            """)
+            if read_session(vm, receipt) != "committed " + receipt.split("|")[-1]:
+                raise SystemExit("Incorrect effective assignment version")
+        finally:
+            vm.stdin.close()
+        if vm.wait():
+            raise SystemExit("Gleam assignment writer failed")
+    print("Verified the reviewed transfer and its committed receipt across connections")
+
+
 def check_lost_claim(psql, env, support):
     options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     scope = support + "SET ROLE agent_runtime; SET dream_agent.scope='runtime';\n"
@@ -1667,7 +1699,11 @@ def check_schema(psql, env):
             helpers += (ROOT / "test/sql/model_switch_support.sql").read_text()
         if file.name == "59_mcp_sign_ins.sql":
             helpers += (ROOT / "test/sql/sign_in_support.sql").read_text()
+        if file.name == "23_reassign_decisions.sql":
+            helpers += (ROOT / "test/sql/assignment_support.sql").read_text()
         execute(helpers + (ROOT / "test/sql" / file.name).read_text())
+        if file.name == "23_reassign_decisions.sql":
+            check_assignment(psql, env, helpers)
         if file == files[0]:
             migrate(grant)
         versions.append(read_runtime_version(psql, env))

@@ -6583,6 +6583,30 @@ pub fn recipient(id: String) -> Person {
 }
 ```
 
+Use `save_reassignment` with the original view. The writer receives the transfer without the private decision body. Store the reason separately. Return an `AssignmentReceipt` only from a committed reassignment record. A mismatched receipt or unchanged version gives `DecisionChanged`. If the write may have committed, reconcile the history under current permissions before taking another action.
+
+### Transfer a pending decision <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/reassignment.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/decision.{
+  type AssignmentWriter, type Decision, type DecisionVersion, type Person,
+  save_reassignment,
+}
+import dream_agent/error.{type AgentError}
+import dream_errors.{type Error}
+
+pub fn transfer(
+  reviewed: Decision(details),
+  writer: AssignmentWriter(connection),
+  lead: Principal,
+  recipient: Person,
+  reason: String,
+) -> Result(DecisionVersion, Error(AgentError)) {
+  save_reassignment(reviewed, writer, by: lead, to: recipient, reason:)
+}
+```
+
 Migration 23 supplies a PostgreSQL transaction for changing an assignment. The harness owns the policy for who can transfer a pending decision and which destinations qualify. A person identifier alone gives no authority.
 
 1. Call `agent_lock_decision` in the authenticated organization. Resolve the current actor, delegation, recipient, role or policy and authority in that transaction. Protect the authority source through commit.
