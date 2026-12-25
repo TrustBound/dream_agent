@@ -10,10 +10,10 @@ import dream_agent/failure.{
 import dream_agent/identity.{RemoteJobId, RunId}
 import dream_agent/outcome.{SandboxFailed}
 import dream_agent/sandbox.{
-  type ContainerProfile, type JobTransport, type RemoteDispatch, type RemoteJob,
-  type RemoteReply, ContainerProfile, GVisor, Mount, OtherRuntime, ReadOnly,
-  RemoteDispatch, RemoteJob, RemoteReply, RemoteTransport, Request, Scope,
-  Writable, run_operation, stop_session,
+  type ContainerProfile, type JobTransport, type Mount, type RemoteDispatch,
+  type RemoteJob, type RemoteReply, ContainerProfile, GVisor, Mount,
+  OtherRuntime, ReadOnly, RemoteDispatch, RemoteJob, RemoteReply,
+  RemoteTransport, Request, Scope, Writable, run_operation, stop_session,
 }
 import dream_errors.{Conflict, Failed, Unavailable}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -23,10 +23,10 @@ import dream_uuid.{nil}
 import gleam/dynamic.{string}
 import gleam/erlang/process.{
   type Pid, type Subject, is_alive, new_subject, receive_forever, self, send,
-  spawn_unlinked,
+  spawn, spawn_unlinked,
 }
-import gleam/option.{None, Some}
-import gleam/result.{map, replace}
+import gleam/option.{type Option, None, Some}
+import gleam/result.{map}
 import snippets/container_session.{start_container}
 
 type Controls {
@@ -51,8 +51,67 @@ type Port {
   )
 }
 
+// This inventory belongs to the engine and survives loss of a command worker.
+type Inventory {
+  Inventory(container: Option(RemoteJob(Plan)), mounted: List(Mount))
+}
+
+type Control {
+  Store(Inventory, Subject(Inventory))
+  Inspect(Subject(Inventory))
+  Finish(Subject(Inventory))
+}
+
 pub fn tests() -> TestSuite {
   describe("gVisor engine", [
+    it(
+      "release the recorded container and both mounts after engine disconnection",
+      fn() {
+        // Arrange
+        let lost = RemoteDisconnected(job().id, string("engine lost"))
+        let port = Port(..fixture(), result: Error(lost))
+        let control = inventory()
+        let assert Ok(session) = start_tracked(port, control)
+        let before = inspect(control, Inspect)
+        // Act
+        let result = run_operation(session, request("read"))
+        let closed = stop_session(session)
+        let actual = #(before, result, closed, inspect(control, Finish))
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Inventory(Some(job()), profile().mounts),
+          Error(Unavailable("Remote sandbox disconnected", cause(lost))),
+          Ok(Nil),
+          Inventory(None, []),
+        ))
+        |> or_fail_with("Losing the command must not leak either mount")
+      },
+    ),
+    it(
+      "retain unresolved resources when the engine cannot confirm cleanup",
+      fn() {
+        // Arrange
+        let failure = CleanupFailed("engine unavailable")
+        let port = Port(..fixture(), cleanup: Error(failure))
+        let control = inventory()
+        let assert Ok(session) = start_tracked(port, control)
+        // Act
+        let closed = stop_session(session)
+        let actual = #(closed, inspect(control, Finish))
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Error(Failed("Sandbox cleanup failed", cause(failure))),
+          Inventory(Some(job()), profile().mounts),
+        ))
+        |> or_fail_with(
+          "An unsuccessful close must not erase outstanding resources",
+        )
+      },
+    ),
     it("refuse substituted execution controls before execution", fn() {
       // Arrange
       let port =
@@ -265,7 +324,9 @@ pub fn tests() -> TestSuite {
       fn() {
         // Arrange
         let port = fixture()
-        let assert Ok(session) = start(port)
+        let control = inventory()
+        let assert Ok(session) = start_tracked(port, control)
+        let before = inspect(control, Inspect)
         let assert Created(_) = receive_forever(port.events)
         let replies = new_subject()
         let _caller =
@@ -280,6 +341,8 @@ pub fn tests() -> TestSuite {
           receive_forever(replies),
           receive_forever(port.events),
           is_alive(worker),
+          before,
+          inspect(control, Finish),
         )
         // Assert
         actual
@@ -292,6 +355,8 @@ pub fn tests() -> TestSuite {
           )),
           Removed(job()),
           False,
+          Inventory(Some(job()), profile().mounts),
+          Inventory(None, []),
         ))
         |> or_fail_with(
           "Session close interrupts the worker and verifies the container release",
@@ -371,6 +436,74 @@ fn execute(
 }
 
 fn close(port: Port, expected: RemoteJob(Plan)) {
+  use Nil <- map(port.cleanup)
   send(port.events, Removed(expected))
-  replace(port.cleanup, expected)
+  expected
+}
+
+fn inventory() {
+  let ready = new_subject()
+  let _engine =
+    spawn(fn() {
+      let control = new_subject()
+      send(ready, control)
+      serve(control, Inventory(None, []))
+    })
+  receive_forever(ready)
+}
+
+fn serve(control: Subject(Control), current: Inventory) {
+  case receive_forever(control) {
+    Store(next, reply) -> handle_reply(control, next, reply)
+    Inspect(reply) -> handle_reply(control, current, reply)
+    Finish(reply) -> send(reply, current)
+  }
+}
+
+fn handle_reply(control, next, reply) {
+  send(reply, next)
+  serve(control, next)
+}
+
+fn inspect(control, command) {
+  let reply = new_subject()
+  send(control, command(reply))
+  receive_forever(reply)
+}
+
+fn store(control, next) {
+  let reply = new_subject()
+  send(control, Store(next, reply))
+  let assert True = receive_forever(reply) == next
+  Nil
+}
+
+fn start_tracked(port: Port, control: Subject(Control)) {
+  let plan = profile()
+  let tracked =
+    RemoteTransport(
+      ..engine(),
+      open: fn(endpoint, expected) {
+        use created <- map(open(endpoint, expected))
+        store(control, Inventory(Some(created), created.restrictions.mounts))
+        created
+      },
+      close: fn(endpoint, expected) {
+        use released <- map(close(endpoint, expected))
+        let current = inspect(control, Inspect)
+        case current.container == Some(released) {
+          True -> store(control, Inventory(None, []))
+          False -> Nil
+        }
+        released
+      },
+    )
+  start_container(
+    tracked,
+    port,
+    plan.image,
+    plan.mounts,
+    plan.controls,
+    job().scope,
+  )
 }
