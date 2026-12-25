@@ -1053,6 +1053,24 @@ def check_claim_race(psql, env, support):
     compete_for_work(psql, env, connection, first, second)
 
 
+def check_input_race(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+    """
+    accept = "(agent_accept_input('red',pg_temp.id(31000),pg_temp.id(35001),pg_temp.id(35003))).accepted_position"
+    process = "(agent_record_processing('red',pg_temp.id(31000),1,'started')).processing_position"
+    for receipt in (accept, process):
+        first = f"BEGIN; SELECT {receipt}=1;"
+        second = f"SELECT pg_temp.verify({receipt}=1,'same receipt after waiting for commit');"
+        compete_for_work(psql, env, connection, first, second)
+    # Another transaction accepts a different item while the first is uncommitted.
+    other = accept.replace("35003", "35004")
+    last = accept.replace("35003", "35005")
+    compete_for_work(psql, env, connection, f"BEGIN; SELECT {other}=2;",
+                     f"SELECT pg_temp.verify({last}=3,'allocate after the committed predecessor');")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1120,6 +1138,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_atomic_publication.sql").read_text())
     check_claim_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_claim_tree.sql").read_text())
+    check_input_race(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_input_positions.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
