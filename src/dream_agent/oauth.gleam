@@ -9,8 +9,9 @@ import dream_agent/failure.{
   AuthorizationIssuerChanged, AuthorizationIssuerMissing,
   AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, BrowserSessionChanged, BrowserStateChanged,
-  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidPacket,
-  MissingBrowserState, RepeatedAuthorizationParameter, ResourceDiscoveryCrashed,
+  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidIssuerLocation,
+  InvalidPacket, InvalidResourceLocation, MissingBrowserState,
+  RepeatedAuthorizationParameter, ResourceDiscoveryCrashed,
   ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/internal/agent/callback.{run_guarded}
@@ -27,10 +28,13 @@ import gleam/dynamic/decode.{
   type Decoder, bool, field, list, map, optional_field, run, string, success,
 }
 import gleam/list.{contains, map as map_list, try_fold}
-import gleam/option.{type Option, None, Some}
+import gleam/option.{type Option, None, Some, from_result}
 import gleam/result.{map_error, replace_error, try}
 import gleam/set.{type Set}
-import gleam/uri.{parse_query}
+import gleam/string.{contains as contains_text, drop_end, ends_with}
+import gleam/uri.{
+  type Uri, Uri, parse as parse_uri, parse_query, to_string as uri_to_string,
+}
 
 /// Reference to the adapter's private, single-use sign-in record.
 pub type SignInId {
@@ -196,6 +200,65 @@ type ServerDocument {
 type Answer {
   Granted(AuthorizationCode)
   Refused
+}
+
+/// Resolve the selected challenge or use well-known resource locations.
+/// The transport checks the locations before sending any request.
+/// Keep the challenge and the returned locations private.
+///
+/// ### Locate protected resource metadata <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_resource_locations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/oauth.{type Challenge, type Resource, get_resource_locations}
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn resource_locations(
+///   resource: Resource,
+///   challenge: Option(Challenge),
+/// ) -> Result(List(String), Error(AgentError)) {
+///   get_resource_locations(resource, challenge, server: "catalog")
+/// }
+/// ```
+pub fn get_resource_locations(
+  resource: Resource,
+  challenge: Option(Challenge),
+  server server: String,
+) -> Result(List(String), Error(AgentError)) {
+  case get_advertisement(challenge) {
+    Some(location) -> Ok([location])
+    None -> get_resource_fallbacks(resource, server)
+  }
+}
+
+/// Return OAuth and OpenID discovery locations in protocol order.
+/// Use this inside the server reader after validating issuer membership.
+/// The trusted transport authorizes each location before fetching it.
+///
+/// ### Locate metadata for a selected issuer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_issuer_locations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/oauth.{type Issuer, get_issuer_locations}
+/// import dream_errors.{type Error}
+///
+/// pub fn issuer_locations(
+///   issuer: Issuer,
+/// ) -> Result(List(String), Error(AgentError)) {
+///   get_issuer_locations(issuer, server: "catalog")
+/// }
+/// ```
+pub fn get_issuer_locations(
+  issuer: Issuer,
+  server server: String,
+) -> Result(List(String), Error(AgentError)) {
+  let Issuer(identifier) = issuer
+  use address <- try(parse_location(identifier, server, InvalidIssuerLocation))
+  case address.query {
+    Some(_) -> Error(get_location_error(server, InvalidIssuerLocation))
+    None -> Ok(build_issuer_locations(address))
+  }
 }
 
 /// Parse the WWW-Authenticate field values in received order. Supply a safe
@@ -467,6 +530,80 @@ pub fn handle_callback(
         #(adapter, permit, code),
         AuthorizationExchangeCrashed,
       )
+  }
+}
+
+fn get_advertisement(challenge: Option(Challenge)) -> Option(String) {
+  case challenge {
+    Some(Challenge(_, fields)) -> from_result(get(fields, "resource_metadata"))
+    _ -> None
+  }
+}
+
+fn get_resource_fallbacks(
+  resource: Resource,
+  server: String,
+) -> Result(List(String), Error(AgentError)) {
+  let Resource(identifier) = resource
+  use address <- try(parse_location(identifier, server, InvalidResourceLocation))
+  let root = "/.well-known/oauth-protected-resource"
+  let specific = uri_to_string(Uri(..address, path: root <> address.path))
+  let shared = uri_to_string(Uri(..address, path: root, query: None))
+  case specific == shared {
+    True -> Ok([shared])
+    False -> Ok([specific, shared])
+  }
+}
+
+fn build_issuer_locations(address: Uri) -> List(String) {
+  let oauth = "/.well-known/oauth-authorization-server"
+  let openid = "/.well-known/openid-configuration"
+  let first = uri_to_string(Uri(..address, path: oauth <> address.path))
+  let second = uri_to_string(Uri(..address, path: openid <> address.path))
+  case address.path {
+    "" -> [first, second]
+    path -> [first, second, uri_to_string(Uri(..address, path: path <> openid))]
+  }
+}
+
+fn parse_location(
+  identifier: String,
+  server: String,
+  reason: McpFailure,
+) -> Result(Uri, Error(AgentError)) {
+  let failure = get_location_error(server, reason)
+  use address <- try(replace_error(parse_uri(identifier), failure))
+  case address {
+    Uri(scheme: Some(_), host: Some(host), userinfo: None, fragment: None, ..)
+      if host != ""
+    ->
+      Ok(
+        Uri(
+          ..address,
+          host: Some(get_discovery_host(host)),
+          path: get_discovery_path(address.path),
+        ),
+      )
+    _ -> Error(failure)
+  }
+}
+
+fn get_discovery_path(path: String) -> String {
+  case ends_with(path, "/") {
+    True -> drop_end(path, 1)
+    False -> path
+  }
+}
+
+fn get_location_error(server: String, reason: McpFailure) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(None, None, McpFailed(server, reason)))
+}
+
+fn get_discovery_host(host: String) -> String {
+  // The URI parser removes literal brackets and the formatter omits them.
+  case contains_text(host, ":") {
+    True -> "[" <> host <> "]"
+    False -> host
   }
 }
 

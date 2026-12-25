@@ -42,6 +42,10 @@ pub type SandboxFailure {
 
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
+  /// Invalid resource discovery location.
+  InvalidResourceLocation
+  /// Invalid issuer discovery location.
+  InvalidIssuerLocation
   /// Invalid HTTP authentication challenge.
   InvalidChallenge
   /// Repeated HTTP authentication parameter.

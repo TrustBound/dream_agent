@@ -7,9 +7,10 @@ import dream_agent/failure.{
   AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, BrowserSessionChanged, BrowserStateChanged,
   ConnectionLost, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
-  InvalidChallenge, InvalidDocument, InvalidPacket, MissingBrowserState,
-  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
-  ResourceDiscoveryCrashed, ServerDiscoveryCrashed, StateConsumptionCrashed,
+  InvalidChallenge, InvalidDocument, InvalidIssuerLocation, InvalidPacket,
+  InvalidResourceLocation, MissingBrowserState, RepeatedAuthorizationParameter,
+  RepeatedChallengeParameter, RepeatedMember, ResourceDiscoveryCrashed,
+  ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/oauth.{
   type AuthorizationCode, type Binding, type BrowserState, type Issuer,
@@ -31,6 +32,8 @@ import snippets/browser_state.{check_browser}
 import snippets/oauth_binding.{check_discovery, check_return}
 import snippets/oauth_challenges.{read_challenges}
 import snippets/oauth_discovery.{discover_sign_in}
+import snippets/oauth_issuer_locations.{issuer_locations}
+import snippets/oauth_resource_locations.{resource_locations}
 import snippets/oauth_return.{finish_sign_in}
 
 type Event {
@@ -51,6 +54,330 @@ type Behavior {
 
 pub fn tests() -> TestSuite {
   describe("MCP sign-in", [
+    it("use the advertised location from the chosen scheme", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443/tenant"
+      // Act
+      let actual =
+        resource_locations(
+          Resource(identifier),
+          Some(Challenge(
+            "bearer",
+            from_list([#("resource_metadata", "https://other.example/r?q=A")]),
+          )),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(["https://other.example/r?q=A"]))
+      |> or_fail_with(
+        "Expected to use the advertised location from the chosen scheme",
+      )
+    }),
+    it("leave an empty advertised value for explicit transport rejection", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443"
+      // Act
+      let actual =
+        resource_locations(
+          Resource(identifier),
+          Some(Challenge("bearer", from_list([#("resource_metadata", "")]))),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([""]))
+      |> or_fail_with(
+        "Expected to leave an empty advertised value for explicit transport rejection",
+      )
+    }),
+    it("keep scope separate from a missing location", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443/a"
+      // Act
+      let actual =
+        resource_locations(
+          Resource(identifier),
+          Some(Challenge("bearer", from_list([#("scope", "read")]))),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          "https://tools.example:8443/.well-known/oauth-protected-resource/a",
+          "https://tools.example:8443/.well-known/oauth-protected-resource",
+        ]),
+      )
+      |> or_fail_with("Expected to keep scope separate from a missing location")
+    }),
+    it("use well known discovery for an encoded challenge", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443"
+      // Act
+      let actual =
+        resource_locations(
+          Resource(identifier),
+          Some(TokenChallenge("other", "private")),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(["https://tools.example:8443/.well-known/oauth-protected-resource"]),
+      )
+      |> or_fail_with(
+        "Expected to use well known discovery for an encoded challenge",
+      )
+    }),
+    it("keep the raw path query and port before the root fallback", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443/a%2Fb/tool?x=one&x=two"
+      // Act
+      let actual = resource_locations(Resource(identifier), None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          "https://tools.example:8443/.well-known/oauth-protected-resource/a%2Fb/tool?x=one&x=two",
+          "https://tools.example:8443/.well-known/oauth-protected-resource",
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to keep the raw path query and port before the root fallback",
+      )
+    }),
+    it("avoid a second copy of the root location", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443/"
+      // Act
+      let actual = resource_locations(Resource(identifier), None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(["https://tools.example:8443/.well-known/oauth-protected-resource"]),
+      )
+      |> or_fail_with("Expected to avoid a second copy of the root location")
+    }),
+    it("preserve a resource query without a path", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443?id=xy"
+      // Act
+      let actual = resource_locations(Resource(identifier), None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          "https://tools.example:8443/.well-known/oauth-protected-resource?id=xy",
+          "https://tools.example:8443/.well-known/oauth-protected-resource",
+        ]),
+      )
+      |> or_fail_with("Expected to preserve a resource query without a path")
+    }),
+    it("preserve the literal address of an IPv6 resource", fn() {
+      // Arrange
+      let identifier = "https://[::1]:8443/"
+      // Act
+      let actual = resource_locations(Resource(identifier), None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(["https://[::1]:8443/.well-known/oauth-protected-resource"]),
+      )
+      |> or_fail_with(
+        "Expected to preserve the literal address of an IPv6 resource",
+      )
+    }),
+    it("reject a relative resource path", fn() {
+      // Arrange
+      let identifier = "/private"
+      // Act
+      let actual = resource_locations(Resource(identifier), None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid resource discovery location",
+          AgentError(None, None, McpFailed("catalog", InvalidResourceLocation)),
+        )),
+      )
+      |> or_fail_with("Expected to reject a relative resource path")
+    }),
+    it("reject an empty authority", fn() {
+      // Arrange
+      let identifier = "https:///abc"
+      // Act
+      let actual = resource_locations(Resource(identifier), None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid resource discovery location",
+          AgentError(None, None, McpFailed("catalog", InvalidResourceLocation)),
+        )),
+      )
+      |> or_fail_with("Expected to reject an empty authority")
+    }),
+    it("reject a malformed address", fn() {
+      // Arrange
+      let identifier = "https://[bad"
+      // Act
+      let actual = resource_locations(Resource(identifier), None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid resource discovery location",
+          AgentError(None, None, McpFailed("catalog", InvalidResourceLocation)),
+        )),
+      )
+      |> or_fail_with("Expected to reject a malformed address")
+    }),
+    it("reject a resource fragment", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443#secret"
+      // Act
+      let actual = resource_locations(Resource(identifier), None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid resource discovery location",
+          AgentError(None, None, McpFailed("catalog", InvalidResourceLocation)),
+        )),
+      )
+      |> or_fail_with("Expected to reject a resource fragment")
+    }),
+    it("reject embedded user credentials", fn() {
+      // Arrange
+      let identifier = "https://person:private@tools.example"
+      // Act
+      let actual = resource_locations(Resource(identifier), None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid resource discovery location",
+          AgentError(None, None, McpFailed("catalog", InvalidResourceLocation)),
+        )),
+      )
+      |> or_fail_with("Expected to reject embedded user credentials")
+    }),
+    it("offer OAuth before OpenID at the issuer root", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443"
+      // Act
+      let actual = issuer_locations(Issuer(identifier))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          "https://tools.example:8443/.well-known/oauth-authorization-server",
+          "https://tools.example:8443/.well-known/openid-configuration",
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to offer OAuth before OpenID at the issuer root",
+      )
+    }),
+    it("avoid duplicate OpenID discovery for a root slash", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443/"
+      // Act
+      let actual = issuer_locations(Issuer(identifier))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          "https://tools.example:8443/.well-known/oauth-authorization-server",
+          "https://tools.example:8443/.well-known/openid-configuration",
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to avoid duplicate OpenID discovery for a root slash",
+      )
+    }),
+    it("preserve tenant paths for both OpenID placements", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443/a/b/"
+      // Act
+      let actual = issuer_locations(Issuer(identifier))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          "https://tools.example:8443/.well-known/oauth-authorization-server/a/b",
+          "https://tools.example:8443/.well-known/openid-configuration/a/b",
+          "https://tools.example:8443/a/b/.well-known/openid-configuration",
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to preserve tenant paths for both OpenID placements",
+      )
+    }),
+    it("retain brackets for an IPv6 issuer without a port", fn() {
+      // Arrange
+      let identifier = "https://[2001:db8::1]"
+      // Act
+      let actual = issuer_locations(Issuer(identifier))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          "https://[2001:db8::1]/.well-known/oauth-authorization-server",
+          "https://[2001:db8::1]/.well-known/openid-configuration",
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to retain brackets for an IPv6 issuer without a port",
+      )
+    }),
+    it("reject an issuer query", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443?secret"
+      // Act
+      let actual = issuer_locations(Issuer(identifier))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid issuer discovery location",
+          AgentError(None, None, McpFailed("catalog", InvalidIssuerLocation)),
+        )),
+      )
+      |> or_fail_with("Expected to reject an issuer query")
+    }),
+    it("reject an issuer fragment", fn() {
+      // Arrange
+      let identifier = "https://tools.example:8443#secret"
+      // Act
+      let actual = issuer_locations(Issuer(identifier))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid issuer discovery location",
+          AgentError(None, None, McpFailed("catalog", InvalidIssuerLocation)),
+        )),
+      )
+      |> or_fail_with("Expected to reject an issuer fragment")
+    }),
+
     it("keep absent authentication fields distinct from malformed input", fn() {
       // Arrange
       let headers: List(String) = []
