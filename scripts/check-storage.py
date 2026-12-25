@@ -1220,6 +1220,44 @@ def check_budget_race(psql, env, support):
                      "SELECT pg_temp.reject('SELECT pg_temp.reserve(41002)','23514'); COMMIT;\n")
 
 
+def check_remote_wait(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+    """
+    # Simulate an owner on a different connection, with no notifications
+    # delivered to the observer before or between committed transitions.
+    changes = """
+        BEGIN;
+        UPDATE agent_runs SET status='waiting', run_version=pg_temp.id(42005) WHERE id=pg_temp.id(42000);
+        UPDATE agent_runs SET status='running', run_version=pg_temp.id(42006) WHERE id=pg_temp.id(42000);
+        COMMIT;
+        UPDATE agent_runs SET status='waiting', run_version=pg_temp.id(42007) WHERE id=pg_temp.id(42000);
+        UPDATE agent_runs SET status='running', run_version=pg_temp.id(42008) WHERE id=pg_temp.id(42000);
+    """
+    subprocess.run(psql, input=connection + changes, env=env, text=True, check=True)
+    observe = """
+        SELECT pg_temp.verify(agent_observe_run('red',pg_temp.id(42000),pg_temp.id(42002),
+          'on_pause_or_finish')=pg_temp.id(42007) AND
+          agent_observe_run('red',pg_temp.id(42000),pg_temp.id(42002),'on_finish') IS NULL,
+          'remote callers disagree only by their explicit wait choice');
+    """
+    subprocess.run(psql, input=connection + observe, env=env, text=True, check=True)
+    finish = """
+        SELECT FROM agent_claim_tree('red',pg_temp.id(42000),pg_temp.id(42080),9007199254740993);
+        CREATE FUNCTION pg_temp.control(v integer,op text) RETURNS agent_runs LANGUAGE sql AS $$
+          WITH change AS (SELECT ROW('red',pg_temp.id(42000),pg_temp.id(v),op,
+            pg_temp.id(v+30))::agent_control_request AS request)
+          SELECT agent_control_run(request,ROW(pg_current_xact_id(),
+            ROW('red','lee',NULL,'{}')::agent_respondent,request,'allow',pg_temp.id(42091)),
+            pg_temp.id(42080),1,pg_temp.id(v+1),pg_temp.id(v+40)) FROM change
+        $$;
+        SELECT FROM pg_temp.control(42008,'cancel');
+        SELECT FROM pg_temp.control(42009,'resume');
+    """
+    subprocess.run(psql, input=connection + finish, env=env, text=True, check=True)
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1301,6 +1339,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_eligible_work.sql").read_text())
     check_budget_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
+    check_remote_wait(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_wait_history.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
