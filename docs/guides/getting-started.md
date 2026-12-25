@@ -40,6 +40,10 @@ Install migration 41 before relying on the session ordering default. Omit `input
 
 Read the session's ordering on reconnect and handoff. Update `active_agent` without changing `input_order`. A conflicting update fails as a whole. This setting does not order outbound feed events.
 
+Install migration 43 for the PostgreSQL publication transaction. In the same transaction, authorize the publisher and call `agent_lock_publication` with the organization, topic and key before reading the accepted history. Resolve duplicate eligibility under the configured policy while holding that lock. Recheck authority before committing. Supply the accepted ID to `agent_save_publication` for reuse, or an explicit new identity and delivery plan for new work.
+
+Each accepted delivery creates a durable wake-up with its message and delivery IDs. A duplicate returns the original ID without another delivery. If delivery creation fails, roll back the publication. Keep payload persistence, session acceptance and audit writes in the same transaction. This storage operation does not choose a deduplication window or implement the session acceptance adapter. Use a trusted writer for the lock and publication tables. Direct inserts bypass this protocol.
+
 Use the opaque subscriber UUID in `agent_ref`. Resolve the session by organization, subscriber and subject. A subjectless message needs a new session. The driver supplies that session. The active agent can change on handoff without changing the original subscription or session order. The delivery trigger reads the publication, so the writer needs read access to `agent_topic_messages` in the same scope.
 
 Under the current tree lease, insert the new run with `caused_by_message` and bind its pending delivery in the same transaction. The database checks the organization, message, subscriber, session and run together at commit. A rollback leaves the original delivery pending. The dispatcher still owns admission, ordering, wake-ups and any related feed entries. Applying the migration starts no work.

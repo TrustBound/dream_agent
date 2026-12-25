@@ -1015,6 +1015,31 @@ def check_lease_renewal(psql, env, support):
     print("Verified renewal observes database expiry after tree lock contention")
 
 
+def check_publication_race(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        CREATE FUNCTION pg_temp.publish_once(candidate integer) RETURNS uuid LANGUAGE plpgsql AS $$
+        DECLARE existing uuid;
+        BEGIN
+          PERFORM agent_lock_publication('red','orders','concurrent');
+          SELECT (SELECT id FROM agent_topic_messages
+            WHERE organization='red' AND topic='orders' AND message_key='concurrent'
+              AND status='accepted') INTO existing;
+          RETURN agent_save_publication('red','orders','concurrent',existing,pg_temp.id(candidate),
+            'v1',NULL,pg_temp.id(33003),pg_temp.id(33004),NULL,
+            ARRAY[ROW(pg_temp.id(candidate+1),pg_temp.id(33007),NULL)::agent_delivery_target]);
+        END
+        $$;
+    """
+    first = "BEGIN; SELECT pg_temp.publish_once(33001)=pg_temp.id(33001);"
+    second = """
+        SELECT pg_temp.verify(pg_temp.publish_once(33011)=pg_temp.id(33001),
+          'duplicate returns the committed identity');
+    """
+    compete_for_work(psql, env, connection, first, second)
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1078,6 +1103,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_run_control.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_session_order.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_live_evaluation.sql").read_text())
+    check_publication_race(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_atomic_publication.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
