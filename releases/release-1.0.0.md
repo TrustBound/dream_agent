@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Verify Seatbelt socket denial and cancellation of a fixed process group on macOS.
+
 - Bind each ordered topic delivery to one recoverable subscriber run under contention with migration 78.
 
 - Choose NoCorrections or AllowCorrections with a positive count and private feedback when validating structured output.
