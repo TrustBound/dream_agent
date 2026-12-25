@@ -10,27 +10,291 @@ import dream_agent/failure.{
   Field, InvalidPublicationWindow, MissingField, SchemaFault,
 }
 import dream_agent/identity.{DefinitionVersion}
-import dream_agent/outcome.{AnswerInvalid, ConfigInvalid, DefinitionUnavailable}
+import dream_agent/outcome.{
+  AnswerInvalid, ConfigInvalid, DefinitionUnavailable, HistoryDenied,
+}
+import dream_agent/replay.{Available, Removed}
 import dream_agent/topic.{
-  type MessageId, type Publication, Message, MessageId, Named, Publication,
-  build_message, deserialize_publication, get_source, serialize_publication,
-  set_message_key, set_message_subject,
+  type MessageEvent, type MessageId, type MessageSource, type MessageStore,
+  type Publication, Message, MessageEvent, MessageId, MessageStore, Named,
+  NamedSource, ProducerSource, Publication, build_message,
+  deserialize_publication, get_source, serialize_publication, set_message_key,
+  set_message_subject,
 }
 import dream_errors.{type Error, Failed, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, nil, to_string}
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/time/duration.{nanoseconds, seconds}
+import gleam/time/timestamp.{from_unix_seconds}
 import snippets/alert_topic.{Alert, alert_topic}
 import snippets/completion_channel.{completion_channel}
 import snippets/deliver_alert.{deliver_alert}
+import snippets/message_history.{read_event, read_events}
 import snippets/text_channel.{text_channel}
 import snippets/windowed_message.{submit_event}
 
+type HistoryRows {
+  HistoryRows(
+    single: Result(Option(MessageEvent(String)), Error(AgentError)),
+    collection: Result(List(MessageEvent(String)), Error(AgentError)),
+  )
+}
+
 pub fn tests() -> TestSuite {
   describe("Typed message topics", [
+    it("read authorized content", fn() {
+      // Arrange
+      let store = history(HistoryRows(Ok(Some(event())), Ok([])))
+
+      // Act
+      let actual =
+        read_event(
+          MessageId(nil),
+          text_channel(DefinitionVersion("v1")),
+          store,
+          reader(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Some(event())))
+      |> or_fail_with("Expected to read authorized content")
+    }),
+    it("recognize an event after body removal", fn() {
+      // Arrange
+      let store =
+        history(HistoryRows(
+          Ok(Some(MessageEvent(..event(), content: Removed))),
+          Ok([]),
+        ))
+
+      // Act
+      let actual =
+        read_event(
+          MessageId(nil),
+          text_channel(DefinitionVersion("v1")),
+          store,
+          reader(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Some(MessageEvent(..event(), content: Removed))))
+      |> or_fail_with("Expected to recognize an event after body removal")
+    }),
+    it("distinguish an absent event", fn() {
+      // Arrange
+      let store = history(HistoryRows(Ok(None), Ok([])))
+
+      // Act
+      let actual =
+        read_event(
+          MessageId(nil),
+          text_channel(DefinitionVersion("v1")),
+          store,
+          reader(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(None))
+      |> or_fail_with("Expected to distinguish an absent event")
+    }),
+    it("preserve a refused read", fn() {
+      // Arrange
+      let store = history(HistoryRows(Error(refused("revoked")), Ok([])))
+
+      // Act
+      let actual =
+        read_event(
+          MessageId(nil),
+          text_channel(DefinitionVersion("v1")),
+          store,
+          reader(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(refused("revoked")))
+      |> or_fail_with("Expected to preserve a refused read")
+    }),
+    it("reject the wrong identifier", fn() {
+      // Arrange
+      let store =
+        history(HistoryRows(
+          Ok(Some(MessageEvent(..event(), id: MessageId(max)))),
+          Ok([]),
+        ))
+
+      // Act
+      let actual =
+        read_event(
+          MessageId(nil),
+          text_channel(DefinitionVersion("v1")),
+          store,
+          reader(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(refused("Message scope changed")))
+      |> or_fail_with("Expected to reject the wrong identifier")
+    }),
+    it("reject a foreign event", fn() {
+      // Arrange
+      let store =
+        history(HistoryRows(
+          Ok(Some(MessageEvent(..event(), organization: "blue"))),
+          Ok([]),
+        ))
+
+      // Act
+      let actual =
+        read_event(
+          MessageId(nil),
+          text_channel(DefinitionVersion("v1")),
+          store,
+          reader(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(refused("Message scope changed")))
+      |> or_fail_with("Expected to reject a foreign event")
+    }),
+    it("reject the previous reader", fn() {
+      // Arrange
+      let store =
+        history(HistoryRows(
+          Ok(Some(MessageEvent(..event(), reader: "other"))),
+          Ok([]),
+        ))
+
+      // Act
+      let actual =
+        read_event(
+          MessageId(nil),
+          text_channel(DefinitionVersion("v1")),
+          store,
+          reader(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(refused("Message scope changed")))
+      |> or_fail_with("Expected to reject the previous reader")
+    }),
+    it("reject a different stored version", fn() {
+      // Arrange
+      let store =
+        history(HistoryRows(
+          Ok(Some(
+            MessageEvent(
+              ..event(),
+              source: NamedSource("notes", DefinitionVersion("v2")),
+            ),
+          )),
+          Ok([]),
+        ))
+
+      // Act
+      let actual =
+        read_event(
+          MessageId(nil),
+          text_channel(DefinitionVersion("v1")),
+          store,
+          reader(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(refused("Message scope changed")))
+      |> or_fail_with("Expected to reject a different stored version")
+    }),
+    it("preserve ordered authorized events after deletion", fn() {
+      // Arrange
+      let rows = [
+        MessageEvent(..event(), id: MessageId(max), content: Removed),
+        event(),
+      ]
+      let store = history(HistoryRows(Ok(None), Ok(rows)))
+
+      // Act
+      let actual =
+        read_events(text_channel(DefinitionVersion("v1")), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(rows))
+      |> or_fail_with(
+        "Expected to preserve ordered authorized events after deletion",
+      )
+    }),
+    it("withhold the entire list on a foreign row", fn() {
+      // Arrange
+      let rows = [event(), MessageEvent(..event(), organization: "blue")]
+      let store = history(HistoryRows(Ok(None), Ok(rows)))
+
+      // Act
+      let actual =
+        read_events(text_channel(DefinitionVersion("v1")), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(refused("Message scope changed")))
+      |> or_fail_with("Expected to withhold the entire list on a foreign row")
+    }),
+    it("propagate a collection failure without reconstructing history", fn() {
+      // Arrange
+      let store = history(HistoryRows(Ok(None), Error(refused("unavailable"))))
+
+      // Act
+      let actual =
+        read_events(text_channel(DefinitionVersion("v1")), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(refused("unavailable")))
+      |> or_fail_with(
+        "Expected to propagate a collection failure without reconstructing history",
+      )
+    }),
+    it("identify a completion by its bound producer", fn() {
+      // Arrange
+      let subject: Agent(Nil, String, String) = agent(name: "notes")
+      let binding = create_binding(subject, reference: create_agent_ref(max))
+      let row =
+        MessageEvent(..event(), source: ProducerSource(create_agent_ref(max)))
+      let store =
+        MessageStore(
+          row,
+          fn(found, _, _, _) { Ok(Some(found)) },
+          fn(found, _, _) { Ok([found]) },
+        )
+
+      // Act
+      let actual = read_events(completion_channel(binding), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([row]))
+      |> or_fail_with("Expected to identify a completion by its bound producer")
+    }),
     it(
       "pass the exact fixed window and return the previous message identity",
       fn() {
@@ -434,5 +698,51 @@ fn commit_event(
     True -> Ok(MessageId(nil))
     False ->
       Error(Failed("Refused", AgentError(None, None, DefinitionUnavailable)))
+  }
+}
+
+fn reader() -> Principal {
+  Principal("lee", "red", [])
+}
+
+fn event() -> MessageEvent(String) {
+  MessageEvent(
+    MessageId(nil),
+    "red",
+    "lee",
+    NamedSource("notes", DefinitionVersion("v1")),
+    from_unix_seconds(0),
+    Available("private"),
+  )
+}
+
+fn refused(reason: String) -> Error(AgentError) {
+  Failed("History access denied", AgentError(None, None, HistoryDenied(reason)))
+}
+
+fn history(rows: HistoryRows) -> MessageStore(HistoryRows, String) {
+  MessageStore(rows, load_one, load_collection)
+}
+
+fn load_one(
+  rows: HistoryRows,
+  actor: Principal,
+  source: MessageSource,
+  id: MessageId,
+) -> Result(Option(MessageEvent(String)), Error(AgentError)) {
+  case #(actor, source, id) == #(reader(), event().source, MessageId(nil)) {
+    True -> rows.single
+    False -> Error(refused("unexpected scope"))
+  }
+}
+
+fn load_collection(
+  rows: HistoryRows,
+  actor: Principal,
+  source: MessageSource,
+) -> Result(List(MessageEvent(String)), Error(AgentError)) {
+  case #(actor, source) == #(reader(), event().source) {
+    True -> rows.collection
+    False -> Error(refused("unexpected scope"))
   }
 }

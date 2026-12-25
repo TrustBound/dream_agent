@@ -12,6 +12,8 @@
 
 ### Added
 
+- Read authorized message events with `load_message` and `load_messages`. Preserve the accepted event when its private body is removed.
+
 - Verify journal, dispatch, helper creation, finalization and release through the public step driver while another server takes ownership.
 
 - Save named publications with an explicit fixed or sliding window. Migration 64 preserves original acceptance and orders deliveries once for a duplicate key.

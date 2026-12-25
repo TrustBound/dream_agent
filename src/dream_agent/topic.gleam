@@ -1,17 +1,20 @@
 //// Assemble typed messages without a dispatcher, persistence or a model.
 //// A trusted store resolves the original topic version and authorizes access.
 
-import dream_access.{type AgentRef}
+import dream_access.{type AgentRef, type Principal}
 import dream_agent/error.{type AgentError}
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/provider/problem.{create_error}
-import dream_agent/outcome.{DefinitionUnavailable}
+import dream_agent/outcome.{DefinitionUnavailable, HistoryDenied}
+import dream_agent/replay.{type Content}
 import dream_agent/schema.{type Schema, parse_input, string_schema}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid, to_string}
 import gleam/json.{type Json, string}
+import gleam/list.{all}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
+import gleam/time/timestamp.{type Timestamp}
 
 /// A stable publication identity shared by every delivery.
 pub type MessageId {
@@ -65,6 +68,130 @@ pub type Publication {
     subject: Option(String),
     body: String,
   )
+}
+
+/// Identity used to scope a history query without exposing routing keys.
+pub type MessageSource {
+  /// Resolve a named publication under its recorded schema.
+  NamedSource(name: String, version: DefinitionVersion)
+  /// Read a completion through the producing run's authorized definition.
+  ProducerSource(producer: AgentRef)
+}
+
+/// One event projected for a specific authorized reader.
+pub type MessageEvent(value) {
+  /// A removed body retains the identity, source and acceptance time.
+  MessageEvent(
+    id: MessageId,
+    organization: String,
+    reader: String,
+    source: MessageSource,
+    at: Timestamp,
+    content: Content(value),
+  )
+}
+
+/// Trusted history projection. Authenticate the principal, check live access
+/// and resolve permitted bodies in the store query, including on replay.
+pub type MessageStore(connection, value) {
+  /// Use Removed only for confirmed removal. Propagate storage failures.
+  MessageStore(
+    connection: connection,
+    read: fn(connection, Principal, MessageSource, MessageId) ->
+      Result(Option(MessageEvent(value)), Error(AgentError)),
+    collect: fn(connection, Principal, MessageSource) ->
+      Result(List(MessageEvent(value)), Error(AgentError)),
+  )
+}
+
+/// Read the exact event under the current audience. An absent event differs
+/// from a visible event whose content was removed.
+///
+/// ### Read authorized events after content removal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/message_history.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/topic.{
+///   type MessageEvent, type MessageId, type MessageStore, type Topic, load_message,
+///   load_messages,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn read_event(
+///   id: MessageId,
+///   channel: Topic(value),
+///   store: MessageStore(connection, value),
+///   reader: Principal,
+/// ) -> Result(Option(MessageEvent(value)), Error(AgentError)) {
+///   load_message(id, store, by: reader, from: channel)
+/// }
+///
+/// pub fn read_events(
+///   channel: Topic(value),
+///   store: MessageStore(connection, value),
+///   reader: Principal,
+/// ) -> Result(List(MessageEvent(value)), Error(AgentError)) {
+///   load_messages(channel, store, by: reader)
+/// }
+/// ```
+pub fn load_message(
+  id: MessageId,
+  store: MessageStore(connection, value),
+  by reader: Principal,
+  from channel: Topic(value),
+) -> Result(Option(MessageEvent(value)), Error(AgentError)) {
+  let source = get_message_source(channel.source)
+  use found <- try(store.read(store.connection, reader, source, id))
+  case found {
+    None -> Ok(None)
+    Some(event) -> validate_event(event, id, source, reader)
+  }
+}
+
+/// Preserve store order. A mismatched row invalidates the entire projection.
+///
+/// ### Read authorized events after content removal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/message_history.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/topic.{
+///   type MessageEvent, type MessageId, type MessageStore, type Topic, load_message,
+///   load_messages,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn read_event(
+///   id: MessageId,
+///   channel: Topic(value),
+///   store: MessageStore(connection, value),
+///   reader: Principal,
+/// ) -> Result(Option(MessageEvent(value)), Error(AgentError)) {
+///   load_message(id, store, by: reader, from: channel)
+/// }
+///
+/// pub fn read_events(
+///   channel: Topic(value),
+///   store: MessageStore(connection, value),
+///   reader: Principal,
+/// ) -> Result(List(MessageEvent(value)), Error(AgentError)) {
+///   load_messages(channel, store, by: reader)
+/// }
+/// ```
+pub fn load_messages(
+  channel: Topic(value),
+  store: MessageStore(connection, value),
+  by reader: Principal,
+) -> Result(List(MessageEvent(value)), Error(AgentError)) {
+  let source = get_message_source(channel.source)
+  use events <- try(store.collect(store.connection, reader, source))
+  case all(events, match_reader(_, source, reader)) {
+    True -> Ok(events)
+    False -> Error(create_error(HistoryDenied("Message scope changed")))
+  }
 }
 
 /// Define a named message with a versioned schema and JSON writer.
@@ -416,5 +543,33 @@ fn require_codec(
   case message.name == codec.name, message.version == codec.version {
     True, True -> Ok(Nil)
     _, _ -> Error(create_error(DefinitionUnavailable))
+  }
+}
+
+fn get_message_source(source: Source(value)) -> MessageSource {
+  case source {
+    Named(codec) -> NamedSource(codec.name, codec.version)
+    Completion(producer) -> ProducerSource(producer)
+  }
+}
+
+fn match_reader(
+  event: MessageEvent(value),
+  source: MessageSource,
+  reader: Principal,
+) -> Bool {
+  #(event.organization, event.reader, event.source)
+  == #(reader.organization, reader.id, source)
+}
+
+fn validate_event(
+  event: MessageEvent(value),
+  id: MessageId,
+  source: MessageSource,
+  reader: Principal,
+) -> Result(Option(MessageEvent(value)), Error(AgentError)) {
+  case #(event.id, match_reader(event, source, reader)) == #(id, True) {
+    True -> Ok(Some(event))
+    False -> Error(create_error(HistoryDenied("Message scope changed")))
   }
 }

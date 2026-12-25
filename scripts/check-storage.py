@@ -1058,6 +1058,32 @@ def check_lease_renewal(psql, env, support):
     print("Verified renewal observes database expiry after tree lock contention")
 
 
+def check_message_history(execute, support):
+    # The store's current permissions and content are read on a fresh connection
+    # on each side of removal. Never embed body text in the immutable table.
+    execute(support + """
+        CREATE TABLE fixture_topic_payloads(
+          organization text, reference uuid, body text NOT NULL, PRIMARY KEY(organization,reference));
+        CREATE TABLE fixture_topic_readers(
+          organization text, message_id uuid, person text, PRIMARY KEY(organization,message_id,person));
+        GRANT SELECT ON fixture_topic_payloads,fixture_topic_readers TO fixture_writer;
+        INSERT INTO fixture_topic_payloads VALUES ('red',pg_temp.id(33003),'private event');
+        INSERT INTO fixture_topic_readers VALUES
+          ('red',pg_temp.id(33001),'lee'),('red',pg_temp.id(33021),'lee');
+    """)
+    projection = support + (ROOT / "test/sql/message_read_support.sql").read_text()
+    execute(projection + (ROOT / "test/sql/message_read_before.sql").read_text())
+    execute(support + """
+        BEGIN;
+        DELETE FROM fixture_topic_payloads WHERE organization='red' AND reference=pg_temp.id(33003);
+        DELETE FROM fixture_topic_readers WHERE organization='red' AND message_id=pg_temp.id(33021);
+        COMMIT;
+    """)
+    execute(projection + (ROOT / "test/sql/message_read_after.sql").read_text())
+    execute("DROP TABLE fixture_topic_readers,fixture_topic_payloads;")
+    print("Verified scoped event history after body deletion, access loss and reconnect")
+
+
 def check_publication_race(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -1867,6 +1893,7 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_live_evaluation.sql").read_text())
     check_publication_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_atomic_publication.sql").read_text())
+    check_message_history(execute, support)
     check_claim_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_claim_tree.sql").read_text())
     check_input_race(psql, env, support)
