@@ -1,32 +1,42 @@
 //// A rebuilt turn can use a durable fact without reusing any local reply.
 
+import dream_agent/action.{AttemptId}
 import dream_agent/driver.{
   type ModelEntry, type ModelKey, type ModelProgress, Advanced, MissingBody,
-  ModelKey, ModelScope, Reconcile, RequestSettings, Settled, Started, Stopped,
-  Unconfirmed, Vacant,
+  ModelKey, ModelScope, Primary, Reconcile, RequestSettings, Settled, Started,
+  Stopped, Switched, Unconfirmed, Vacant,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{Overloaded}
 import dream_agent/identity.{DefinitionVersion, RunId}
+import dream_agent/limit.{TurnLimit, apply_limits, create_limits, set_max_turns}
+import dream_agent/message.{Succeeded, ToolResult, UserMessage, UserText}
 import dream_agent/mock_model.{Closed, Exchange, Received, create_tool_reply}
 import dream_agent/outcome.{
-  BudgetNotSet, ContentRemoved, IncompatibleAnswer, InvalidStepReply,
-  ModelStepMismatch, ModelStepUnavailable, ModelTaskFailed, ModelTaskInterrupted,
-  OwnershipLost, ProviderFailed, RunChanged,
+  AttemptConflict, BudgetNotSet, ContentRemoved, IncompatibleAnswer,
+  InvalidStepReply, LimitReached, ModelStepMismatch, ModelStepUnavailable,
+  ModelTaskFailed, ModelTaskInterrupted, OwnershipLost, ProviderFailed,
+  RunChanged,
 }
 import dream_agent/provider.{
   type AttemptOutcome, Admission, BudgetRefused, ConsultBackoff, HighEffort,
-  ModelAttempt, ModelFailed, ModelReceipt, ModelReceived, ModelRequest,
-  ModelResponse, PausedByProvider, ProviderState, create_settings, provider,
+  Model, ModelAttempt, ModelFailed, ModelOptions, ModelReceipt, ModelReceived,
+  ModelRequest, ModelResponse, PausedByProvider, ProviderState, create_settings,
+  provider,
 }
 import dream_agent/replay.{AgentDefinition}
-import dream_agent/turn.{NeedModel, NeedTools, Produced, StepPosition, get_plan}
+import dream_agent/turn.{
+  NeedModel, NeedTools, Produced, StepPosition, ToolBatchResult, apply_reply,
+  create_reply, get_plan, get_request_input, get_request_position,
+}
 import dream_errors.{type Error}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
+import snippets/managed_step.{managed_step}
+import snippets/managed_task.{managed_task}
 
 import dream_uuid.{nil}
 import gleam/erlang/process.{
@@ -53,6 +63,277 @@ type Progress =
 
 pub fn tests() -> TestSuite {
   describe("Durable model step", [
+    it(
+      "recover the switched response with the original typed output reader",
+      fn() {
+        // Arrange
+        let result = ModelReceived([], alternate_receipt())
+        // Act
+        let actual = advanced_plan(replay_switch(replacement(), Some(result)))
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(replacement().id, Ok(Produced(42))))
+        |> or_fail_with(
+          "Expected to recover the switched response with the original typed output reader",
+        )
+      },
+    ),
+    it("reconcile a switched attempt without resending", fn() {
+      // Arrange
+      let next = replacement()
+      // Act
+      let actual = replay_switch(next, None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Reconcile(next.id)))
+      |> or_fail_with(
+        "Expected to reconcile a switched attempt without resending",
+      )
+    }),
+    it("retain a failed destination under its own attempt identity", fn() {
+      // Arrange
+      let failure = ModelFailed([], problem(OwnershipLost), ConsultBackoff)
+      // Act
+      let actual = replay_switch(replacement(), Some(failure))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Stopped(replacement().id, failure)))
+      |> or_fail_with(
+        "Expected to retain a failed destination under its own attempt identity",
+      )
+    }),
+    it("reject an original receipt presented as the fallback response", fn() {
+      // Arrange
+      let result = received()
+      // Act
+      let actual = replay_switch(replacement(), Some(result))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ModelStepMismatch)))
+      |> or_fail_with(
+        "Expected to reject an original receipt presented as the fallback response",
+      )
+    }),
+    it("reject a switched record with a reused attempt identity", fn() {
+      // Arrange
+      let next = ModelAttempt(..replacement(), id: attempt_id())
+      // Act
+      let actual = replay_switch(next, None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(AttemptConflict)))
+      |> or_fail_with(
+        "Expected to reject a switched record with a reused attempt identity",
+      )
+    }),
+    it("refuse an inherited server continuation on fallback recovery", fn() {
+      // Arrange
+      let request =
+        ModelRequest(
+          ..replacement().request,
+          state: Some(ProviderState("old", "private", "old", [])),
+        )
+      // Act
+      let actual = replay_switch(ModelAttempt(..replacement(), request:), None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ModelStepMismatch)))
+      |> or_fail_with(
+        "Expected to refuse an inherited server continuation on fallback recovery",
+      )
+    }),
+    it("refuse a changed output contract on fallback recovery", fn() {
+      // Arrange
+      let request = ModelRequest(..replacement().request, output: None)
+      // Act
+      let actual = replay_switch(ModelAttempt(..replacement(), request:), None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ModelStepMismatch)))
+      |> or_fail_with(
+        "Expected to refuse a changed output contract on fallback recovery",
+      )
+    }),
+    it("refuse a switch recorded for another position", fn() {
+      // Arrange
+      let wrong = ModelKey(..key(), position: StepPosition("other", 0))
+      let entry = Switched(wrong, attempt(), replacement(), None)
+      // Act
+      let actual =
+        managed_step(
+          initial(),
+          fn(_) { Ok(entry) },
+          key().scope,
+          settings(),
+          shape(1),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ModelStepMismatch)))
+      |> or_fail_with(
+        "Expected to refuse a switch recorded for another position",
+      )
+    }),
+    it("keep only destination history after a switched tool exchange", fn() {
+      // Arrange
+      let state = after_batch()
+      let #(_, next) = next_attempt(state)
+      let assert [first, _, _] = next.request.messages
+      // Act
+      let actual = #(next.request.model, first)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        replacement().request.model,
+        UserMessage([UserText("approved")]),
+      ))
+      |> or_fail_with(
+        "Expected to keep only destination history after a switched tool exchange",
+      )
+    }),
+    it("stop before gate admission at the resolved turn allowance", fn() {
+      // Arrange
+      let state = after_batch()
+      let entry = Primary(gate_probe())
+      // Act
+      let actual =
+        managed_step(
+          state,
+          fn(_) { Ok(entry) },
+          key().scope,
+          settings(),
+          shape(1),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(LimitReached(TurnLimit(1)))))
+      |> or_fail_with(
+        "Expected to stop before gate admission at the resolved turn allowance",
+      )
+    }),
+    it("reach the gate after a tool batch when another turn is available", fn() {
+      // Arrange
+      let state = after_batch()
+      let entry = Primary(gate_probe())
+      // Act
+      let actual =
+        managed_step(
+          state,
+          fn(_) { Ok(entry) },
+          key().scope,
+          settings(),
+          shape(2),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with(
+        "Expected to reach the gate after a tool batch when another turn is available",
+      )
+    }),
+    it("reconcile a started primary attempt even at the turn allowance", fn() {
+      // Arrange
+      let state = after_batch()
+      let #(position, next) = next_attempt(state)
+      let entry = Primary(Started(position, next))
+      // Act
+      let actual =
+        managed_step(
+          state,
+          fn(_) { Ok(entry) },
+          key().scope,
+          settings(),
+          shape(1),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Reconcile(next.id)))
+      |> or_fail_with(
+        "Expected to reconcile a started primary attempt even at the turn allowance",
+      )
+    }),
+    it("restore a recorded primary reply through the managed driver", fn() {
+      // Arrange
+      let entry = Primary(recorded())
+      // Act
+      let actual =
+        advanced_plan(managed_step(
+          initial(),
+          fn(_) { Ok(entry) },
+          key().scope,
+          settings(),
+          shape(1),
+        ))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(attempt_id(), Ok(Produced(42))))
+      |> or_fail_with(
+        "Expected to restore a recorded primary reply through the managed driver",
+      )
+    }),
+    it("recover the destination receipt in a monitored managed worker", fn() {
+      // Arrange
+      let entry =
+        Switched(
+          key(),
+          attempt(),
+          replacement(),
+          Some(ModelReceived([], alternate_receipt())),
+        )
+      // Act
+      let actual =
+        advanced_plan(managed_task(
+          initial(),
+          fn(_) { Ok(entry) },
+          new_subject(),
+          key().scope,
+          settings(),
+          shape(1),
+        ))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(replacement().id, Ok(Produced(42))))
+      |> or_fail_with(
+        "Expected to recover the destination receipt in a monitored managed worker",
+      )
+    }),
+    it("apply the same turn allowance inside a monitored worker", fn() {
+      // Arrange
+      let state = after_batch()
+      let entry = Primary(gate_probe())
+      // Act
+      let actual =
+        managed_task(
+          state,
+          fn(_) { Ok(entry) },
+          new_subject(),
+          key().scope,
+          settings(),
+          shape(1),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(LimitReached(TurnLimit(1)))))
+      |> or_fail_with(
+        "Expected to apply the same turn allowance inside a monitored worker",
+      )
+    }),
+
     it("advance a committed model step in an interruptible worker", fn() {
       // Arrange
       let started = new_subject()
@@ -806,4 +1087,98 @@ fn recover_interruption(task, finished, dispatch) {
   interrupt_task(task)
   let progress = receive_forever(finished)
   #(progress, recover(Started(key(), dispatch)))
+}
+
+fn shape(turns) {
+  create_limits()
+  |> set_max_turns(turns)
+  |> apply_limits(create_limits() |> set_max_turns(20))
+}
+
+fn replacement() {
+  let previous = attempt().request
+  let model = Model("alternate", "second", ModelOptions([]))
+  let request =
+    ModelRequest(
+      ..previous,
+      reference: "other",
+      model:,
+      messages: [UserMessage([UserText("approved")])],
+      effort: HighEffort,
+    )
+  ModelAttempt(AttemptId(nil), request)
+}
+
+fn alternate_receipt() {
+  ModelReceipt(
+    ..receipt(),
+    reference: "other",
+    provider: "alternate",
+    model_id: "second",
+  )
+}
+
+fn replay_switch(destination, outcome) -> Progress {
+  let entry = Switched(key(), attempt(), destination, outcome)
+  managed_step(
+    initial(),
+    fn(_) { Ok(entry) },
+    key().scope,
+    settings(),
+    shape(1),
+  )
+}
+
+fn after_batch() {
+  let response =
+    create_tool_reply(
+      name: "calc",
+      arguments: int(42),
+      call_id: "p",
+      message_id: "request",
+      usage: receipt().response.usage,
+    )
+  let outcome =
+    ModelReceived([], ModelReceipt(..alternate_receipt(), response:))
+  let assert Ok(Advanced(_, next)) = replay_switch(replacement(), Some(outcome))
+  let assert Ok(NeedTools(batch)) = get_plan(next)
+  let result = ToolResult("p", "calc", [], Succeeded)
+  let assert Ok(state) =
+    apply_reply(
+      next,
+      create_reply(batch, result: Ok(ToolBatchResult([result]))),
+    )
+  state
+}
+
+fn next_attempt(state) {
+  let assert Ok(NeedModel(step)) = get_plan(state)
+  let work = get_request_input(step)
+  let request =
+    ModelRequest(
+      ..attempt().request,
+      model: work.model,
+      messages: work.messages,
+    )
+  #(
+    ModelKey(key().scope, get_request_position(step)),
+    ModelAttempt(attempt_id(), request),
+  )
+}
+
+fn gate_probe() -> ModelEntry(Nil, String) {
+  let model =
+    provider(
+      name: "alternate",
+      settings: create_settings(),
+      send: fn(_, _, _) { panic as "A refused turn cannot send" },
+      describe: fn(_) { capabilities() },
+    )
+  let admission =
+    Admission(
+      fn(_) { Error(problem(OwnershipLost)) },
+      fn(_, _) { panic as "Unexpected budget charge" },
+      fn(_, _, _) { panic as "Unexpected settlement" },
+    )
+  Vacant(attempt_id(), model, admission, new_subject())
 }

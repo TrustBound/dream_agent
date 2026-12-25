@@ -182,7 +182,12 @@ pub opaque type Reply {
 // A local request identity pins the exact prepared definition without copying
 // executable callbacks or private prompt history into the reply.
 type Binding {
-  Binding(execution: String, position: Int, branch: Reference)
+  Binding(
+    execution: String,
+    position: Int,
+    branch: Reference,
+    completed_turns: Int,
+  )
 }
 
 type Turn(output) {
@@ -206,6 +211,7 @@ type Response(output) {
 
 type Observation {
   ModelAnswer(ModelResponse)
+  FallbackAnswer(ModelWork, ModelResponse)
   ToolAnswers(ToolBatchResult)
   StageAnswer(StageResult)
   SubmittedData(InputAnswer)
@@ -669,6 +675,24 @@ pub fn apply_checked_reply(
   }
 }
 
+/// Read the batch count retained by the original transition.
+@internal
+pub fn get_completed_turns(
+  request: StepRequest(ModelWork, ModelResponse),
+) -> Int {
+  request.binding.completed_turns
+}
+
+/// Install the admitted destination input only with its validated response.
+@internal
+pub fn create_fallback_reply(
+  request: StepRequest(ModelWork, ModelResponse),
+  work: ModelWork,
+  answer: ModelResponse,
+) -> Reply {
+  Reply(request.binding, Ok(FallbackAnswer(work, answer)))
+}
+
 fn validate_correction(
   turn: CheckedTurn(services, output),
   reply: Reply,
@@ -863,11 +887,16 @@ fn apply_receipt(
 }
 
 fn create_successor_binding(binding: Binding) -> Binding {
-  Binding(binding.execution, binding.position + 1, new())
+  Binding(
+    binding.execution,
+    binding.position + 1,
+    new(),
+    binding.completed_turns,
+  )
 }
 
 fn create_request_binding(reference: String) -> Binding {
-  Binding(reference, 0, new())
+  Binding(reference, 0, new(), 0)
 }
 
 fn require_binding(
@@ -904,6 +933,8 @@ fn route_reply(
     True, _, Error(reason) -> Error(reason)
     True, Pending(turn), Ok(ModelAnswer(answer)) ->
       apply_model_reply(turn, answer)
+    True, Pending(turn), Ok(FallbackAnswer(work, answer)) ->
+      apply_model_reply(Turn(..turn, work:), answer)
     True, Pending(turn), Ok(ToolAnswers(batch)) ->
       apply_tool_results(turn, batch.results)
     True, Stage(request, schema), Ok(StageAnswer(answer)) ->
@@ -1012,7 +1043,16 @@ fn apply_tool_results(
   results: List(ToolResult),
 ) -> Result(State(services, output), Error(AgentError)) {
   use ordered <- try(validate_results(turn.proposals, results))
-  Ok(create_successor(turn, ToolResultMessage(ordered), []))
+  let binding = turn.binding
+  let advanced =
+    Binding(..binding, completed_turns: binding.completed_turns + 1)
+  Ok(
+    create_successor(
+      Turn(..turn, binding: advanced),
+      ToolResultMessage(ordered),
+      [],
+    ),
+  )
 }
 
 fn validate_results(
