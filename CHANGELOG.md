@@ -8,6 +8,8 @@
 
 ### Added
 
+- Use `run_revision_step` to recover a writer draft from admitted feedback. Handle the new `Revising` position in workflow adapters.
+
 - Install migration 55 to start a writer revision once from admitted feedback. Grant trusted writers select and insert on `agent_writer_revisions`.
 
 - Recover accepted drafts, pending feedback and admitted feedback from ordered rounds with `get_review_progress`.

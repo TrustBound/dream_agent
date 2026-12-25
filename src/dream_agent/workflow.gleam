@@ -153,6 +153,8 @@ pub type Position {
   Parallel(index: Int)
   /// A review of one exact preceding stage.
   Reviewing(writer: Writer)
+  /// Continue in the original writer session with the admitted verdict.
+  Revising(receipt: FeedbackReceipt)
 }
 
 /// The preceding stage from a currently authorized journal read.
@@ -180,6 +182,12 @@ pub type ReviewRound(draft, verdict) {
     verdict: verdict,
     action: ReviewAction,
   )
+}
+
+/// A private result for the next review, with the new writer run.
+pub type Revision(draft) {
+  /// Preserve the session and pinned writer definition across drafts.
+  Revision(writer: Writer, draft: draft)
 }
 
 /// A private admission receipt. A position records acceptance, not execution.
@@ -613,7 +621,7 @@ pub fn plan_to_key(plan: Plan) -> String {
 /// ```
 pub fn invocation_to_key(call: Invocation) -> String {
   let position = case call.position {
-    Single | Stage | Routed(..) | Reviewing(_) -> null()
+    Single | Stage | Routed(..) | Reviewing(_) | Revising(_) -> null()
     Parallel(index) -> int(index)
   }
   preprocessed_array([
@@ -843,9 +851,7 @@ pub fn run_review_step(
   let target = Target(reviewer, definition)
   use plan <- try(create_plan(flow, key, target, [#(Reviewing(writer), draft)]))
   use Nil <- try(validate_writer(plan.step, writer))
-  use results <- try(run_group(flow, plan))
-  use progress <- try(first(results) |> map_error(invalid_group(_, plan.step)))
-  use report <- try(deserialize_branch(progress, plan.step, target))
+  use report <- try(run_single_branch(flow, plan, target))
   use verdict <- try(report.result)
   let action = get_review_action(writer, report.child, accepted(verdict))
   Ok(ReviewRound(plan.step, writer, draft, report.child, verdict, action))
@@ -916,6 +922,50 @@ pub fn get_review_progress(
   Ok(cursor.progress)
 }
 
+/// Run or recover one writer revision using the verdict as typed input.
+/// Only call after checking the complete review history and round policy.
+/// Revalidate the exact plan, audience, feedback and authority under lock.
+/// The trusted runner must handle Revising through the original session.
+/// This step neither submits feedback nor schedules another review.
+///
+/// ### Recover a writer revision from committed feedback <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/revision_step.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{
+///   type ReviewRecord, type Revision, type Workflow, run_revision_step,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn revision_step(
+///   flow: Workflow(services),
+///   writer: AgentBinding(services, verdict, draft),
+///   definition: Definition(verdict, draft),
+///   review: ReviewRecord(draft, verdict),
+/// ) -> Result(Revision(draft), Error(AgentError)) {
+///   run_revision_step(flow, key: "writer/round-2", writer:, definition:, review:)
+/// }
+/// ```
+pub fn run_revision_step(
+  flow: Workflow(services),
+  key key: String,
+  writer writer: AgentBinding(services, verdict, draft),
+  definition definition: Definition(verdict, draft),
+  review review: ReviewRecord(draft, verdict),
+) -> Result(Revision(draft), Error(AgentError)) {
+  let target = Target(writer, definition)
+  use receipt <- try(get_revision_receipt(review))
+  use plan <- try(
+    create_plan(flow, key, target, [#(Revising(receipt), review.round.verdict)]),
+  )
+  use Nil <- try(validate_revision_plan(plan, receipt))
+  use report <- try(run_single_branch(flow, plan, target))
+  use draft <- try(report.result)
+  Ok(Revision(Writer(..receipt.writer, run: report.child), draft))
+}
+
 fn create_stage_position(routing: Routing, key: String) -> Position {
   case routing {
     Destination(agent, version) -> Routed(Pin(agent, version), key <> "/choice")
@@ -926,7 +976,7 @@ fn create_stage_position(routing: Routing, key: String) -> Position {
 fn is_positional(position: Position) -> Bool {
   case position {
     Stage | Routed(..) -> True
-    Single | Parallel(_) | Reviewing(_) -> False
+    Single | Parallel(_) | Reviewing(_) | Revising(_) -> False
   }
 }
 
@@ -1253,6 +1303,7 @@ fn add_invocation(
 ) -> Result(Pending, Error(AgentError)) {
   let #(#(position, body), progress) = item
   let input = StoredInput(pending.agent, body)
+  use Nil <- try(validate_revision_progress(position, progress, pending.step))
   route_progress(pending, position, input, progress)
 }
 
@@ -1351,6 +1402,7 @@ fn run_single(
 fn run_worker(work: Work) -> Result(Nil, Error(AgentError)) {
   let call = work.invocation
   use report <- try(work.runner.run(work.parent, call))
+  use Nil <- try(validate_revision_child(call.position, report.child, call.step))
   use Nil <- try(validate_child(call, report))
   work.runner.save(work.parent, call, report)
 }
@@ -1615,5 +1667,80 @@ fn is_later_receipt(
   case next {
     None -> True
     Some(saved) -> saved.accepted_position > previous.accepted_position
+  }
+}
+
+fn run_single_branch(
+  flow: Workflow(services),
+  plan: Plan,
+  target: Target(services, input, output),
+) -> Result(BranchReport(output), Error(AgentError)) {
+  use results <- try(run_group(flow, plan))
+  use progress <- try(first(results) |> map_error(invalid_group(_, plan.step)))
+  deserialize_branch(progress, plan.step, target)
+}
+
+fn get_revision_receipt(
+  review: ReviewRecord(draft, verdict),
+) -> Result(FeedbackReceipt, Error(AgentError)) {
+  use progress <- try(get_review_progress(review, []))
+  let step = review.round.step
+  case progress {
+    AwaitingRevision(receipt) -> Ok(receipt)
+    FeedbackPending(_) | AcceptedDraft(_) ->
+      Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn validate_revision_plan(
+  plan: Plan,
+  receipt: FeedbackReceipt,
+) -> Result(Nil, Error(AgentError)) {
+  let step = plan.step
+  let original = StepKey(..step, key: receipt.step.key)
+  case
+    #(original, plan.agent) == #(receipt.step, receipt.writer.pin),
+    step.key == receipt.step.key
+  {
+    True, False -> Ok(Nil)
+    _, _ -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn validate_revision_progress(
+  position: Position,
+  progress: Progress,
+  step: StepKey,
+) -> Result(Nil, Error(AgentError)) {
+  case progress {
+    Unstarted -> Ok(Nil)
+    Started(child) | Recorded(child, _) ->
+      validate_revision_child(position, child, step)
+  }
+}
+
+fn validate_revision_child(
+  position: Position,
+  child: RunId,
+  step: StepKey,
+) -> Result(Nil, Error(AgentError)) {
+  case position {
+    Revising(receipt) -> validate_new_writer(receipt, child, step)
+    _ -> Ok(Nil)
+  }
+}
+
+fn validate_new_writer(
+  receipt: FeedbackReceipt,
+  child: RunId,
+  step: StepKey,
+) -> Result(Nil, Error(AgentError)) {
+  let RunId(id) = child
+  case
+    child == receipt.writer.run,
+    uuid_to_string(id) == receipt.key.source.id
+  {
+    False, False -> Ok(Nil)
+    _, _ -> Error(workflow_error(step, WorkflowChanged(step.key)))
   }
 }
