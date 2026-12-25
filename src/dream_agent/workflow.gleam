@@ -44,7 +44,11 @@ import dream_agent/replay.{
   WorkflowInvocation, build_replay,
 }
 import dream_agent/subagent.{type Parent}
-import dream_agent/turn.{type State, get_child}
+import dream_agent/topic.{type MessageId}
+import dream_agent/turn.{
+  type PublicationWork, type State, apply_reply, create_reply, get_child,
+  get_publication, get_request_input, get_request_position,
+}
 import dream_errors.{type Error}
 import dream_uuid.{to_string as uuid_to_string}
 import gleam/json.{type Json, int, null, preprocessed_array, string, to_string}
@@ -712,6 +716,49 @@ pub fn run_stage(
     True -> work.advance(result.body)
     False -> Error(workflow_error(step, WorkflowChanged(step.key)))
   }
+}
+
+/// Check the execution and registered parent before exposing private work.
+/// The trusted writer must reconcile the original plan, enforce current
+/// authority and return the committed message identity under the same key.
+///
+///
+/// ### Commit a registered publication <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/advance_publication.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{type Parent}
+/// import dream_agent/topic.{type MessageId}
+/// import dream_agent/turn.{type PublicationWork, type State}
+/// import dream_agent/workflow.{type StepKey, type Workflow, run_publication_step}
+/// import dream_errors.{type Error}
+///
+/// pub fn advance_publication(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   save: fn(Parent, StepKey, PublicationWork) ->
+///     Result(MessageId, Error(AgentError)),
+/// ) {
+///   run_publication_step(state, flow, save:)
+/// }
+/// ```
+pub fn run_publication_step(
+  state: State(services, output),
+  flow: Workflow(services),
+  save save: fn(Parent, StepKey, PublicationWork) ->
+    Result(MessageId, Error(AgentError)),
+) -> Result(State(services, output), Error(AgentError)) {
+  use #(contract, request) <- try(get_publication(state))
+  let run = flow.parent.run
+  let work = get_request_input(request)
+  let step = StepKey(run.organization, run.id, run.pin, work.key)
+  use Nil <- try(require_execution(
+    step,
+    get_request_position(request).execution,
+  ))
+  use Nil <- try(require_contract(run.pin, flow.registry, contract))
+  use accepted <- try(save(flow.parent, step, work))
+  apply_reply(state, create_reply(request, result: Ok(accepted)))
 }
 
 /// Create a text workflow for ordinary agent registration. The callback

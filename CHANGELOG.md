@@ -12,6 +12,8 @@
 
 ### Added
 
+- Add `add_publication` for typed pass-through stages. Handle `NeedPublication` in the harness and acknowledge only committed messages.
+
 - Register typed daily UTC schedules with explicit organization selection and a checked named topic.
 
 - Bind host sandbox sessions to bubblewrap on Linux or Seatbelt on macOS through a trusted execution port.

@@ -5,9 +5,15 @@ import dream_access.{type AgentRef}
 import dream_agent/error.{type AgentError}
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract}
+import dream_agent/internal/provider/problem.{create_error}
+import dream_agent/outcome.{DefinitionUnavailable}
+import dream_agent/topic.{
+  type MessageId, type PayloadCodec, type Publication, type Topic, Completion,
+  Named, Publication, build_message, get_source,
+}
 import dream_errors.{type Error}
-import gleam/json.{type Json}
-import gleam/list.{reverse}
+import gleam/json.{type Json, to_string}
+import gleam/list.{filter_map, reverse, try_map}
 import gleam/option.{type Option}
 import gleam/result.{map, try}
 
@@ -63,18 +69,18 @@ pub type Child(input, output) {
 }
 
 pub type Path(input, output) {
-  Initial(pass: fn(input) -> output)
-  ModelOnly
+  Initial(pass: fn(input) -> output, channels: List(Topic(output)))
+  ModelOnly(channels: List(Topic(output)))
   Script(contract: LocalContract)
   Invalid
   Linked(first: Start(input), sequence: Sequence(output))
 }
 
 pub type Start(input) {
-  Direct(encode: fn(input) -> Json)
+  Direct(encode: fn(input) -> Result(Launch, Error(AgentError)))
   FromModel(
     format: Result(Option(Json), Error(AgentError)),
-    read: fn(String) -> Result(Json, Error(AgentError)),
+    read: fn(String) -> Result(Launch, Error(AgentError)),
   )
 }
 
@@ -87,7 +93,16 @@ pub type Sequence(output) {
   )
 }
 
+pub type Launch {
+  Launch(input: Json, deliveries: List(Prepared))
+}
+
+pub type Prepared {
+  Prepared(body: String, build: fn(MessageId) -> Publication)
+}
+
 pub type Link {
+  Publish(prepare: fn(Receipt) -> Result(Prepared, Error(AgentError)))
   Link(target: Target, convert: fn(Receipt) -> Result(Json, Error(AgentError)))
 }
 
@@ -97,6 +112,7 @@ pub type Cursor(output) {
     remaining: List(Link),
     read: fn(Receipt) -> Result(output, Error(AgentError)),
     position: Int,
+    check: fn(String) -> Result(Nil, Error(AgentError)),
   )
 }
 
@@ -104,7 +120,7 @@ pub fn get_targets(path: Path(input, output)) -> List(Target) {
   case path {
     Linked(_, sequence) -> [
       sequence.target,
-      ..list.map(reverse(sequence.reversed), get_target)
+      ..filter_map(reverse(sequence.reversed), find_target)
     ]
     _ -> []
   }
@@ -115,14 +131,14 @@ pub fn add_child(
   child: Child(middle, output),
 ) -> Path(input, output) {
   case path {
-    Initial(pass) ->
+    Initial(pass, channels) ->
       // The first stage retains the input type proof from the empty agent.
       Linked(
-        Direct(fn(value) { apply_input(value, pass, child.encode) }),
+        Direct(fn(value) { apply_input(value, pass, child.encode, channels) }),
         Sequence(child.target, child.choices, [], child.read),
       )
     Linked(start, sequence) -> Linked(start, add_next(sequence, child))
-    ModelOnly | Script(_) | Invalid -> Invalid
+    ModelOnly(_) | Script(_) | Invalid -> Invalid
   }
 }
 
@@ -145,11 +161,101 @@ pub fn create_cursor(
     reverse(sequence.reversed),
     fn(body) { apply_transform(body, sequence.read, transform, check) },
     1,
+    check,
   )
 }
 
-fn get_target(link: Link) -> Target {
-  link.target
+pub fn add_delivery(
+  path: Path(input, output),
+  channel: Topic(output),
+) -> Path(input, output) {
+  case path {
+    Linked(start, sequence) -> Linked(start, add_post(sequence, channel))
+    ModelOnly(channels) -> ModelOnly([channel, ..channels])
+    Initial(pass, channels) -> Initial(pass, [channel, ..channels])
+    _ -> Invalid
+  }
+}
+
+pub fn build_launch(
+  raw: String,
+  read: fn(String) -> Result(value, Error(AgentError)),
+  encode: fn(value) -> Json,
+  channels: List(Topic(value)),
+) -> Result(Launch, Error(AgentError)) {
+  use value <- try(read(raw))
+  create_launch(value, encode, channels)
+}
+
+pub fn build_deliveries(
+  channels: List(Topic(value)),
+  value: value,
+) -> Result(List(Prepared), Error(AgentError)) {
+  try_map(reverse(channels), build_named(_, value))
+}
+
+fn create_launch(
+  value: value,
+  encode: fn(value) -> Json,
+  channels: List(Topic(value)),
+) -> Result(Launch, Error(AgentError)) {
+  use deliveries <- try(build_deliveries(channels, value))
+  Ok(Launch(encode(value), deliveries))
+}
+
+fn add_post(
+  sequence: Sequence(output),
+  channel: Topic(output),
+) -> Sequence(output) {
+  let read = sequence.read
+  // Store the shared result decoder with this exact typed topic.
+  let publish = Publish(fn(body) { build_delivery(body, read, channel) })
+  Sequence(..sequence, reversed: [publish, ..sequence.reversed])
+}
+
+fn build_delivery(
+  body: Receipt,
+  read: fn(Receipt) -> Result(value, Error(AgentError)),
+  channel: Topic(value),
+) -> Result(Prepared, Error(AgentError)) {
+  use value <- try(read(body))
+  build_named(channel, value)
+}
+
+fn build_named(
+  channel: Topic(value),
+  value: value,
+) -> Result(Prepared, Error(AgentError)) {
+  case get_source(channel) {
+    Completion(_) -> Error(create_error(DefinitionUnavailable))
+    Named(codec) -> {
+      // The harness allocates an identity only after checking its journal.
+      let body = to_string(codec.write(value))
+      Ok(
+        Prepared(body, fn(id) {
+          build_publication(value, channel, codec, id, body)
+        }),
+      )
+    }
+  }
+}
+
+fn build_publication(
+  value: value,
+  channel: Topic(value),
+  codec: PayloadCodec(value),
+  id: MessageId,
+  body: String,
+) -> Publication {
+  let message = build_message(channel, value, id:)
+  Publication(codec.name, codec.version, id, message.key, message.subject, body)
+}
+
+fn find_target(link: Link) -> Result(Target, Nil) {
+  case link {
+    Link(target, _) -> Ok(target)
+    Publish(_) -> Error(Nil)
+  }
 }
 
 fn apply_transform(
@@ -166,8 +272,9 @@ fn apply_input(
   value: input,
   pass: fn(input) -> middle,
   encode: fn(middle) -> Json,
-) -> Json {
-  encode(pass(value))
+  channels: List(Topic(middle)),
+) -> Result(Launch, Error(AgentError)) {
+  create_launch(pass(value), encode, channels)
 }
 
 fn add_next(

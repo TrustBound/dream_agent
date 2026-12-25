@@ -4,8 +4,8 @@ import dream_access.{anyone, create_agent_ref, role}
 import dream_agent/access.{create_tool_ref}
 import dream_agent/action.{ActionRef, ActionRevision, Inconclusive}
 import dream_agent/agent.{
-  type Agent, type AgentBinding, add_guardrail, add_handoff, agent,
-  create_binding, input, model, output,
+  type Agent, type AgentBinding, add_guardrail, add_handoff, add_publication,
+  agent, create_binding, get_completion_topic, input, model, output,
 }
 import dream_agent/config.{
   type Branch, type Config, type Definition, type Pin, type Registry,
@@ -37,7 +37,7 @@ import dream_agent/outcome.{
   Automatic, Cancelled, ConfigInvalid, DefinitionUnavailable,
   Finished as Terminal, GuardrailRejected, IncompatibleAnswer, InvalidStepReply,
   OwnershipLost, RunChanged, Running, StoredOutputInvalid, WaitingForDecision,
-  WaitingForTimer, WorkflowFailed, WrongStep,
+  WaitingForTimer, WorkflowFailed, WrongBranch, WrongStep,
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/question.{
@@ -51,10 +51,11 @@ import dream_agent/replay.{
 }
 import dream_agent/schema.{enum_schema, integer_schema}
 import dream_agent/subagent.{type Parent, Parent, TreeClaim}
+import dream_agent/topic.{MessageId, Publication, create_text_topic, topic}
 import dream_agent/turn.{
-  type Plan as PlanResult, type State, NeedModel, NeedStage, Produced,
-  StageResult, StageWork, StepPosition, apply_reply, create_reply, create_state,
-  get_plan, get_request_input, get_request_position,
+  type Plan as PlanResult, type State, NeedModel, NeedPublication, NeedStage,
+  Produced, StageResult, StageWork, StepPosition, apply_reply, create_reply,
+  create_state, get_plan, get_request_input, get_request_position,
 }
 import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
@@ -94,11 +95,13 @@ import gleam/result.{try}
 import gleam/time/duration.{seconds}
 import gleam/time/timestamp.{from_unix_seconds}
 import snippets/adapter.{adapter}
+import snippets/advance_publication.{advance_publication}
 import snippets/advance_stage.{advance_stage}
 import snippets/draw_agent.{draw_agent}
 import snippets/drive_agents.{drive_agents}
 import snippets/drive_research.{drive_research}
 import snippets/order_form.{order_form}
+import snippets/publish_count.{publish_count}
 import snippets/registered.{text_definition}
 import snippets/registered_workflow.{register_report, run_report}
 import snippets/required_research.{required_research}
@@ -1686,6 +1689,426 @@ pub fn tests() -> TestSuite {
       )
     }),
 
+    it(
+      "restore a registered publication without registering the channel as a child",
+      fn() {
+        // Arrange
+        let initial = restore(stage_registry(publishing()))
+        let assert Ok(staged) = stage_reply(initial, int(5))
+        // Act
+        let assert Ok(NeedPublication(request)) = get_plan(staged)
+        let actual = get_request_input(request).build(MessageId(nil))
+        // Assert
+        actual
+        |> should
+        |> be_equal(Publication(
+          "numbers",
+          DefinitionVersion("v1"),
+          MessageId(nil),
+          uuid_to_string(nil),
+          None,
+          "5",
+        ))
+        |> or_fail_with("The registered stage retains its topic codec")
+      },
+    ),
+    it(
+      "bind a publication to the registered parent and step before continuing",
+      fn() {
+        // Arrange
+        let flow =
+          Workflow(
+            ..stage_flow([], new_subject()),
+            registry: stage_registry(publishing()),
+          )
+        let assert Ok(state) = stage_reply(restore(flow.registry), int(5))
+        let events = new_subject()
+        // Act
+        let assert Ok(next) =
+          advance_publication(state, flow, fn(owner, key, work) {
+            send(events, #(owner, key, work.build(MessageId(max)).body))
+            Ok(MessageId(nil))
+          })
+        let assert Ok(NeedStage(child)) = get_plan(next)
+        let actual = #(receive_forever(events), get_request_input(child))
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          #(parent(), step("2"), "5"),
+          StageWork(describe_count().version, "3", "describe", int(5)),
+        ))
+        |> or_fail_with(
+          "Preserve the typed stage input after a duplicate receipt",
+        )
+      },
+    ),
+    it("validate the registered parent of a terminal publication", fn() {
+      // Arrange
+      let channel =
+        create_text_topic(name: "reports", version: DefinitionVersion("v1"))
+      let root = agent(name: "reports") |> add_publication(to: channel)
+      let flow =
+        Workflow(
+          ..stage_flow([], new_subject()),
+          registry: stage_registry(root),
+        )
+      let state = restore(flow.registry)
+      // Act
+      let assert Ok(next) =
+        advance_publication(state, flow, fn(_, _, _) { Ok(MessageId(nil)) })
+      let actual = get_plan(next)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced(StoredOutput(parent().run.pin, encode("draft")))))
+      |> or_fail_with("Keep the original registered result")
+    }),
+    it("keep a refused initial publication ahead of its child", fn() {
+      // Arrange
+      let channel =
+        create_text_topic(name: "reports", version: DefinitionVersion("v1"))
+      let root =
+        agent(name: "reports")
+        |> add_publication(to: channel)
+        |> add_stage(count_agent(), definition: measure())
+        |> add_stage(report_agent(), definition: describe_count())
+      let flow =
+        Workflow(
+          ..stage_flow([], new_subject()),
+          registry: stage_registry(root),
+        )
+      let state = restore(flow.registry)
+      let reason = problem(WorkflowUnavailable("1", AccessDenied))
+      // Act
+      let actual =
+        advance_publication(state, flow, fn(_, _, _) { Error(reason) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(reason))
+      |> or_fail_with("Refuse the transition")
+    }),
+    it("reject publication for a different run before exposing the body", fn() {
+      // Arrange
+      let flow =
+        Workflow(
+          ..stage_flow([], new_subject()),
+          registry: stage_registry(publishing()),
+        )
+      let assert Ok(state) = stage_reply(restore(flow.registry), int(5))
+      let other = Run(..flow.parent.run, id: RunId(max))
+      let changed = Workflow(..flow, parent: Parent(..flow.parent, run: other))
+      // Act
+      let actual = advance_publication(state, changed, fn(_, _, _) { panic })
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            Some(other.id),
+            None,
+            WorkflowFailed(WorkflowChanged("2")),
+          )),
+        ),
+      )
+      |> or_fail_with("Require the matching execution")
+    }),
+    it("reject a substituted registered publication definition", fn() {
+      // Arrange
+      let assert Ok(state) =
+        stage_reply(restore(stage_registry(publishing())), int(5))
+      let flow = stage_flow([], new_subject())
+      // Act
+      let actual = advance_publication(state, flow, fn(_, _, _) { panic })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(invalid_registration()))
+      |> or_fail_with("Require the original contract")
+    }),
+    it("refuse managed publication from an unregistered turn", fn() {
+      // Arrange
+      let initial =
+        create_state(
+          publishing(),
+          input: "draft",
+          reference: uuid_to_string(namespace_dns),
+        )
+      let assert Ok(state) = stage_reply(initial, int(5))
+      let flow =
+        Workflow(
+          ..stage_flow([], new_subject()),
+          registry: stage_registry(publishing()),
+        )
+      // Act
+      let actual = advance_publication(state, flow, fn(_, _, _) { panic })
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            None,
+            InvalidStepReply(WrongStep),
+          )),
+        ),
+      )
+      |> or_fail_with("Local turns cannot establish registration")
+    }),
+    it("reject an attempt to publish a synthetic completion", fn() {
+      // Arrange
+      let definition =
+        agent(name: "summary")
+        |> add_stage(count_agent(), definition: measure())
+        |> add_publication(to: get_completion_topic(count_agent()))
+      let initial = create_state(definition, input: "draft", reference: "here")
+      // Act
+      let actual = stage_reply(initial, int(5))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(invalid_registration()))
+      |> or_fail_with("Only a producing run owns a completion")
+    }),
+    it("preserve a broken stage chain through a publication declaration", fn() {
+      // Arrange
+      let definition =
+        summary()
+        |> output(integer_schema())
+        |> add_publication(to: get_completion_topic(count_agent()))
+      // Act
+      let actual =
+        get_plan(create_state(definition, input: "draft", reference: "here"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            Some("summary"),
+            ConfigInvalid(MissingExecution),
+          )),
+        ),
+      )
+      |> or_fail_with("A publication cannot repair a missing model")
+    }),
+    it("return the original structured model result after a publication", fn() {
+      // Arrange
+      let initial =
+        create_state(publishing_model(), input: "draft", reference: "here")
+      let assert Ok(staged) = read_model(initial)
+      let assert Ok(NeedPublication(request)) = get_plan(staged)
+      // Act
+      let assert Ok(done) =
+        apply_reply(staged, create_reply(request, result: Ok(MessageId(nil))))
+      let actual = #(get_request_input(request).key, get_plan(done))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#("1", Ok(Produced(5))))
+      |> or_fail_with("Publish the checked value and retain its type")
+    }),
+    it("preserve consecutive model publications before the first child", fn() {
+      // Arrange
+      let stages =
+        publishing_model()
+        |> add_publication(to: count_topic())
+        |> add_stage(report_agent(), definition: describe_count())
+      let initial = create_state(stages, input: "draft", reference: "here")
+      let assert Ok(first) = read_model(initial)
+      let assert Ok(NeedPublication(one)) = get_plan(first)
+      let assert Ok(second) =
+        apply_reply(first, create_reply(one, result: Ok(MessageId(nil))))
+      let assert Ok(NeedPublication(two)) = get_plan(second)
+      // Act
+      let assert Ok(third) =
+        apply_reply(
+          second,
+          create_reply(two, result: Ok(MessageId(namespace_oid))),
+        )
+      let assert Ok(NeedStage(child)) = get_plan(third)
+      let actual = #(
+        get_request_input(one).key,
+        get_request_input(two).key,
+        get_request_input(child),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        "1",
+        "2",
+        StageWork(describe_count().version, "3", "describe", int(5)),
+      ))
+      |> or_fail_with("Every publication needs its own slot")
+    }),
+    it("publish the original input without a model or child", fn() {
+      // Arrange
+      let root: Agent(String, Int, Int) =
+        agent(name: "echo") |> add_publication(to: count_topic())
+      let initial = create_state(root, input: 7, reference: "here")
+      let assert Ok(NeedPublication(request)) = get_plan(initial)
+      // Act
+      let assert Ok(done) =
+        apply_reply(initial, create_reply(request, result: Ok(MessageId(nil))))
+      let actual = #(
+        get_request_position(request),
+        get_request_input(request).build(MessageId(nil)).body,
+        get_plan(done),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(StepPosition("here", 0), "7", Ok(Produced(7))))
+      |> or_fail_with("Commit before releasing the original input")
+    }),
+    it("preserve the first child input after publishing a direct value", fn() {
+      // Arrange
+      let root =
+        agent(name: "echo")
+        |> add_publication(to: count_topic())
+        |> add_stage(report_agent(), definition: describe_count())
+      let initial = create_state(root, input: 7, reference: "here")
+      let assert Ok(NeedPublication(request)) = get_plan(initial)
+      // Act
+      let assert Ok(next) =
+        apply_reply(initial, create_reply(request, result: Ok(MessageId(nil))))
+      let assert Ok(NeedStage(child)) = get_plan(next)
+      let actual = #(get_request_position(child), get_request_input(child))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        StepPosition("here", 1),
+        StageWork(describe_count().version, "2", "describe", int(7)),
+      ))
+      |> or_fail_with("Use a separate position for the child")
+    }),
+    it("deny a private direct message before exposing a builder", fn() {
+      // Arrange
+      let root: Agent(String, Int, Int) =
+        agent(name: "echo")
+        |> add_publication(to: count_topic())
+        |> add_guardrail(
+          output_guardrail(name: "exit", check: fn(_) { Trip("private") }),
+        )
+      // Act
+      let actual = get_plan(create_state(root, input: 7, reference: "here"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            Some("echo"),
+            GuardrailRejected("exit", "private"),
+          )),
+        ),
+      )
+      |> or_fail_with("Output screening applies before delivery")
+    }),
+    it("reject a fabricated completion before returning its input", fn() {
+      // Arrange
+      let root: Agent(String, Int, Int) =
+        agent(name: "echo")
+        |> add_publication(to: get_completion_topic(count_agent()))
+      // Act
+      let actual = get_plan(create_state(root, input: 7, reference: "here"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(invalid_registration()))
+      |> or_fail_with("Direct input cannot substitute a registered completion")
+    }),
+    it("reject a fabricated completion before launching a child", fn() {
+      // Arrange
+      let root =
+        agent(name: "echo")
+        |> add_publication(to: get_completion_topic(count_agent()))
+        |> add_stage(report_agent(), definition: describe_count())
+      // Act
+      let actual = get_plan(create_state(root, input: 7, reference: "here"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(invalid_registration()))
+      |> or_fail_with("A later child does not authorize completion")
+    }),
+    it("keep the typed result for the next child after publication", fn() {
+      // Arrange
+      let initial =
+        create_state(publishing(), input: "draft", reference: "here")
+      let assert Ok(staged) = stage_reply(initial, int(5))
+      let assert Ok(NeedPublication(request)) = get_plan(staged)
+      let proposal = get_request_input(request)
+      let message = proposal.build(MessageId(namespace_oid))
+      // Act
+      let assert Ok(next) =
+        apply_reply(staged, create_reply(request, result: Ok(MessageId(nil))))
+      let assert Ok(NeedStage(child)) = get_plan(next)
+      let actual = #(
+        proposal.key,
+        message.name,
+        message.id,
+        message.body,
+        get_request_input(child),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        "2",
+        "numbers",
+        MessageId(namespace_oid),
+        "5",
+        StageWork(describe_count().version, "3", "describe", int(5)),
+      ))
+      |> or_fail_with("The delivery receipt cannot replace the typed input")
+    }),
+    it("withhold the next stage when publication fails", fn() {
+      // Arrange
+      let initial =
+        create_state(publishing(), input: "draft", reference: "here")
+      let assert Ok(staged) = stage_reply(initial, int(5))
+      let assert Ok(NeedPublication(request)) = get_plan(staged)
+      // Act
+      let actual =
+        apply_reply(staged, create_reply(request, result: Error(failure())))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure()))
+      |> or_fail_with("Preserve the original publication error")
+    }),
+    it("refuse a reply for a different publication request", fn() {
+      // Arrange
+      let initial =
+        create_state(publishing(), input: "draft", reference: "here")
+      let assert Ok(staged) = stage_reply(initial, int(5))
+      let assert Ok(other) = stage_reply(initial, int(6))
+      let assert Ok(NeedPublication(request)) = get_plan(staged)
+      // Act
+      let actual =
+        apply_reply(other, create_reply(request, result: Ok(MessageId(nil))))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            None,
+            InvalidStepReply(WrongBranch),
+          )),
+        ),
+      )
+      |> or_fail_with("Execution and ordinal alone cannot authenticate a reply")
+    }),
     it(
       "advance a standalone agent through a typed integer intermediate without a runtime",
       fn() {
@@ -5570,4 +5993,24 @@ fn team(flow: Workflow(String)) -> Workflow(String) {
     |> add_agent(checker(), definition: text_definition(check_pin().version))
     |> validate_config
   Workflow(..flow, registry:)
+}
+
+fn publishing_model() -> Agent(String, String, Int) {
+  publish_count(Model("example", "local", ModelOptions([])), count_topic())
+}
+
+fn count_topic() {
+  topic(
+    name: "numbers",
+    version: DefinitionVersion("v1"),
+    schema: integer_schema(),
+    to_json: int,
+  )
+}
+
+fn publishing() -> Agent(String, String, String) {
+  agent(name: "summary")
+  |> add_stage(count_agent(), definition: measure())
+  |> add_publication(to: count_topic())
+  |> add_stage(report_agent(), definition: describe_count())
 }
