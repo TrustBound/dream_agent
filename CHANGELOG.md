@@ -12,6 +12,8 @@
 
 ### Added
 
+- Restore scheduled messages through the existing timer keeper with the original planned time and message ID.
+
 - Follow a typed service alert from publication to recovery in the event-driven agents guide.
 
 - Queue each new ordinary ready run with its initial version in the admission transaction.
