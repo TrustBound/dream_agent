@@ -12,6 +12,8 @@
 
 ### Added
 
+- Verify the Linux sandbox fixture hides host network interfaces and releases a descendant’s file lock after command failure.
+
 - Record a workflow publication and its pass-through result atomically in migration 76.
 
 - Check bubblewrap workspace isolation and cleanup on Linux CI with a fixed fixture. The managed Linux backend is still in development.

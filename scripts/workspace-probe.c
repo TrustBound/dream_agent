@@ -4,10 +4,52 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <net/if.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 static void denied(const char *path, const char *mode, int reason) {
     FILE *file = fopen(path, mode);
     assert(file == NULL && errno == reason);
+}
+
+/* Check the network namespace locally without sending traffic. */
+static void check_interfaces(void) {
+    struct if_nameindex *names = if_nameindex();
+    assert(names != NULL);
+    for (struct if_nameindex *entry = names; entry->if_index != 0; ++entry) {
+        assert(strcmp(entry->if_name, "lo") == 0);
+    }
+    if_freenameindex(names);
+}
+
+/* Tell the command to fail only when a descendant owns the file. The host
+ * keeps stdin open through its lock check. Closing it releases a stray child
+ * even when running the negative control without a PID namespace. */
+static void start_holder(void) {
+    int ready[2];
+    assert(pipe(ready) == 0);
+    pid_t child = fork();
+    assert(child >= 0);
+    char signal;
+    if (child == 0) {
+        close(ready[0]);
+        int file = open("writes/result", O_RDONLY);
+        assert(file >= 0);
+        assert(flock(file, LOCK_EX | LOCK_NB) == 0);
+        assert(write(ready[1], "!", 1) == 1);
+        close(ready[1]);
+        close(STDOUT_FILENO);
+        close(STDERR_FILENO);
+        if (read(STDIN_FILENO, &signal, 1) == 0) {
+            _exit(0);
+        }
+        _exit(1);
+    }
+    close(ready[1]);
+    assert(read(ready[0], &signal, 1) == 1 && signal == '!');
+    close(ready[0]);
 }
 
 int main(int argc, char **argv) {
@@ -29,6 +71,10 @@ int main(int argc, char **argv) {
     denied(argv[1], "r", ENOENT);
     denied("writes/other/input", "r", ENOENT);
     denied("writes/other/blocked", "w", ENOENT);
+    check_interfaces();
+    if (atoi(argv[2]) != 0) {
+        start_holder();
+    }
     puts("checked");
     return atoi(argv[2]);
 }

@@ -1,5 +1,6 @@
 """Probe Linux workspace isolation with a fixed, statically linked fixture."""
 
+import fcntl
 from pathlib import Path
 import subprocess
 import sys
@@ -32,9 +33,21 @@ def check_workspace(root):
     ]
     for expected in (0, 17):
         # The failing run must prove it reached the same checks as the first.
-        result = subprocess.run(command + [str(expected)], env={}, capture_output=True)
-        if result.returncode != expected or result.stdout != b"checked\n" or result.stderr:
-            raise RuntimeError(f"Workspace probe failed: {result!r}")
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+            with subprocess.Popen(
+                command + [str(expected)], env={}, stdin=subprocess.PIPE,
+                stdout=output, stderr=errors,
+            ) as job:
+                status = job.wait()
+                output.seek(0)
+                errors.seek(0)
+                report = errors.read()
+                if status != expected or output.read() != b"checked\n" or report:
+                    raise RuntimeError(f"Workspace probe exited with {status}: {report!r}")
+                # Keep the control pipe open. A surviving child still owns
+                # the file even if its workspace can be unlinked.
+                with (writable / "result").open() as result:
+                    fcntl.flock(result, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if (writable / "result").read_text() != "fixture":
             raise RuntimeError("Missing workspace output")
         (writable / "result").unlink()
