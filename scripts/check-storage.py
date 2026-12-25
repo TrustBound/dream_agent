@@ -1347,6 +1347,18 @@ def check_feedback_driver(psql, env, support):
             raise SystemExit("Feedback driver failed")
 
 
+def check_writer_revision(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        BEGIN;
+        SET LOCAL dream_agent.organization='red';
+    """
+    launch = """
+        SELECT (pg_temp.launch(pg_temp.revision(44401,44204,'["writer/round-2",null]'),true,3)).child_id=pg_temp.id(44401);
+    """
+    compete_for_work(psql, env, connection, launch, launch + "COMMIT;\n")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1437,6 +1449,10 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_review_feedback.sql").read_text())
     check_feedback_driver(psql, env, support)
     print("Verified feedback receipt through fresh VMs before and after takeover")
+    revision = support + (ROOT / "test/sql/revision_target.sql").read_text()
+    execute(revision + (ROOT / "test/sql/prepare_revision.sql").read_text())
+    check_writer_revision(psql, env, revision)
+    execute(revision + (ROOT / "test/sql/reload_revision.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)

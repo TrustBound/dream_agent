@@ -4915,6 +4915,8 @@ Install migration 54 for durable review feedback. Give the trusted writer select
 
 For a rejected round, lock current authority and verify the pinned plan, original draft, reviewer input, verdict, round policy and source mapping. Create an `agent_review_grant` for that exact target in the same transaction. Call `agent_accept_review_feedback` with current parent version and ownership. A replay needs fresh permission and returns the original position without inserting another input. Commit before acknowledging. The driver checks eligibility, current content access, budgets and ownership separately before running the next draft. A stored receipt alone authorizes no work.
 
+Install migration 55 for writer revisions. Grant the trusted writer select and insert on `agent_writer_revisions`. Commit the next writer plan before launching. Recheck the current audience, exact feedback, accessible content, pinned stage, session eligibility and round policy under lock. Bind an `agent_revision_grant` to the full target in that transaction. Call `agent_start_writer_revision` with the current claim and parent version. The transaction records processing, starts a new child in the original session and links its journal slot. After an uncertain commit, reload the original identifiers and reconcile under fresh authority. Recover the existing child before dispatch.
+
 ### Recover a review in the original writer session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_round.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
