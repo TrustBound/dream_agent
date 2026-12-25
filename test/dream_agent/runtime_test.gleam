@@ -40,9 +40,9 @@ import dream_agent/runtime.{
   type Activity, type DrainStore, type Isolation, type LiveAccess,
   type RegistryShutdown, type RestartPolicy, type Runtime, type RuntimeConfig,
   type RuntimeName, ApplyingFunction, CallingModel, DrainAuthority, DrainReceipt,
-  DrainStore, Idle, Isolated, LiveAccess, LiveMetrics, RegistryShutdown,
-  RestartPolicy, RunningTool, RuntimeConfig, Unsafe, WaitingFor,
-  run_with_activity,
+  DrainStore, Idle, Isolated, LiveAccess, LiveMetrics, MetricTimer,
+  RegistryShutdown, RestartPolicy, RunningTool, RuntimeConfig, Unsafe,
+  WaitingFor, run_with_activity,
 }
 import dream_agent/turn.{
   type Plan, NeedModel, Produced, apply_reply, create_reply, get_plan,
@@ -76,6 +76,7 @@ import snippets/hosted_runtime.{hosted_runtime}
 import snippets/live_snapshot.{sample_workers}
 import snippets/local_runtime.{local_runtime}
 import snippets/locate_runtime.{locate_runtime}
+import snippets/metric_source.{register_source, release_source}
 import snippets/named_definition.{named_definition}
 import snippets/observe_workers.{observe_workers}
 import snippets/provider_activity.{provider_activity}
@@ -918,6 +919,94 @@ pub fn tests() -> TestSuite {
         )
       },
     ),
+    it("measure the same worker against the timer’s observation clock", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let #(pid, stop) = active_worker(runtime)
+      let assert Ok(Applied([row])) = inspect_workers(runtime, "lab")
+      let callbacks = new_subject()
+      let timer =
+        MetricTimer(
+          fn(sample) {
+            send(callbacks, sample)
+            Ok("active")
+          },
+          fn(_) { Ok(Nil) },
+        )
+      let assert Ok(source) = register_source(runtime, timer, operator("lab"))
+      let tick = receive_forever(callbacks)
+      // Act
+      let assert Ok(Applied(first)) = tick(access("lab"), row.since)
+      let assert Ok(Applied(second)) =
+        tick(access("lab"), advance(row.since, seconds(9)))
+      let assert Ok(Nil) = release_source(source)
+      let assert Normal = stop_worker(pid, stop)
+      // Assert
+      #(first.longest_provider_wait, second.longest_provider_wait)
+      |> should
+      |> be_equal(#(Some(seconds(0)), Some(seconds(9))))
+      |> or_fail_with("Each tick must use the supplied observation clock")
+    }),
+    it("recheck a revoked operator on the next metric tick", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let callbacks = new_subject()
+      let timer =
+        MetricTimer(
+          fn(sample) {
+            send(callbacks, sample)
+            Ok(Nil)
+          },
+          fn(_) { Ok(Nil) },
+        )
+      let assert Ok(source) = register_source(runtime, timer, operator("lab"))
+      let tick = receive_forever(callbacks)
+      let original = access("lab")
+      let revoked = Inactive(original.transaction.actor, "lab", None, "revoked")
+      let assert Ok(Applied(_)) = tick(original, system_time())
+      // Act
+      let actual =
+        tick(LiveAccess(..original, transaction: revoked), system_time())
+      let assert Ok(Nil) = release_source(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AccessDenied("revoked")))
+      |> or_fail_with("A timer must not preserve the original permission")
+    }),
+    it(
+      "preserve a failed metric registration without releasing an absent handle",
+      fn() {
+        // Arrange
+        let runtime = live_runtime()
+        let timer = MetricTimer(fn(_) { Error(OwnershipLost) }, fn(_) { panic })
+        // Act
+        let assert Error(actual) =
+          register_source(runtime, timer, operator("lab"))
+        // Assert
+        actual
+        |> should
+        |> be_equal(OwnershipLost)
+        |> or_fail_with("The timer registration failure must survive")
+      },
+    ),
+    it("return a shutdown failure from the original metric registration", fn() {
+      // Arrange
+      let runtime = live_runtime()
+      let registration = new_subject()
+      let timer =
+        MetricTimer(fn(_) { Ok(registration) }, fn(handle) { Error(handle) })
+      let assert Ok(source) = register_source(runtime, timer, operator("lab"))
+      // Act
+      let actual = release_source(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(registration))
+      |> or_fail_with(
+        "Unregister must receive the handle returned by this timer",
+      )
+    }),
     it("combine active operations without counting the same run twice", fn() {
       // Arrange
       let runtime = live_runtime()

@@ -163,6 +163,25 @@ pub type LiveAccess(transaction) {
   )
 }
 
+/// The harness controls the timer and observation transaction. The callback
+/// reads the live registry under the operator’s current permissions.
+pub type MetricTimer(transaction, handle, problem) {
+  /// Register must clean up partial failures. Unregister must prevent new
+  /// callbacks and drain active ones before reporting success.
+  MetricTimer(
+    register: fn(
+      fn(LiveAccess(transaction), Timestamp) ->
+        Result(ManagedResult(LiveMetrics), Error(AgentError)),
+    ) -> Result(handle, problem),
+    unregister: fn(handle) -> Result(Nil, problem),
+  )
+}
+
+/// A registration paired with the timer that owns it.
+pub opaque type MetricSource(handle, problem) {
+  MetricSource(handle: handle, unregister: fn(handle) -> Result(Nil, problem))
+}
+
 /// Durable evidence that this server instance stopped admitting work.
 pub type DrainReceipt {
   /// A replacement runtime always has its own owner ID.
@@ -568,6 +587,77 @@ pub fn get_live_metrics(
       load_metrics(scope, record, now)
     })
   run_authorized(Operate, store, by: operator)
+}
+
+/// Use a trusted timer configured by the harness. Supply a fresh transaction
+/// and an observation time on each tick. Export only the applied measurements
+/// after commit. Keep authorization errors and review requests private.
+/// Unregister the source during shutdown before stopping the runtime.
+///
+/// ### Register and release a measurement source <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/metric_source.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/runtime.{
+///   type MetricSource, type MetricTimer, type Runtime, start_metrics, stop_metrics,
+/// }
+///
+/// pub fn register_source(
+///   runtime: Runtime(services),
+///   timer: MetricTimer(transaction, handle, problem),
+///   operator: Principal,
+/// ) -> Result(MetricSource(handle, problem), problem) {
+///   start_metrics(runtime, timer, by: operator)
+/// }
+///
+/// pub fn release_source(
+///   source: MetricSource(handle, problem),
+/// ) -> Result(Nil, problem) {
+///   stop_metrics(source)
+/// }
+/// ```
+pub fn start_metrics(
+  runtime: Runtime(services),
+  timer: MetricTimer(transaction, handle, problem),
+  by operator: Principal,
+) -> Result(MetricSource(handle, problem), problem) {
+  // The timer stores this callback for subsequent samples.
+  use handle <- try(
+    timer.register(fn(access, now) {
+      get_live_metrics(runtime, access, by: operator, at: now)
+    }),
+  )
+  Ok(MetricSource(handle, timer.unregister))
+}
+
+/// Release the original registration. Preserve any timer failure.
+///
+/// ### Register and release a measurement source <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/metric_source.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/runtime.{
+///   type MetricSource, type MetricTimer, type Runtime, start_metrics, stop_metrics,
+/// }
+///
+/// pub fn register_source(
+///   runtime: Runtime(services),
+///   timer: MetricTimer(transaction, handle, problem),
+///   operator: Principal,
+/// ) -> Result(MetricSource(handle, problem), problem) {
+///   start_metrics(runtime, timer, by: operator)
+/// }
+///
+/// pub fn release_source(
+///   source: MetricSource(handle, problem),
+/// ) -> Result(Nil, problem) {
+///   stop_metrics(source)
+/// }
+/// ```
+pub fn stop_metrics(
+  source: MetricSource(handle, problem),
+) -> Result(Nil, problem) {
+  source.unregister(source.handle)
 }
 
 fn load_metrics(
