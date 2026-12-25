@@ -4911,6 +4911,10 @@ pub fn research_reports(
 
 Recover one review using a distinct key for each round. The journal must bind `Reviewing(writer)` to the authorized preceding run, session, pin and exact draft before admitting the reviewer. Restore the same deterministic acceptance function from the workflow version on replay. For `DraftAccepted`, continue with the draft. For `ReturnFeedback(key)`, check round policy and reauthorize delivery before passing the verdict to the original writer. Use the returned session and source together for idempotent admission. The helper neither sends a message nor schedules another round. Keep verdicts and drafts private.
 
+Install migration 54 for durable review feedback. Give the trusted writer select and insert access to `agent_review_feedback` and the session input journal. Map the `workflow_review` source to a stable harness-owned source UUID. The input item is the reviewer run UUID. Recover the verdict through the reviewer's journal slot under current access.
+
+For a rejected round, lock current authority and verify the pinned plan, original draft, reviewer input, verdict, round policy and source mapping. Create an `agent_review_grant` for that exact target in the same transaction. Call `agent_accept_review_feedback` with current parent version and ownership. A replay needs fresh permission and returns the original position without inserting another input. Commit before acknowledging. The driver checks eligibility, current content access, budgets and ownership separately before running the next draft. A stored receipt alone authorizes no work.
+
 ### Recover a review in the original writer session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_round.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

@@ -1271,6 +1271,23 @@ def check_delivery_order(psql, env, support):
     compete_for_work(psql, env, connection, bind + "SELECT true;", bind + "COMMIT;\n")
 
 
+def check_review_feedback(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        BEGIN;
+        SET LOCAL dream_agent.organization='red';
+    """
+    accept = """
+        WITH round AS (SELECT ROW('red',pg_temp.id(44000),pg_temp.id(44100),pg_temp.id(44101),
+          pg_temp.id(72),'measure-v1',pg_temp.id(44104),pg_temp.id(44200),
+          '["review/round-1"]',pg_temp.id(44204),pg_temp.id(44301))::agent_review_target AS target)
+        SELECT (agent_accept_review_feedback(target,pg_temp.id(401),2,pg_temp.id(44002),
+          ROW(pg_current_xact_id(),true,pg_temp.id(44300),target)::agent_review_grant)).accepted_position=2
+          FROM round;
+    """
+    compete_for_work(psql, env, connection, accept, accept + "COMMIT;\n")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1356,6 +1373,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_wait_history.sql").read_text())
     check_delivery_order(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_delivery_order.sql").read_text())
+    check_review_feedback(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_review_feedback.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)

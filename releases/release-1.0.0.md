@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Install migration 54 to queue authorized review feedback once in the original writer session. Grant trusted writers select and insert access to `agent_review_feedback`.
+
 - Recover typed review rounds with `run_review_step`. Exhaustive matches on `Position` must handle `Reviewing(writer)`.
 
 - Recover ordered child identities, successes and failures with `run_parallel_reports`.
