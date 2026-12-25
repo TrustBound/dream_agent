@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Use migration 88 for durable capacity reservations selected by the trusted allocator. Released reservations cannot authorize new work.
+
 - Use `create_schedule_keeper` to arm future stored ticks and reconcile due messages with current organization membership.
 
 - Use the event-driven agents guide for tested topic, subscription, subject routing and recovery examples.

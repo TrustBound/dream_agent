@@ -1404,6 +1404,33 @@ def check_park_race(psql, env, support):
     compete_for_work(psql, env, connection, first, second)
 
 
+def check_slot_race(psql, env, support):
+    connection = support + """
+        SET ROLE agent_runtime;
+        SET dream_agent.scope='runtime';
+        CREATE FUNCTION pg_temp.book(server integer, reservation integer) RETURNS boolean LANGUAGE sql AS $$
+          SELECT agent_reserve_slot('red',pg_temp.id(server),pg_temp.id(89020),pg_temp.id(reservation),
+            pg_temp.id(40011),pg_temp.id(40000))
+        $$;
+        BEGIN;
+    """
+    first = "SELECT pg_temp.book(89021,89022);"
+    second = "SELECT pg_temp.verify(NOT pg_temp.book(89023,89024),'one reservation wins'); COMMIT;"
+    compete_for_work(psql, env, connection, first, second)
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + """
+        SELECT pg_temp.verify((SELECT disposition='ready' FROM agent_wakeups
+          WHERE trigger_id=pg_temp.id(40011) AND target_id=pg_temp.id(40000)),
+          'lack of capacity preserves the wake');
+        SELECT pg_temp.verify(agent_release_slot('red',pg_temp.id(89021),pg_temp.id(89022)),
+          'return unused capacity');
+        SELECT pg_temp.verify(pg_temp.book(89023,89024),'another owner reserves returned capacity');
+        SELECT pg_temp.verify(NOT agent_release_slot('red',pg_temp.id(89021),pg_temp.id(89022))
+          AND NOT pg_temp.book(89021,89025),'delayed release cannot free the replacement');
+        COMMIT;
+    """)
+    print("Verified exclusive managed reservation and delayed release across workers")
+
+
 def check_work_race(psql, env, support):
     connection = support + """
         SET ROLE agent_runtime;
@@ -2189,6 +2216,7 @@ def check_schema(psql, env, restart):
     execute(support + (ROOT / "test/sql/reload_session_request.sql").read_text())
     check_park_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_park_tree.sql").read_text())
+    check_slot_race(psql, env, support)
     original_transaction = check_work_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_eligible_work.sql").read_text())
     subprocess.run([*psql, "-v", f"original_transaction={original_transaction}"],
