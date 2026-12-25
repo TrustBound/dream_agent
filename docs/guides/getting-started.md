@@ -124,6 +124,8 @@ Supply disjoint ordinary input, output, cache write and cache read counts. Rates
 
 For Anthropic Messages streams, price the completed response once. Each reported cache counter replaces its prior value. An omitted counter keeps its previous value, while an explicit zero clears it. With the example rates below, seven ordinary input tokens, twelve output tokens, four cache writes and ten cache reads cost 21 + 180 + 15 + 3 = 219 microdollars. Earlier updates reporting two writes and six reads add no separate charge.
 
+For OpenAI Responses streams, the reported input count includes cached tokens. Use the disjoint counts on the completed response. If all ten input tokens are cache reads, ordinary input is zero. With four output tokens and the example rates below, the charge is 3 + 60 = 63 microdollars.
+
 ### Configure a versioned price table <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/rates.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

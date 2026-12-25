@@ -8,6 +8,8 @@
 
 ### Added
 
+- Check charges for fully cached and mixed OpenAI Responses input without counting cached tokens twice.
+
 - Verify Anthropic cache charges across partial stream updates, including omitted counters and explicit zero.
 
 - Rebuild authorized input with `load_fallback_request` when switching providers, without transferring private provider state.
