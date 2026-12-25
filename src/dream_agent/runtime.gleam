@@ -102,6 +102,36 @@ pub type IdleAction {
   ParkWorker(worker: WaitingWorker)
 }
 
+/// A trusted observation of the original wait under current authority.
+pub type IdleState(session) {
+  /// Keep only the refreshed, permitted session in memory.
+  StillWaiting(current: WaitingWorker, committed: session)
+  /// The driver revalidated ownership, permissions and durable input.
+  Reactivated(committed: session)
+  /// The process no longer owns this wait.
+  WorkerReplaced
+}
+
+/// Bind to the managed agent and original committed wait. All callbacks
+/// execute in the dedicated worker. The lease renewer is independent.
+pub type IdleDriver(session) {
+  /// Measure elapsed time since the original commit, including time asleep.
+  /// Arm the wake before hibernating. Consume the signal and disarm any
+  /// outstanding timer before refreshing. Commit a fenced park before exit.
+  IdleDriver(
+    agent: AgentRef,
+    override: fn(AgentRef) -> Option(IdlePolicy),
+    elapsed: fn() -> Duration,
+    refresh: fn(WaitingWorker, session) ->
+      Result(IdleState(session), Error(AgentError)),
+    arm: fn(WaitingWorker, Duration) -> Nil,
+    consume: fn() -> Nil,
+    resume: fn(session) -> Nil,
+    park: fn(WaitingWorker) -> Result(Nil, Error(AgentError)),
+    failed: fn(Error(AgentError)) -> Nil,
+  )
+}
+
 /// The trusted adapter runs the database probe with the effective role
 /// used by protected queries. A database error remains a typed error.
 pub type Isolation {
@@ -483,6 +513,40 @@ pub fn get_idle_action(
   case current == Some(original) {
     False -> IgnoreTimer
     True -> get_parking_action(runtime.idle, original, elapsed)
+  }
+}
+
+/// Enter as the final operation of a dedicated worker after committing a
+/// wait. Hibernation discards the entire BEAM call stack, including cleanup
+/// frames. Release transaction resources first. The driver must validate
+/// current authority and ownership before returning a reactivated session.
+///
+/// ### Hibernate a dedicated waiting worker <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/warm_worker.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/runtime.{
+///   type IdleDriver, type Runtime, type WaitingWorker, run_idle_worker,
+/// }
+///
+/// pub fn wait_for_work(
+///   runtime: Runtime(services),
+///   worker: WaitingWorker,
+///   committed: session,
+///   driver: IdleDriver(session),
+/// ) -> Nil {
+///   run_idle_worker(runtime, worker, committed, driver)
+/// }
+/// ```
+pub fn run_idle_worker(
+  runtime: Runtime(services),
+  original: WaitingWorker,
+  committed: session,
+  driver: IdleDriver(session),
+) -> Nil {
+  let policy = get_worker_policy(runtime.idle, driver.override(driver.agent))
+  case validate_idle(policy) {
+    Error(reason) -> driver.failed(reason)
+    Ok(Nil) -> run_wait(policy, original, committed, driver)
   }
 }
 
@@ -1200,3 +1264,88 @@ fn get_warm_action(
     _ -> ParkWorker(worker)
   }
 }
+
+fn get_worker_policy(
+  configured: IdlePolicy,
+  selected: Option(IdlePolicy),
+) -> IdlePolicy {
+  case selected {
+    None -> configured
+    Some(policy) -> policy
+  }
+}
+
+fn run_wait(
+  policy: IdlePolicy,
+  original: WaitingWorker,
+  committed: session,
+  driver: IdleDriver(session),
+) -> Nil {
+  case driver.refresh(original, committed) {
+    Error(reason) -> driver.failed(reason)
+    Ok(WorkerReplaced) -> Nil
+    Ok(Reactivated(restored)) -> driver.resume(restored)
+    Ok(StillWaiting(current, refreshed)) ->
+      handle_wait(policy, original, current, refreshed, driver)
+  }
+}
+
+fn handle_wait(
+  policy: IdlePolicy,
+  original: WaitingWorker,
+  current: WaitingWorker,
+  session: session,
+  driver: IdleDriver(session),
+) -> Nil {
+  let action = case original == current {
+    False -> IgnoreTimer
+    True -> get_parking_action(policy, original, driver.elapsed())
+  }
+  apply_idle_action(action, policy, original, session, driver)
+}
+
+fn apply_idle_action(
+  action: IdleAction,
+  policy: IdlePolicy,
+  original: WaitingWorker,
+  session: session,
+  driver: IdleDriver(session),
+) -> Nil {
+  case action {
+    IgnoreTimer -> Nil
+    ParkWorker(worker) -> save_park(worker, driver)
+    StayWarm(remaining) ->
+      start_hibernation(remaining, policy, original, session, driver)
+  }
+}
+
+fn save_park(worker: WaitingWorker, driver: IdleDriver(session)) -> Nil {
+  case driver.park(worker) {
+    Ok(Nil) -> Nil
+    Error(reason) -> driver.failed(reason)
+  }
+}
+
+fn start_hibernation(
+  remaining: Duration,
+  policy: IdlePolicy,
+  worker: WaitingWorker,
+  session: session,
+  driver: IdleDriver(session),
+) -> Nil {
+  driver.arm(worker, remaining)
+  run_hibernation(fn() { handle_wake(policy, worker, session, driver) })
+}
+
+fn handle_wake(
+  policy: IdlePolicy,
+  worker: WaitingWorker,
+  session: session,
+  driver: IdleDriver(session),
+) -> Nil {
+  driver.consume()
+  run_wait(policy, worker, session, driver)
+}
+
+@external(erlang, "dream_agent_idle_ffi", "hibernate")
+fn run_hibernation(continuation: fn() -> Nil) -> Nil

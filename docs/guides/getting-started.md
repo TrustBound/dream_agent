@@ -7079,3 +7079,20 @@ pub fn check_grant(
   match_standing_rule(current, id, check)
 }
 ```
+
+### Hibernate a dedicated waiting worker <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/warm_worker.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/runtime.{
+  type IdleDriver, type Runtime, type WaitingWorker, run_idle_worker,
+}
+
+pub fn wait_for_work(
+  runtime: Runtime(services),
+  worker: WaitingWorker,
+  committed: session,
+  driver: IdleDriver(session),
+) -> Nil {
+  run_idle_worker(runtime, worker, committed, driver)
+}
+```
