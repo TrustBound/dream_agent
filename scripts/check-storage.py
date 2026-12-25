@@ -1491,6 +1491,34 @@ def check_remote_wait(psql, env, support):
     subprocess.run(psql, input=connection + finish, env=env, text=True, check=True)
 
 
+def check_message_caps(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        CREATE FUNCTION pg_temp.attempt(candidate integer) RETURNS uuid LANGUAGE sql AS $$
+          SELECT agent_publish_in_window('red','limited',candidate::text,'fixed',3600000000000,
+            pg_temp.id(candidate),'v1',NULL,pg_temp.id(81004),pg_temp.id(81002),pg_temp.id(81000),
+            ARRAY[ROW(pg_temp.id(candidate+1),pg_temp.id(81101),NULL,pg_temp.id(81005))::agent_ordered_delivery])
+        $$;
+        BEGIN;
+        SET LOCAL dream_agent.organization='red';
+    """
+    first = "SELECT pg_temp.attempt(81200)=pg_temp.id(81200);"
+    second = "SELECT pg_temp.verify(pg_temp.attempt(81210) IS NULL,'competing publication refused'); COMMIT;"
+    compete_for_work(psql, env, connection, first, second)
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + """
+        SELECT pg_temp.verify((SELECT publications=1 AND deliveries=1 FROM agent_message_usage
+          WHERE root_run_id=pg_temp.id(81000)) AND (SELECT count(*)=1 FROM agent_message_refusals
+          WHERE message_id=pg_temp.id(81210)) AND NOT EXISTS(SELECT FROM agent_wakeups
+          WHERE trigger_id=pg_temp.id(81210)), 'one winner across distinct keys after reconnect');
+        SET LOCAL dream_agent.organization='blue';
+        SELECT pg_temp.verify(NOT EXISTS(SELECT FROM agent_message_usage WHERE root_run_id=pg_temp.id(81000))
+          AND NOT EXISTS(SELECT FROM agent_message_refusals WHERE message_id=pg_temp.id(81210)),
+          'no cross-tenant counters or refusal records');
+        COMMIT;
+    """)
+    print("Verified atomic message caps across competing publishers, rollback and reconnect")
+
+
 def check_delivery_binding(psql, env, support):
     connection = support + """
         SET ROLE agent_runtime;
@@ -2057,6 +2085,7 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_wait_history.sql").read_text())
     check_delivery_order(psql, env, support)
     check_delivery_binding(psql, env, support)
+    check_message_caps(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_delivery_order.sql").read_text())
     check_review_feedback(psql, env, support)
     check_feedback_driver(psql, env, support)

@@ -5,7 +5,8 @@
 import dream_agent/identity.{type RunId}
 import dream_agent/money.{type Conversion, type Microdollars}
 import dream_uuid.{type Uuid}
-import gleam/list.{reverse}
+import gleam/json.{type Json, array, int, object, string}
+import gleam/list.{filter_map, reverse}
 import gleam/option.{type Option, None, Some, or, unwrap}
 
 /// The accounting method explicitly chosen with each cost or token cap.
@@ -51,7 +52,7 @@ pub type Limit {
   /// The provider ended generation at its output boundary.
   OutputTokenLimit
   /// Messages.
-  MessageLimit(cap: Int)
+  MessageLimit(policy: MessagePolicy)
   /// Rounds.
   RoundLimit(rounds: Int)
   /// Run memory in megabytes.
@@ -108,6 +109,24 @@ pub type Shape {
   )
 }
 
+/// A checked positive message allowance.
+pub opaque type MessageCount {
+  /// Validated at the configuration boundary.
+  MessageCount(value: Int)
+}
+
+/// Choose the accounting unit on each message cap.
+pub type MessagePolicy {
+  /// Block every new publication, including one with no recipients.
+  NoPublications
+  /// Block publications that would create deliveries.
+  NoDeliveries
+  /// Charge once per accepted publication.
+  CountPublications(count: MessageCount)
+  /// Charge once per subscriber delivery created at publication.
+  CountDeliveries(count: MessageCount)
+}
+
 /// One budget constraint. Every token and cost cap has its own accounting mode.
 pub type Cap {
   /// An exact amount in microdollars.
@@ -120,6 +139,8 @@ pub type Cap {
   RequestCap(requests: Int)
   /// Count committed tool dispatches, independent of model proposals.
   ToolUseCap(uses: Int)
+  /// Apply during publication, separately from model and tool charges.
+  MessageCap(policy: MessagePolicy)
 }
 
 /// A budget has an actual constraint. An absent budget is a different state.
@@ -154,6 +175,49 @@ pub type ResolvedControls(identity) {
     tree: Budget,
     inherited: List(InheritedBudget(identity)),
   )
+}
+
+/// Protect the public count invariant.
+@internal
+pub fn validate_message_count(count: Int) -> Option(MessageCount) {
+  case count > 0 {
+    True -> Some(MessageCount(count))
+    False -> None
+  }
+}
+
+/// Read the checked count for the durable publisher.
+///
+/// ### Budget publications and deliveries independently <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/message_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{create_message_count}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/limit.{
+///   type Budget, CountDeliveries, CountPublications, MessageCap, add_cap,
+///   create_budget, get_message_count,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn message_budget(
+///   publications: Int,
+///   deliveries: Int,
+/// ) -> Result(Budget, Error(AgentError)) {
+///   use messages <- try(create_message_count(publications))
+///   use recipients <- try(create_message_count(deliveries))
+///   create_budget(MessageCap(CountPublications(messages)))
+///   |> add_cap(MessageCap(CountDeliveries(recipients)))
+///   |> Ok
+/// }
+///
+/// pub fn checked_count(count: Int) -> Result(Int, Error(AgentError)) {
+///   use slots <- try(create_message_count(count))
+///   Ok(get_message_count(slots))
+/// }
+/// ```
+pub fn get_message_count(count: MessageCount) -> Int {
+  count.value
 }
 
 /// Keep the checked depth invariant next to the opaque type.
@@ -490,4 +554,44 @@ pub fn add_cap(budget: Budget, cap: Cap) -> Budget {
 /// ```
 pub fn get_caps(budget: Budget) -> List(Cap) {
   reverse(budget.reversed)
+}
+
+/// Encode the message_caps field of a root run's limits for the publisher.
+/// Keep overlapping constraints in declaration order.
+///
+/// ### Encode the tree message caps <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stored_messages.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/limit.{type Budget, message_caps_to_json}
+/// import gleam/json.{to_string}
+///
+/// pub fn stored_messages(budget: Budget) -> String {
+///   to_string(message_caps_to_json(budget))
+/// }
+/// ```
+pub fn message_caps_to_json(budget: Budget) -> Json {
+  array(
+    filter_map(get_caps(budget), get_message_policy),
+    of: message_policy_to_json,
+  )
+}
+
+fn get_message_policy(cap: Cap) -> Result(MessagePolicy, Nil) {
+  case cap {
+    MessageCap(policy) -> Ok(policy)
+    _ -> Error(Nil)
+  }
+}
+
+fn message_policy_to_json(policy: MessagePolicy) -> Json {
+  case policy {
+    NoPublications -> object([#("unit", string("no_publications"))])
+    NoDeliveries -> object([#("unit", string("no_deliveries"))])
+    CountPublications(count) -> build_message_cap("publications", count)
+    CountDeliveries(count) -> build_message_cap("deliveries", count)
+  }
+}
+
+fn build_message_cap(unit: String, count: MessageCount) -> Json {
+  object([#("unit", string(unit)), #("count", int(get_message_count(count)))])
 }

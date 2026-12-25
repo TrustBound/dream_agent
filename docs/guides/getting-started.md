@@ -7819,3 +7819,49 @@ pub fn workspace_tools(
 ```
 
 Migration 80 distinguishes external publications from messages caused by a run. Only an external publication starts a fresh root. For a run origin use `agent_start_delivery(request, claim)` with the current publishing tree generation. The runtime needs read access to the publication organization, ID, status and causal run. Verify the publisher and subscriber under current policy. The publisher can already be finished. Its subscriber inherits the original tree, actor, depth plus one and budget references. Check the recorded wake disposition after SQL NULL. A temporary capacity conflict leaves it ready. A depth refusal records `depth_limit` on the wake and processing history and creates no child.
+
+## Charging a message tree
+
+Use `MessageCap` with `CountPublications` or `CountDeliveries` and a positive value from `create_message_count`. Use `NoPublications` to block new publications or `NoDeliveries` to block fan-out while allowing a publication without recipients. Store `message_caps_to_json(tree_budget)` as the `message_caps` field on the root limits. Each constraint applies independently.
+
+Migration 81 charges accepted work in the publishing tree under its shared lock. Check current authority and ownership in the publication transaction. Duplicate reuse consumes no additional slots. A new publication that would exceed any cap returns SQL NULL and records a refused message and its reason in `agent_message_refusals`. Commit the refusal before reporting `MessageLimit`. The refusal creates no delivery or wake, consumes no slots and does not move the duplicate window. A refused workflow stage has no successful completion. Recover its refusal by proposed message ID. Keep temporary capacity waits separate.
+
+### Budget publications and deliveries independently <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/message_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{create_message_count}
+import dream_agent/error.{type AgentError}
+import dream_agent/limit.{
+  type Budget, CountDeliveries, CountPublications, MessageCap, add_cap,
+  create_budget, get_message_count,
+}
+import dream_errors.{type Error}
+import gleam/result.{try}
+
+pub fn message_budget(
+  publications: Int,
+  deliveries: Int,
+) -> Result(Budget, Error(AgentError)) {
+  use messages <- try(create_message_count(publications))
+  use recipients <- try(create_message_count(deliveries))
+  create_budget(MessageCap(CountPublications(messages)))
+  |> add_cap(MessageCap(CountDeliveries(recipients)))
+  |> Ok
+}
+
+pub fn checked_count(count: Int) -> Result(Int, Error(AgentError)) {
+  use slots <- try(create_message_count(count))
+  Ok(get_message_count(slots))
+}
+```
+
+### Encode the tree message caps <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stored_messages.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/limit.{type Budget, message_caps_to_json}
+import gleam/json.{to_string}
+
+pub fn stored_messages(budget: Budget) -> String {
+  to_string(message_caps_to_json(budget))
+}
+```

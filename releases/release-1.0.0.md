@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Apply publication and delivery quotas independently with migration 81. A refused fan-out records its reason and creates no deliveries.
+
 - Apply migration 80 to preserve publisher ancestry, shared budgets and ownership when dispatching a subscriber.
 
 - Bind shell and file tools to the authorized run session and preserve the original invocation through dispatch.

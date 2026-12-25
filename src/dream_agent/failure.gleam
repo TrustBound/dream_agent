@@ -176,6 +176,8 @@ pub type ConfigFault {
   InvalidAgentCapacity(value: Int)
   /// MaxDepth requires a positive number of levels.
   InvalidTreeDepth(value: Int)
+  /// Enabled message caps require a positive allowance.
+  InvalidMessageCount(value: Int)
   /// The built-in batch runner requires positive read capacity.
   InvalidReadCapacity(value: Int)
   /// The restart period in seconds must be positive.
