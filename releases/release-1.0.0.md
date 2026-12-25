@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Resolve active subscriptions by topic version or producer. Prepare named deliveries with the registered input codec.
+
 Dream Agent provides building blocks for a harness you control. This first slice handles costs without starting a model, a database or a server.
 
 ## What's New

@@ -84,7 +84,11 @@ type Reader(output) {
 /// The same identity can span display names and definition versions.
 pub opaque type AgentBinding(services, input, output) {
   /// Keep identity and definition together when building a managed command.
-  AgentBinding(definition: Agent(services, input, output), reference: AgentRef)
+  AgentBinding(
+    definition: Agent(services, input, output),
+    reference: AgentRef,
+    subscriptions: List(Topic(input)),
+  )
 }
 
 /// Begin a definition with matching input and output types.
@@ -224,7 +228,58 @@ pub fn create_binding(
   definition: Agent(services, input, output),
   reference reference: AgentRef,
 ) -> AgentBinding(services, input, output) {
-  AgentBinding(definition, reference)
+  AgentBinding(definition, reference, [])
+}
+
+/// Declare a typed trigger without starting a listener. Only the active
+/// registration participates in live delivery.
+///
+/// ### Prepare input for a registered subscriber <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_delivery.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding, add_subscription}
+/// import dream_agent/config.{
+///   type Pin, type Registry, type StoredInput, find_subscribers,
+///   serialize_delivery,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/topic.{type Publication, type Topic, NamedSource}
+/// import dream_errors.{type Error}
+///
+/// pub fn listen(
+///   binding: AgentBinding(services, input, output),
+///   channel: Topic(input),
+/// ) -> AgentBinding(services, input, output) {
+///   add_subscription(binding, to: channel)
+/// }
+///
+/// pub fn recipients(
+///   message: Publication,
+///   registry: Registry(services),
+/// ) -> List(Pin) {
+///   find_subscribers(NamedSource(message.name, message.version), registry)
+/// }
+///
+/// pub fn prepare_delivery(
+///   message: Publication,
+///   pin: Pin,
+///   registry: Registry(services),
+/// ) -> Result(StoredInput, Error(AgentError)) {
+///   serialize_delivery(message, to: pin, using: registry)
+/// }
+/// ```
+pub fn add_subscription(
+  agent: AgentBinding(services, input, output),
+  to channel: Topic(input),
+) -> AgentBinding(services, input, output) {
+  AgentBinding(..agent, subscriptions: [channel, ..agent.subscriptions])
+}
+
+@internal
+pub fn get_subscriptions(
+  agent: AgentBinding(services, input, output),
+) -> List(Topic(input)) {
+  reverse(agent.subscriptions)
 }
 
 /// Read the identity used in rules, actor paths and audit records.

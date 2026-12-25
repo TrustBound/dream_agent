@@ -529,6 +529,14 @@ pub fn create_completion(producer: AgentRef) -> Topic(output) {
   Topic(Completion(producer), None, None)
 }
 
+@internal
+pub fn get_message_source(source: Source(value)) -> MessageSource {
+  case source {
+    Named(codec) -> NamedSource(codec.name, codec.version)
+    Completion(producer) -> ProducerSource(producer)
+  }
+}
+
 fn get_subject(topic: Topic(value), body: value) -> Option(String) {
   case topic.subject {
     Some(subject) -> Some(subject(body))
@@ -543,13 +551,6 @@ fn require_codec(
   case message.name == codec.name, message.version == codec.version {
     True, True -> Ok(Nil)
     _, _ -> Error(create_error(DefinitionUnavailable))
-  }
-}
-
-fn get_message_source(source: Source(value)) -> MessageSource {
-  case source {
-    Named(codec) -> NamedSource(codec.name, codec.version)
-    Completion(producer) -> ProducerSource(producer)
   }
 }
 

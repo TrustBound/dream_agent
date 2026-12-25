@@ -12,6 +12,8 @@
 
 ### Added
 
+- Resolve active subscriptions by topic version or producer. Prepare named deliveries with the registered input codec.
+
 - Create a stand-in actor per run. Record owner consent and withdrawal through a trusted writer. Check the committed change against the authenticated owner, agent reference, grant ID and requested expiry.
 
 - Read authorized message events with `load_message` and `load_messages`. Preserve the accepted event when its private body is removed.

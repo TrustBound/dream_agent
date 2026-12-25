@@ -7244,3 +7244,40 @@ pub fn identify_delegate(
 ```
 
 Pass the authenticated owner on each run. The actor carries identity only. Check live consent with `run_stand_in` in the same transaction as the operation.
+
+### Prepare input for a registered subscriber <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_delivery.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding, add_subscription}
+import dream_agent/config.{
+  type Pin, type Registry, type StoredInput, find_subscribers,
+  serialize_delivery,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/topic.{type Publication, type Topic, NamedSource}
+import dream_errors.{type Error}
+
+pub fn listen(
+  binding: AgentBinding(services, input, output),
+  channel: Topic(input),
+) -> AgentBinding(services, input, output) {
+  add_subscription(binding, to: channel)
+}
+
+pub fn recipients(
+  message: Publication,
+  registry: Registry(services),
+) -> List(Pin) {
+  find_subscribers(NamedSource(message.name, message.version), registry)
+}
+
+pub fn prepare_delivery(
+  message: Publication,
+  pin: Pin,
+  registry: Registry(services),
+) -> Result(StoredInput, Error(AgentError)) {
+  serialize_delivery(message, to: pin, using: registry)
+}
+```
+
+Attach subscriptions to the finished binding before registration. Active pins appear once per source. Historical pins can restore existing runs without creating new deliveries. Use the producer reference to find completion listeners. Resolve the producing run under its original registered codec. Named publications must match the registered topic and version. Authorize recipients before accepting work and persist delivery with the publication. A prepared input alone does not start a run.
