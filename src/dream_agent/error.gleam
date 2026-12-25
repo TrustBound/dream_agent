@@ -1,25 +1,28 @@
 //// Public failure context. Keep private causes out of display text.
 
 import dream_agent/failure.{
-  type ProviderFailure, AuthorizationBindingChanged, AuthorizationIssuerChanged,
-  AuthorizationIssuerMissing, AuthorizationIssuerUnlisted,
+  type ProviderFailure, AuthorizationBindingChanged,
+  AuthorizationExchangeCrashed, AuthorizationIssuerChanged,
+  AuthorizationIssuerMissing, AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, BackendCrashed, BackendUnavailable,
   CleanupFailed, ConnectionFailed, ConnectionLost, CorrelationChanged,
   DestinationNotWritten, DiscoveryConflict, DuplicateAgentName,
   DuplicateProvider, DuplicateReviewSchedule, ExposedProbe, FolderNotRead,
   FutureMigration, HiddenProbe, InactivePolicy, InterfaceUnavailable,
-  InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
-  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
-  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
-  InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
-  InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
-  InvalidTokenThreshold, MissingExecution, MissingRemoteReply, OperationDenied,
-  OperationFailed, Overloaded, PackageNotFound, PostFailed, PostInterrupted,
-  ProviderMismatch, RejectedPost, RemoteAttemptChanged, RemoteDisconnected,
-  RemoteEventFailure, RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
+  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidCopyCommand,
+  InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
+  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidPacket,
+  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
+  InvalidRemoteValue, InvalidRequest, InvalidRestartCount, InvalidRestartPeriod,
+  InvalidTokenMeasurement, InvalidTokenThreshold, MissingBrowserState,
+  MissingExecution, MissingRemoteReply, OperationDenied, OperationFailed,
+  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
+  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
+  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
   RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
-  RepeatedMember, ReusedRequest, SandboxInterrupted, SandboxMismatch,
-  ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch, TaskChanged,
+  RepeatedAuthorizationParameter, RepeatedMember, ReusedRequest,
+  SandboxInterrupted, SandboxMismatch, ScriptExhausted, ScriptStopped,
+  SourceNotRead, StateConsumptionCrashed, StateMismatch, TaskChanged,
   TimestampInUse, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
   UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
   WorkflowUnavailable, WrongResponse,
@@ -125,6 +128,20 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Unexpected remote reply", error)
     RemoteAgentFailed(MissingRemoteReply) ->
       Unavailable("Remote reply missing", error)
+    McpFailed(_, InvalidAuthorizationQuery) ->
+      Invalid("Invalid authorization response encoding", error)
+    McpFailed(_, RepeatedAuthorizationParameter) ->
+      Invalid("Repeated authorization response parameter", error)
+    McpFailed(_, MissingBrowserState) ->
+      Invalid("Missing authorization state", error)
+    McpFailed(_, InvalidAuthorizationResponse) ->
+      Invalid("Expected an authorization code or an error", error)
+    McpFailed(_, AuthorizationRefused) ->
+      Failed("Authorization server refused sign-in", error)
+    McpFailed(_, StateConsumptionCrashed) ->
+      Failed("Sign-in state consumption crashed", error)
+    McpFailed(_, AuthorizationExchangeCrashed) ->
+      Failed("Authorization exchange crashed", error)
     McpFailed(_, AuthorizationResourceChanged) ->
       Invalid("Protected resource metadata names a different resource", error)
     McpFailed(_, AuthorizationIssuerUnlisted) ->

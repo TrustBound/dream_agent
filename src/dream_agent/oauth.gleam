@@ -5,16 +5,22 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{
-  type McpFailure, AuthorizationBindingChanged, AuthorizationIssuerChanged,
-  AuthorizationIssuerMissing, AuthorizationIssuerUnlisted,
-  AuthorizationResourceChanged,
+  type McpFailure, AuthorizationBindingChanged, AuthorizationExchangeCrashed,
+  AuthorizationIssuerChanged, AuthorizationIssuerMissing,
+  AuthorizationIssuerUnlisted, AuthorizationRefused,
+  AuthorizationResourceChanged, InvalidAuthorizationQuery,
+  InvalidAuthorizationResponse, MissingBrowserState,
+  RepeatedAuthorizationParameter, StateConsumptionCrashed,
 }
+import dream_agent/internal/agent/callback.{run_guarded}
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
-import gleam/list.{contains}
+import gleam/dict.{type Dict, get, has_key, insert, new}
+import gleam/list.{contains, try_fold}
 import gleam/option.{type Option, None, Some}
-import gleam/result.{try}
+import gleam/result.{replace_error, try}
+import gleam/uri.{parse_query}
 
 /// Reference to the adapter's private, single-use sign-in record.
 pub type SignInId {
@@ -78,6 +84,35 @@ pub type Callback {
   /// Resolve current identity, registration and target independently. Use
   /// the issuer parameter decoded once from the actual browser response.
   Callback(current: Binding, issuer: Option(Issuer))
+}
+
+/// Private callback state. Never log the value.
+pub type BrowserState {
+  /// Verify this secret against the bound browser session and consume once.
+  BrowserState(String)
+}
+
+/// Private, decoded OAuth authorization code.
+pub type AuthorizationCode {
+  /// Supply only to the trusted exchange adapter.
+  AuthorizationCode(String)
+}
+
+/// Trusted operations for an authenticated callback endpoint.
+pub type SignInAdapter(proof, receipt) {
+  /// Consume state atomically against the binding and authenticated session.
+  /// Exchange with the original PKCE verifier and return a safe receipt.
+  /// Neither operation may put secrets into returned errors.
+  SignInAdapter(
+    consume: fn(Binding, BrowserState) -> Result(proof, Error(AgentError)),
+    exchange: fn(Binding, proof, AuthorizationCode) ->
+      Result(receipt, Error(AgentError)),
+  )
+}
+
+type Answer {
+  Granted(AuthorizationCode)
+  Refused
 }
 
 /// Match both documents against the selected connection before redirect.
@@ -176,6 +211,143 @@ pub fn validate_callback(
   Ok(binding)
 }
 
+/// Handle the raw query from the registered redirect after authenticating
+/// the session and verifying the redirect URI. Keep this boundary private.
+/// An error response consumes validated state but never triggers exchange.
+/// An uncertain exchange needs reconciliation by the trusted adapter.
+///
+/// ### Handle a browser return privately <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_return.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/oauth.{
+///   type Binding, type Pending, type SignInAdapter, handle_callback,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn finish_sign_in(
+///   pending: Pending,
+///   adapter: SignInAdapter(proof, receipt),
+///   connection: Binding,
+///   query: String,
+/// ) -> Result(receipt, Error(AgentError)) {
+///   handle_callback(pending, adapter, current: connection, query:)
+/// }
+/// ```
+pub fn handle_callback(
+  pending: Pending,
+  adapter: SignInAdapter(proof, receipt),
+  current current: Binding,
+  query query: String,
+) -> Result(receipt, Error(AgentError)) {
+  use fields <- try(parse_fields(query, pending.binding))
+  use binding <- try(validate_callback(
+    pending,
+    Callback(current, find_issuer(fields)),
+  ))
+  use state <- try(require_state(fields, binding))
+  use answer <- try(parse_answer(fields, binding))
+  use permit <- try(run_private(
+    adapter.consume,
+    binding,
+    state,
+    StateConsumptionCrashed,
+  ))
+  case answer {
+    Refused -> Error(build_error(binding, AuthorizationRefused))
+    Granted(code) ->
+      run_private(
+        run_exchange,
+        binding,
+        #(adapter, permit, code),
+        AuthorizationExchangeCrashed,
+      )
+  }
+}
+
+fn run_exchange(
+  binding: Binding,
+  request: #(SignInAdapter(proof, receipt), proof, AuthorizationCode),
+) -> Result(receipt, Error(AgentError)) {
+  let #(adapter, permit, code) = request
+  adapter.exchange(binding, permit, code)
+}
+
+fn run_private(
+  handler: fn(Binding, a) -> Result(b, Error(AgentError)),
+  binding: Binding,
+  input: a,
+  failure: McpFailure,
+) -> Result(b, Error(AgentError)) {
+  // Exception arguments may contain state, codes or tokens. Return only the typed failure phase.
+  use reply <- try(replace_error(
+    run_guarded(handler, binding, input),
+    build_error(binding, failure),
+  ))
+  reply
+}
+
+fn parse_fields(
+  query: String,
+  binding: Binding,
+) -> Result(Dict(String, String), Error(AgentError)) {
+  use pairs <- try(replace_error(
+    parse_query(query),
+    build_error(binding, InvalidAuthorizationQuery),
+  ))
+  case try_fold(pairs, new(), add_field) {
+    Ok(fields) -> Ok(fields)
+    Error(reason) -> Error(build_error(binding, reason))
+  }
+}
+
+fn add_field(
+  fields: Dict(String, String),
+  pair: #(String, String),
+) -> Result(Dict(String, String), McpFailure) {
+  let #(name, value) = pair
+  case has_key(fields, name) {
+    True -> Error(RepeatedAuthorizationParameter)
+    False -> Ok(insert(fields, name, value))
+  }
+}
+
+fn find_issuer(fields: Dict(String, String)) -> Option(Issuer) {
+  case get(fields, "iss") {
+    Ok(value) -> Some(Issuer(value))
+    Error(Nil) -> None
+  }
+}
+
+fn require_state(
+  fields: Dict(String, String),
+  binding: Binding,
+) -> Result(BrowserState, Error(AgentError)) {
+  case get(fields, "state") {
+    Error(Nil) | Ok("") -> Error(build_error(binding, MissingBrowserState))
+    Ok(value) -> Ok(BrowserState(value))
+  }
+}
+
+fn parse_answer(
+  fields: Dict(String, String),
+  binding: Binding,
+) -> Result(Answer, Error(AgentError)) {
+  case get(fields, "code"), get(fields, "error") {
+    Ok(value), Error(Nil) if value != "" -> Ok(Granted(AuthorizationCode(value)))
+    Error(Nil), Ok(value) if value != "" -> Ok(Refused)
+    _, _ -> Error(build_error(binding, InvalidAuthorizationResponse))
+  }
+}
+
+fn build_error(binding: Binding, reason: McpFailure) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(
+    None,
+    None,
+    McpFailed(binding.server, reason),
+  ))
+}
+
 fn validate_issuer(
   issuer: Option(Issuer),
   pending: Pending,
@@ -203,13 +375,6 @@ fn require_match(
 ) -> Result(Nil, Error(AgentError)) {
   case matches {
     True -> Ok(Nil)
-    False ->
-      Error(
-        agent_error_to_dream_error(AgentError(
-          None,
-          None,
-          McpFailed(binding.server, reason),
-        )),
-      )
+    False -> Error(build_error(binding, reason))
   }
 }
