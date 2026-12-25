@@ -3258,6 +3258,8 @@ pub fn interrupt_task(task: ModelTask) -> Nil {
 }
 ```
 
+If the worker stops during settlement, rebuild the same turn and load the original step. A committed response returns `Advanced` without another provider send. A rolled-back settlement leaves the admitted request in `Started` and returns `Reconcile` for that attempt. The interruption result alone cannot distinguish these cases.
+
 <a id="deliver-run-events"></a>
 
 ## Guard inputs and replies
