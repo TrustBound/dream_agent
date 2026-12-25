@@ -1,14 +1,16 @@
 //// Exercise both skill handlers through the public tool boundary.
 
+import dream_agent/access.{create_tool_ref}
 import dream_agent/error.{AgentError, agent_error_to_dream_error}
 import dream_agent/failure.{
-  MissingFrontmatter, MissingSkillDescription, MissingSkillName,
-  NonTextSkillDescription, NonTextSkillName, UnclosedFrontmatter,
+  MissingFrontmatter, MissingSkillDescription, MissingSkillDocument,
+  MissingSkillName, NonTextSkillDescription, NonTextSkillName, NonTextSkillTools,
+  UnclosedFrontmatter,
 }
 import dream_agent/outcome.{ConfigInvalid, DefinitionUnavailable, HistoryDenied}
 import dream_agent/skill.{
-  type Skill, type SkillSource, Skill, SkillDocument, SkillEntry, SkillLoader,
-  SkillMetadata, SkillSource,
+  type Skill, type SkillEntry, Skill, SkillDocument, SkillEntry, SkillFolder,
+  SkillLoader, SkillMetadata, SkillSource,
 }
 import dream_agent/tool.{
   type ToolCall, type ToolFailure, Rejected, Returned, ToolFailure, get_contract,
@@ -19,17 +21,278 @@ import dream_errors.{Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
-import gleam/dict.{type Dict, from_list, new}
+import dream_uuid.{max, nil}
+import gleam/dict.{type Dict, from_list, insert, new}
 import gleam/dynamic.{int, list, string}
-import gleam/option.{None}
+import gleam/option.{None, Some}
+import snippets/declared_tools.{declared_tools}
+import snippets/echo_tool.{echo_tool}
 import snippets/invocation.{invocation}
+import snippets/registered_tool.{register_tool}
 import snippets/skill_catalogue.{read_catalogue}
 import snippets/skill_document.{skill_document}
 import snippets/skill_fields.{skill_fields}
+import snippets/skill_folders.{read_folders}
 import snippets/skill_resources.{skill_resources}
 
 pub fn tests() -> TestSuite {
   describe("Skill resources", [
+    it(
+      "read root documents and relative resources from the same authorized snapshot",
+      fn() {
+        // Arrange
+        let first =
+          SkillFolder(
+            "first",
+            from_list([
+              #("SKILL.md", 1),
+              #("notes/SKILL.md", 2),
+              #("scripts/example", 3),
+            ]),
+          )
+        let second =
+          SkillFolder(
+            "second",
+            from_list([#("SKILL.md", 4), #("notes/SKILL.md", 5)]),
+          )
+        let snapshot = [second, first]
+        let metadata = SkillMetadata("research", "scope")
+        // Act
+        let actual =
+          read_folders(
+            "permitted",
+            snapshot,
+            read_folder,
+            read_file,
+            decode_header,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok([
+            SkillEntry(
+              "second",
+              metadata,
+              header_fields(),
+              Skill("second", from_list([#("notes/SKILL.md", "reference")])),
+            ),
+            SkillEntry(
+              "first",
+              metadata,
+              header_fields(),
+              Skill(
+                "first",
+                from_list([
+                  #("notes/SKILL.md", "notes"),
+                  #("scripts/example", "plain text"),
+                ]),
+              ),
+            ),
+          ]),
+        )
+        |> or_fail_with(
+          "Preserve order, repeated names and resource isolation without exposing the header",
+        )
+      },
+    ),
+    it("distinguish an empty folder listing from a refusal", fn() {
+      // Arrange
+      let snapshot = []
+      // Act
+      let actual =
+        read_folders(
+          "permitted",
+          snapshot,
+          read_folder,
+          read_file,
+          decode_header,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([]))
+      |> or_fail_with("Do not manufacture a skill")
+    }),
+    it("keep folder discovery failure and never open a file", fn() {
+      // Arrange
+      let snapshot = [SkillFolder("private", from_list([#("SKILL.md", 1)]))]
+      // Act
+      let actual =
+        read_folders(
+          "private",
+          snapshot,
+          read_folder,
+          fn(_, _) { panic },
+          decode_header,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(folder_denied()))
+      |> or_fail_with("Do not expose inaccessible folders")
+    }),
+    it(
+      "reject a missing root document without reading a nested or differently cased file",
+      fn() {
+        // Arrange
+        let snapshot = [
+          SkillFolder(
+            "private",
+            from_list([#("skill.md", 1), #("other/SKILL.md", 2)]),
+          ),
+        ]
+        // Act
+        let actual =
+          read_folders(
+            "permitted",
+            snapshot,
+            read_folder,
+            fn(_, _) { panic },
+            decode_header,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(Invalid(
+            "Missing SKILL.md",
+            AgentError(None, None, ConfigInvalid(MissingSkillDocument)),
+          )),
+        )
+        |> or_fail_with("Require the exact root file and omit private paths")
+      },
+    ),
+    it("preserve a revoked document read before any resources", fn() {
+      // Arrange
+      let snapshot = [
+        SkillFolder("private", from_list([#("SKILL.md", 0), #("asset", 99)])),
+      ]
+      // Act
+      let actual =
+        read_folders(
+          "permitted",
+          snapshot,
+          read_folder,
+          read_file,
+          decode_header,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(folder_denied()))
+      |> or_fail_with("Do not read supporting files after a failed document")
+    }),
+    it(
+      "keep a failed resource read from returning an incomplete collection",
+      fn() {
+        // Arrange
+        let snapshot = [
+          SkillFolder("first", from_list([#("SKILL.md", 1)])),
+          SkillFolder("second", from_list([#("SKILL.md", 4), #("notes", 0)])),
+        ]
+        // Act
+        let actual =
+          read_folders(
+            "permitted",
+            snapshot,
+            read_folder,
+            read_file,
+            decode_header,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(folder_denied()))
+        |> or_fail_with("Do not publish a partial skill set")
+      },
+    ),
+    it("distinguish a missing declaration from an empty allow list", fn() {
+      // Arrange
+      let skill = reviewed(header_fields())
+      let offered = [register_tool(echo_tool(), nil)]
+      // Act
+      let actual = declared_tools(skill, offered, fn(_, _) { panic })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(None))
+      |> or_fail_with("Only allowed-tools is a declaration")
+    }),
+    it(
+      "return an explicit empty selection without consulting the registry",
+      fn() {
+        // Arrange
+        let skill = with_declaration(string("   "))
+        let offered = [register_tool(echo_tool(), nil)]
+        // Act
+        let actual = declared_tools(skill, offered, fn(_, _) { panic })
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(Some([])))
+        |> or_fail_with("An empty declaration selects nothing")
+      },
+    ),
+    it("reject a non-text tool list without leaking field values", fn() {
+      // Arrange
+      let skill = with_declaration(list([string("private")]))
+      // Act
+      let actual = declared_tools(skill, [], fn(_, _) { panic })
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Skill allowed-tools must be text",
+          AgentError(None, None, ConfigInvalid(NonTextSkillTools)),
+        )),
+      )
+      |> or_fail_with("Do not interpret a malformed list as absent")
+    }),
+    it(
+      "resolve complete declarations against the entry and preserve offered order",
+      fn() {
+        // Arrange
+        let skill = with_declaration(string(" Shell(git:*)  Inspect Inspect "))
+        let original = register_tool(echo_tool(), nil)
+        let other = register_tool(echo_tool(), max)
+        // Act
+        let actual = declared_tools(skill, [original, other], resolve)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(Some([original, other])))
+        |> or_fail_with(
+          "Keep handlers in offered order and do not duplicate repeated references",
+        )
+      },
+    ),
+    it("never offer a replacement with the same display name", fn() {
+      // Arrange
+      let skill = with_declaration(string("Inspect"))
+      let replacement = register_tool(echo_tool(), max)
+      // Act
+      let actual = declared_tools(skill, [replacement], resolve)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Some([])))
+      |> or_fail_with("A name does not grant the replacement's identity")
+    }),
+    it("preserve a resolver refusal even after a successful selection", fn() {
+      // Arrange
+      let skill = with_declaration(string("Inspect Shell(*)"))
+      let offered = [register_tool(echo_tool(), nil)]
+      // Act
+      let actual = declared_tools(skill, offered, resolve)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(header_denied()))
+      |> or_fail_with("Never silently drop an unrecognized declaration")
+    }),
+
     it(
       "keep repeated names, origins, extra fields and separate resources",
       fn() {
@@ -501,6 +764,44 @@ pub fn tests() -> TestSuite {
   ])
 }
 
+fn read_file(snapshot, handle) {
+  let assert [_, ..] = snapshot
+  file_text(handle)
+}
+
+fn file_text(handle) {
+  case handle {
+    0 -> Error(folder_denied())
+    1 -> Ok("---\nfields\n---\nfirst")
+    2 -> Ok("notes")
+    3 -> Ok("plain text")
+    4 -> Ok("---\nfields\n---\nsecond")
+    5 -> Ok("reference")
+    _ -> panic
+  }
+}
+
+fn reviewed(fields) {
+  SkillEntry(
+    "first",
+    SkillMetadata("research", "scope"),
+    fields,
+    Skill("body", new()),
+  )
+}
+
+fn with_declaration(value) {
+  reviewed(insert(header_fields(), "allowed-tools", value))
+}
+
+fn resolve(entry: SkillEntry, declaration: String) {
+  case entry.origin, declaration {
+    "first", "Inspect" -> Ok(create_tool_ref(nil))
+    "first", "Shell(git:*)" -> Ok(create_tool_ref(max))
+    _, _ -> Error(header_denied())
+  }
+}
+
 fn load(
   call: ToolCall,
   current: Result(Dict(String, Skill), ToolFailure),
@@ -519,7 +820,7 @@ fn catalogue() -> Dict(String, Skill) {
   ])
 }
 
-fn read_folder(snapshot: List(SkillSource), folder: String) {
+fn read_folder(snapshot: List(item), folder: String) {
   case folder {
     "permitted" -> Ok(snapshot)
     _ -> Error(folder_denied())

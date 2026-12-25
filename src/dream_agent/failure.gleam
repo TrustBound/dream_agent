@@ -152,6 +152,10 @@ pub type WorkflowFailure {
 
 /// A problem in a definition supplied by the caller.
 pub type ConfigFault {
+  /// An authorized skill folder lacks its root SKILL.md file.
+  MissingSkillDocument
+  /// The optional allowed-tools declaration is present but is not text.
+  NonTextSkillTools
   /// A skill source lacks its opening metadata delimiter.
   MissingFrontmatter
   /// A skill source lacks its closing metadata delimiter.
