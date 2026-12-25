@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Run lifecycle checks under an application deadline with an interruptible worker.
+
 - Recover switched model steps and enforce the resolved turn allowance before new dispatch.
 
 - Select a registered fallback from a recorded model failure through harness policy.

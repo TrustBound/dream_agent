@@ -23,7 +23,12 @@ coordinate(Caller, Reply, Input, Execute, Started, Publish) ->
     Key = make_ref(),
     %% An invalid receiver must not leave a detached provider operation.
     try
-        Publish(Started, {self(), Key}),
+        %% A hook clock must confirm registration before any callback.
+        case Publish(Started, {self(), Key}) of
+            nil -> ok;
+            {ok, nil} -> ok;
+            {error, nil} -> exit(normal)
+        end,
         true = is_process_alive(Caller)
     catch _:_ -> exit(normal)
     end,

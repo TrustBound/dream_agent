@@ -1779,6 +1779,37 @@ A checked before-tool result is a proposal. Pass it through the normal authoriza
 
 Check model input before dispatch and recheck access and admission on edits. Check the response after recording usage and before exposing any content. Compaction advice applies to the authorized history only. Recheck any retained text before use.
 
+Use `run_hook_task` around any of the five lifecycle checks. Supply a trusted deadline for this invocation. Its arm callback registers the private handle with the application scheduler before the worker starts. Return `Error(Nil)` on registration failure. Use the same clock and deadline for both expiry observations. On expiry call `stop_hook_task` even if the hook has blocked. A late signal is harmless. Keep scheduler callbacks prompt and release timer resources on completion.
+
+Only `Checked` continues through the remaining gates. Treat `HookTimedOut` and `HookTaskFailed` as a failed check. Deny tool work or stop model work. Retain original receipts and usage. Interruption cannot undo a side effect. Existing synchronous adapters still run in the caller.
+
+### Interrupt a lifecycle check at the application deadline <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/hook_deadline.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/hook.{
+  type BeforeTool, type HookDeadline, type HookOutcome, type HookTask,
+  type ToolRequest, run_before_tool, run_hook_task, stop_hook_task,
+}
+
+pub fn timed_tool_check(
+  request: ToolRequest,
+  check: fn(ToolRequest, services) -> BeforeTool,
+  services: services,
+  deadline: HookDeadline,
+) -> HookOutcome(BeforeTool) {
+  run_hook_task(#(request, check, services), check_tool, deadline:)
+}
+
+pub fn expire_check(task: HookTask) -> Nil {
+  stop_hook_task(task)
+}
+
+fn check_tool(input) {
+  let #(request, check, services) = input
+  run_before_tool(request, check, services:)
+}
+```
+
 ### Check before tool work <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/before_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
