@@ -896,6 +896,26 @@ On `InvalidOutput`, persist the `OutputInvalid` outcome with the number of answe
 
 Answer every proposal exactly once with its call ID and tool name. Include refusals, failures, cancellations and unknown outcomes as individual results. The transition checks the complete set before building a new model request. It restores proposal order and retains the assistant message that requested the batch. A missing, duplicate or foreign result returns `InvalidToolResults` and leaves the batch pending. The harness still owns authorization, dispatch and any external reconciliation.
 
+For an interrupted batch, authorize the transcript and match durable action evidence to the original proposals. Use `RecordedResult` for known results, `NotDispatched` only for confirmed non-starts and `UnconfirmedEffect` when a write might have happened. Never infer non-dispatch from a missing receipt. Reconstruct against the current local request with `create_interrupted_reply`. Persist the evidence separately. A reply cannot restart a cancelled run. Resume requires an explicit authorized transition.
+
+### Reconstruct a cancelled tool batch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/interrupted_reply.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/turn.{
+  type Interruption, type Reply, type StepRequest, type ToolBatch,
+  type ToolBatchResult, create_interrupted_reply,
+}
+import dream_errors.{type Error}
+
+pub fn interrupted_reply(
+  request: StepRequest(ToolBatch, ToolBatchResult),
+  evidence: List(Interruption),
+) -> Result(Reply, Error(AgentError)) {
+  create_interrupted_reply(request, evidence: evidence)
+}
+```
+
 A harness can prepare a standalone stage or a suspended question. Resolve the stage operation and schema together from your versioned registry. The state retains that schema in memory. Check the result against the request's definition version, step key and schema by calling `apply_reply`. A different version or key returns `IncompatibleAnswer`. Invalid data retains the typed schema fault. Rebuilding a state creates a new local identity. For input, derive the displayed schema and reader from the same typed definition. A successful answer supplies data only. Check permission separately before invoking a tool.
 
 ### Prepare a stage with its pinned answer type <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/order_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
@@ -3292,7 +3312,7 @@ The harness can validate and admit a call on its own scheduler. Keep the prepare
 
 Supply the original registered tools and bind each effective proposal to its own action reference, revision, actor and attempt. A proposal ID only correlates the result. Resolution and binding are preparation. The admission callback must check current ownership, authority, approved arguments and relevant budgets and commit the start before returning `Allow`. The integration still checks business preconditions at the destination. Return `Ask` to suspend an action or `Deny` to refuse it. Keep the framework's trusted callbacks separate from untrusted model input.
 
-The runner fills free read slots as tasks finish. Writes run alone in model order. Store each disposition under current ownership. A worker lost before reporting leaves an uncertain outcome. A failed store leaves the observation unconfirmed. Reconcile before advancing the turn. Keep pending questions and approvals open and project authorized results into the tool reply only when complete. Records retain proposal order even if execution finishes out of order.
+The runner fills free read slots as tasks finish. It checks caller liveness before each spawn, including after a blocked journal write. Caller loss can race with the check. Keep the committed admission check for every operation. Writes run alone in model order. Store each disposition under current ownership. A worker lost before reporting leaves an uncertain outcome. A failed store leaves the observation unconfirmed. Reconcile before advancing the turn. Keep pending questions and approvals open and project authorized results into the tool reply only when complete. Records retain proposal order even if execution finishes out of order.
 
 ### Validate before admitting a tool <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/prepared_tool.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
