@@ -7438,3 +7438,9 @@ An unchecked requirement remains `NotAssessed`. A checked requirement with incon
 Use `agent_lock_decision` in the answer transaction. Resolve the authenticated reviewer and lock the current authority source through the save. Check permission to answer and approve the exact action. Bind the proof to this transaction, respondent, submitted answer and effective version. A role copied from the displayed screen cannot establish current authority.
 
 Supply `allow` when the current version must be confirmed. Use `allow_prior_view` only when policy accepts an older recorded view of the unchanged revision. Neither choice overrides a lost role, changed assignment, modified action or denial. Commit refusal history before returning a refusal to the caller. See the competing PostgreSQL transactions in `scripts/check-storage.py` and the example authority source in `test/sql/authority_fixture.sql`.
+
+## Check a changed approval
+
+Apply migration 73. Under current authority locks, resolve the exact approved decision and event, then compare the effective tool, its version, the target, validated arguments and business preconditions with the stored details. Assign a fresh revision and immutable details reference for an edit or hook rewrite. Reject unavailable details, failed assignments and reused revisions.
+
+Call `agent_check_approval_revision` with the verified binding. For a changed revision choose `fresh_review` to obtain a new decision on those details or `resubmit` to return the proposal for another submission. Neither route permits dispatch. An explicit approval of an edit belongs to the replacement revision. Preserve the old receipt. A `same_revision` result only confirms a match. Recheck live permission, applicable grants and the current lease at dispatch. The destination still enforces its own preconditions.

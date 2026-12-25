@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Require an explicit revision policy for changed action details in migration 73.
+
 - Verify reviewer revocation under a competing authority lock and both earlier-view policies after escalation.
 
 - Preserve goal versions, run contributions, evaluator attribution and independent requirement results in migration 72.
