@@ -1,12 +1,25 @@
 //// Read authorized skill content from any harness without granting system access.
 
+import dream_agent/error.{type AgentError}
+import dream_agent/failure.{MissingFrontmatter, UnclosedFrontmatter}
+import dream_agent/internal/provider/problem.{create_error}
+import dream_agent/outcome.{ConfigInvalid}
 import dream_agent/schema.{type Schema, build_schema, field, string_schema}
 import dream_agent/tool.{
   type Tool, type ToolCall, type ToolFailure, type ToolOutput, ToolFailure,
   set_read_only, text_output, tool,
 }
+import dream_errors.{type Error}
 import gleam/dict.{type Dict, get}
+import gleam/list.{reverse}
 import gleam/result.{try}
+import gleam/string.{concat, split_once, trim_end}
+
+/// Untrusted parts of a skill source before YAML validation or publication.
+pub type SkillDocument {
+  /// Preserve the header and Markdown verbatim, excluding the delimiter lines.
+  SkillDocument(frontmatter: String, body: String)
+}
 
 /// Reviewed text available to this caller. Use a consistent snapshot for
 /// the body and the permitted resources of each skill.
@@ -17,6 +30,33 @@ pub type Skill {
 
 type Resource {
   Resource(name: String, path: String)
+}
+
+/// Separate the YAML source from the Markdown at unindented delimiter
+/// lines. Preserve line endings and all later Markdown separators. This
+/// step neither decodes the YAML nor authorizes the document.
+///
+/// ### Separate skill metadata from Markdown <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_document.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/skill.{type SkillDocument, parse_skill_document}
+/// import dream_errors.{type Error}
+///
+/// pub fn skill_document(
+///   source: String,
+/// ) -> Result(SkillDocument, Error(AgentError)) {
+///   parse_skill_document(source)
+/// }
+/// ```
+pub fn parse_skill_document(
+  source: String,
+) -> Result(SkillDocument, Error(AgentError)) {
+  let text = case source {
+    "\u{FEFF}" <> rest -> rest
+    _ -> source
+  }
+  parse_opening(text)
 }
 
 /// Use a trusted reader to supply the current caller’s permitted skills
@@ -101,5 +141,42 @@ fn find_entry(
   case get(entries, key) {
     Ok(value) -> Ok(value)
     Error(Nil) -> Error(ToolFailure("Skill content unavailable"))
+  }
+}
+
+fn parse_opening(text: String) -> Result(SkillDocument, Error(AgentError)) {
+  let #(line, rest) = get_line(text)
+  case trim_end(line) == "---" {
+    True -> parse_header(rest, [])
+    False -> Error(create_error(ConfigInvalid(MissingFrontmatter)))
+  }
+}
+
+fn get_line(text: String) -> #(String, String) {
+  case split_once(text, "\n") {
+    Ok(#(line, rest)) -> #(line <> "\n", rest)
+    Error(Nil) -> #(text, "")
+  }
+}
+
+fn parse_header(
+  remaining: String,
+  lines: List(String),
+) -> Result(SkillDocument, Error(AgentError)) {
+  let #(line, rest) = get_line(remaining)
+  case trim_end(line) == "---" {
+    True -> Ok(SkillDocument(concat(reverse(lines)), rest))
+    False -> parse_next_line(line, rest, lines)
+  }
+}
+
+fn parse_next_line(
+  line: String,
+  rest: String,
+  lines: List(String),
+) -> Result(SkillDocument, Error(AgentError)) {
+  case rest {
+    "" -> Error(create_error(ConfigInvalid(UnclosedFrontmatter)))
+    _ -> parse_header(rest, [line, ..lines])
   }
 }
