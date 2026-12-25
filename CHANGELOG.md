@@ -12,6 +12,8 @@
 
 ### Added
 
+- Select ordinary inputs in shared or per-source order and identify replayed processing receipts.
+
 - Check required and partial sibling cancellation in the branch report transaction with `stop_failed_agents`.
 
 - Correlate message spans and durable audit events by publication and delivery ID without capturing bodies.
