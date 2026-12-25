@@ -5,8 +5,8 @@ import dream_agent/error.{AgentError}
 import dream_agent/failure.{AuthorizationBindingChanged, BrowserStateChanged}
 import dream_agent/oauth.{
   type Binding, type StoredState, Binding, BrowserSessionId, BrowserState,
-  ClientId, Issuer, Metadata, Resource, SignInAdapter, SignInId, StoredState,
-  StoredVerifier, TokenRequest,
+  ClientId, CodeVerifier, Issuer, Metadata, Resource, SignInAdapter, SignInId,
+  StoredState, StoredVerifier, TokenRequest,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Invalid}
@@ -15,6 +15,7 @@ import gleam/io.{println}
 import gleam/option.{None}
 import gleam/result.{try}
 import snippets/browser_state.{check_browser}
+import snippets/oauth_authorization.{authorization_fields}
 import snippets/oauth_binding.{check_discovery}
 import snippets/oauth_return.{finish_sign_in}
 import snippets/oauth_token_request.{prepare_exchange}
@@ -41,9 +42,23 @@ pub fn main() -> Nil {
   let assert Ok(browser) = from_string(exchange("browser"))
   let stored =
     StoredState(binding, BrowserSessionId(browser), BrowserState("test+state"))
+  let verifier =
+    CodeVerifier("synthetic-verifier-for-a-private-browser-return_12345")
+  let assert Ok(fields) = authorization_fields(pending, stored.secret, verifier)
+  let assert True =
+    fields
+    == [
+      #("response_type", "code"),
+      #("client_id", "client"),
+      #("redirect_uri", "https://app.test/return"),
+      #("resource", "https://tools.test/item"),
+      #("state", "test+state"),
+      #("code_challenge", "3M8E-r_E-Nny9XM2gqSF31Zflx57EHNgI9sR9lubL1I"),
+      #("code_challenge_method", "S256"),
+    ]
   let adapter =
     SignInAdapter(
-      fn(current, state) { consume(stored, current, state) },
+      fn(current, state) { consume(stored, current, state, verifier) },
       send_code,
     )
   let invalid =
@@ -62,7 +77,7 @@ pub fn main() -> Nil {
   }
 }
 
-fn consume(stored: StoredState, binding: Binding, state) {
+fn consume(stored: StoredState, binding: Binding, state, verifier) {
   let assert Ok(browser) = from_string(exchange("session"))
   use _ <- try(check_browser(stored, binding, BrowserSessionId(browser), state))
   let SignInId(id) = binding.sign_in
@@ -75,16 +90,13 @@ fn consume(stored: StoredState, binding: Binding, state) {
       <> " "
       <> binding.account,
     )
-  get_consumption(outcome, stored.binding)
+  let CodeVerifier(secret) = verifier
+  get_consumption(outcome, stored.binding, secret)
 }
 
-fn get_consumption(outcome, original) {
+fn get_consumption(outcome, original, secret) {
   case outcome {
-    "committed" ->
-      Ok(StoredVerifier(
-        original,
-        "synthetic-verifier-for-a-private-browser-return_12345",
-      ))
+    "committed" -> Ok(StoredVerifier(original, secret))
     "replay" -> Error(refusal())
     _ -> panic as "Unexpected state outcome"
   }

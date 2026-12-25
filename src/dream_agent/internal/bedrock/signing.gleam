@@ -5,6 +5,7 @@ import dream_agent/failure.{
   type ProviderFailure, CredentialsRejected, InvalidBedrockHost, InvalidModelId,
   InvalidRequest, InvalidSigningRegion, PartialByte,
 }
+import dream_agent/internal/crypto/digest.{build_hash}
 import gleam/bit_array.{bit_size, from_string}
 import gleam/list.{all, map}
 import gleam/option.{type Option, None, Some}
@@ -211,9 +212,6 @@ fn build_key(secret: String, day: String, region: String) -> BitArray {
   |> build_mac("bedrock")
   |> build_mac("aws4_request")
 }
-
-@external(erlang, "dream_agent_signing_ffi", "hash")
-fn build_hash(data: BitArray) -> BitArray
 
 @external(erlang, "dream_agent_signing_ffi", "mac")
 fn build_mac(key: BitArray, data: String) -> BitArray

@@ -10,6 +10,8 @@
 
 ### Added
 
+- Build OAuth authorization fields with an S256 PKCE challenge using `build_authorization_fields`.
+
 - Prepare bound public-client OAuth forms with `build_token_request`.
 
 - Build ordered MCP discovery locations with `get_resource_locations` and `get_issuer_locations`.

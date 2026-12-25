@@ -4749,6 +4749,28 @@ pub fn check_return(
 }
 ```
 
+Before redirecting, validate the issuer's authorization endpoint and S256 support. The trusted adapter generates and validates a fresh verifier under RFC 7636 and an independent state secret. `CodeVerifier` labels that input and performs no validation. Store both privately with the checked sign-in and authenticated browser before opening the URL. Use that same verifier for the committed exchange.
+
+Call `build_authorization_fields` on the pending sign-in. Add applicable scope and extension parameters without replacing or duplicating these fields. Encode once for the approved authorization endpoint. The returned fields contain private state and the S256 challenge. Keep them out of logs and model input. Never send the verifier to the browser.
+
+### Prepare the authorization fields before the browser redirect <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_authorization.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/oauth.{
+  type BrowserState, type CodeVerifier, type Pending, build_authorization_fields,
+}
+import dream_errors.{type Error}
+
+pub fn authorization_fields(
+  pending: Pending,
+  state: BrowserState,
+  verifier: CodeVerifier,
+) -> Result(List(#(String, String)), Error(AgentError)) {
+  build_authorization_fields(pending, state:, verifier:)
+}
+```
+
 For a query response, call `handle_callback` at the registered redirect with the authenticated session's pending sign-in, current connection and raw query without the leading question mark. Never log the URL. The helper decodes once, rejects duplicates and validates the issuer even for a denial. A malformed response never reaches the state store. An authenticated denial consumes state without exchanging a code.
 
 The trusted adapter must atomically verify the browser secret against the authenticated session and exact sign-in, then consume it once. Return a private proof to the exchange operation. Complete PKCE there, store the verified tokens and return a safe receipt. Keep callback errors free of secret values. If a commit or exchange is uncertain, reconcile by sign-in reference before further action.

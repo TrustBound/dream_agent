@@ -15,6 +15,7 @@ import dream_agent/failure.{
   ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/internal/agent/callback.{run_guarded}
+import dream_agent/internal/crypto/digest.{build_hash}
 import dream_agent/internal/mcp/challenge.{
   type Entry, Encoded, Parameters, parse_headers,
 }
@@ -22,7 +23,7 @@ import dream_agent/internal/mcp/json_rpc.{parse_document}
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
-import gleam/bit_array.{byte_size, from_string}
+import gleam/bit_array.{base64_url_encode, byte_size, from_string}
 import gleam/dict.{type Dict, get, has_key, insert, new}
 import gleam/dynamic/decode.{
   type Decoder, bool, field, list, map, optional_field, run, string, success,
@@ -152,6 +153,12 @@ pub type AuthorizationCode {
   AuthorizationCode(String)
 }
 
+/// The adapter's private, independently generated and validated PKCE secret.
+pub type CodeVerifier {
+  /// Keep the original verifier in authenticated storage for redemption.
+  CodeVerifier(String)
+}
+
 /// Private proof from the trusted consumer after committed state consumption.
 /// Recover the original binding and its validated PKCE verifier together.
 pub type StoredVerifier {
@@ -213,6 +220,50 @@ type ServerDocument {
 type Answer {
   Granted(AuthorizationCode)
   Refused
+}
+
+/// Build the unencoded authorization fields for the checked sign-in.
+/// Provide a fresh browser state and an adapter-validated RFC 7636 verifier.
+/// The S256 challenge can travel to the issuer. The verifier stays private.
+/// Authorize the endpoint, add applicable scopes and encode the fields once.
+///
+/// ### Prepare the authorization fields before the browser redirect <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_authorization.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/oauth.{
+///   type BrowserState, type CodeVerifier, type Pending, build_authorization_fields,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn authorization_fields(
+///   pending: Pending,
+///   state: BrowserState,
+///   verifier: CodeVerifier,
+/// ) -> Result(List(#(String, String)), Error(AgentError)) {
+///   build_authorization_fields(pending, state:, verifier:)
+/// }
+/// ```
+pub fn build_authorization_fields(
+  pending: Pending,
+  state state: BrowserState,
+  verifier verifier: CodeVerifier,
+) -> Result(List(#(String, String)), Error(AgentError)) {
+  let BrowserState(value) = state
+  use _ <- try(require_match(value != "", pending.binding, MissingBrowserState))
+  let ClientId(client) = pending.binding.client_id
+  let Resource(resource) = pending.binding.resource
+  let CodeVerifier(secret) = verifier
+  let challenge = base64_url_encode(build_hash(from_string(secret)), False)
+  Ok([
+    #("response_type", "code"),
+    #("client_id", client),
+    #("redirect_uri", pending.binding.redirect_uri),
+    #("resource", resource),
+    #("state", value),
+    #("code_challenge", challenge),
+    #("code_challenge_method", "S256"),
+  ])
 }
 
 /// Prepare a public client's authorization code exchange inside the trusted
