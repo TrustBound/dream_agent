@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Register typed daily UTC schedules with explicit organization selection and a checked named topic.
+
 - Bind host sandbox sessions to bubblewrap on Linux or Seatbelt on macOS through a trusted execution port.
 
 - Bind a gVisor engine port with `container_sandbox` and verify the reported runtime, image, mounts and controls. Existing remote service types remain available as aliases.

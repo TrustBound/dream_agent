@@ -28,12 +28,12 @@ import dream_agent/failure.{
   RemoteJobChanged, RemoteProtocolFailure, RemoteRestrictionsChanged,
   RemoteScopeChanged, RemoteSetupFailed, RepeatedAuthorizationParameter,
   RepeatedChallengeParameter, RepeatedMember, ResourceDiscoveryCrashed,
-  ReusedRequest, SandboxInterrupted, SandboxMismatch, ScriptExhausted,
-  ScriptStopped, ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed,
-  StateMismatch, TaskChanged, TimestampInUse, ToolListChanged,
-  UnclosedFrontmatter, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
-  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
-  WorkflowUnavailable, WrongResponse,
+  ReusedRequest, SandboxInterrupted, SandboxMismatch, ScheduleInvalid,
+  ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed, SourceNotRead,
+  StateConsumptionCrashed, StateMismatch, TaskChanged, TimestampInUse,
+  ToolListChanged, UnclosedFrontmatter, UnexpectedRemoteReply, UnexpectedRequest,
+  UnfinishedLine, UnmatchedResponse, WorkflowChanged, WorkflowIncomplete,
+  WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -244,6 +244,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Warm duration must be positive", error)
     ConfigInvalid(InvalidRegistryShutdown(_)) ->
       Invalid("Invalid registry shutdown duration", error)
+    ConfigInvalid(ScheduleInvalid(_)) -> Invalid("Invalid schedule", error)
     ConfigInvalid(MissingExecution) ->
       Invalid("Agent needs a model or a stage", error)
     ConfigInvalid(DuplicateAgentName(_)) ->

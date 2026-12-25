@@ -36,11 +36,32 @@ def expect_type_error(root, problem, expression, markers, imports=""):
     print(f"Detected {problem}")
 
 
+def check_schedule_forms(copy):
+    imports = (
+        "import dream_agent/config.{add_schedule, create_config}\n"
+        "import dream_agent/schedule.{schedule, one_organization}\n"
+        "import dream_agent/topic.{create_text_topic}\n"
+        "import dream_agent/identity.{DefinitionVersion}"
+    )
+    start = 'schedule(name: "digest", to: create_text_topic(name: "due", version: DefinitionVersion("1")), '
+    audience = ', for: one_organization("tenant"))'
+    expect_type_error(copy, "registration without a time",
+                      'add_schedule(create_config(), ' + start + 'message: fn(_) { "now" }' + audience + ')',
+                      ["Type mismatch", "calendar.TimeOfDay", "String, Nil)"], imports)
+    expect_type_error(copy, "a schedule without organizations",
+                      start + 'message: fn(_) { "now" })',
+                      ["Incorrect arity", "for"], imports)
+    expect_type_error(copy, "a mismatched scheduled message",
+                      start + 'message: fn(_) { 1 }' + audience,
+                      ["Type mismatch", "String", "Int"], imports)
+
+
 def main():
     package = tomllib.loads(Path("gleam.toml").read_text())["name"]
     with tempfile.TemporaryDirectory() as directory:
         copy = Path(directory) / package
         shutil.copytree(".", copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        check_schedule_forms(copy)
         guide = copy / "build/dev/docs" / package / "guides/index.html"
         rendered = guide.read_text()
         guide.write_text(rendered.replace("</body>", (
