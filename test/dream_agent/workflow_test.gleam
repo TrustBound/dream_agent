@@ -20,8 +20,9 @@ import dream_agent/execution.{
   InputKey, InputSource, ReaderId, Run, RunAudience, SharedOrder,
 }
 import dream_agent/failure.{
-  type WorkflowFailure, ExpectedRouteChoices, MissingExecution, WorkflowChanged,
-  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable,
+  type WorkflowFailure, ExpectedRouteChoices, InvalidSuccessCount,
+  MissingExecution, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable,
 }
 import dream_agent/goal.{Assessment, EvidenceRef, NotAssessed}
 import dream_agent/guardrail.{Trip, input_guardrail, output_guardrail}
@@ -63,15 +64,16 @@ import dream_agent/workflow.{
   type Progress, type Report, type ReviewRecord, type ReviewRound, type Snapshot,
   type StepFact, type StepJournal, type StepKey, type StepPlan,
   type StepSnapshot, type ToolAction, type Work, type Workflow, type Writer,
-  AcceptedDraft, Assigned, AwaitingRevision, Begin, BranchReport, Continue,
-  Delay, DraftAccepted, FeedbackPending, FeedbackReceipt, GroupStop, InvokeTool,
-  ObservedRandom, ObservedTime, Parallel, Plan, QuestionAnswered, QuestionFor,
-  QuestionOpen, ReadRandom, ReadTime, Recorded, Report, RequiredComplete,
-  RequiredFailed, RequiredPending, ReturnFeedback, ReviewRecord, ReviewRound,
-  Reviewing, Revising, Revision, Routed, Runner, Single, Snapshot, Stage,
-  Started, StepDone, StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot,
-  TimerDue, TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, Writer,
-  run_review_step, run_step, run_workflow, workflow,
+  AcceptedDraft, Assigned, AtLeast, AwaitingRevision, Begin, BestEffort,
+  BranchReport, Continue, Delay, DraftAccepted, FeedbackPending, FeedbackReceipt,
+  GroupStop, InvokeTool, ObservedRandom, ObservedTime, Parallel, Partial, Plan,
+  QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom, ReadTime, Recorded,
+  Report, RequiredComplete, RequiredFailed, RequiredPending, ReturnFeedback,
+  ReviewRecord, ReviewRound, Reviewing, Revising, Revision, Routed, Runner,
+  Single, Snapshot, Stage, Started, StepDone, StepJournal, StepKey, StepPaused,
+  StepPlan, StepSnapshot, TimerDue, TimerElapsed, ToolAction, ToolEntry,
+  Unstarted, Workflow, Writer, invocation_to_key, run_review_step, run_step,
+  run_workflow, workflow,
 }
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -102,6 +104,7 @@ import snippets/draw_agent.{draw_agent}
 import snippets/drive_agents.{drive_agents}
 import snippets/drive_research.{drive_research}
 import snippets/order_form.{order_form}
+import snippets/partial_agents.{partial_agents}
 import snippets/publish_count.{publish_count}
 import snippets/registered.{text_definition}
 import snippets/registered_workflow.{register_report, run_report}
@@ -2889,6 +2892,231 @@ pub fn tests() -> TestSuite {
       |> should
       |> be_equal(Error(problem(WorkflowChanged("checks"))))
       |> or_fail_with("Preserve the original assignment plan")
+    }),
+    it("reject a zero minimum before opening the workflow journal", fn() {
+      // Arrange
+      let flow = Workflow(..team(ready()), load: fn(_, _) { panic })
+      // Act
+      let actual =
+        partial_agents(
+          flow,
+          checks_list(),
+          "draft",
+          AtLeast(0),
+          unexpected_stop,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid success requirement",
+          AgentError(None, None, ConfigInvalid(InvalidSuccessCount(0, 2))),
+        )),
+      )
+      |> or_fail_with("Validate the requirement before any work")
+    }),
+    it("reject a negative minimum before opening the workflow journal", fn() {
+      // Arrange
+      let flow = Workflow(..team(ready()), load: fn(_, _) { panic })
+      // Act
+      let actual =
+        partial_agents(
+          flow,
+          checks_list(),
+          "draft",
+          AtLeast(-1),
+          unexpected_stop,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid success requirement",
+          AgentError(None, None, ConfigInvalid(InvalidSuccessCount(-1, 2))),
+        )),
+      )
+      |> or_fail_with("Validate the requirement before any work")
+    }),
+    it(
+      "reject an unreachable minimum before opening the workflow journal",
+      fn() {
+        // Arrange
+        let flow = Workflow(..team(ready()), load: fn(_, _) { panic })
+        // Act
+        let actual =
+          partial_agents(
+            flow,
+            checks_list(),
+            "draft",
+            AtLeast(3),
+            unexpected_stop,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(Invalid(
+            "Invalid success requirement",
+            AgentError(None, None, ConfigInvalid(InvalidSuccessCount(3, 2))),
+          )),
+        )
+        |> or_fail_with("Validate the requirement before any work")
+      },
+    ),
+    it("retain successes in assignment order when some branches failed", fn() {
+      // Arrange
+      let policy = AtLeast(1)
+      let prior =
+        partial_checks(policy, [
+          answer(RunId(nil), "first"),
+          Recorded(RunId(namespace_oid), Available(Error(failure()))),
+        ])
+      let flow = team(replay(prior))
+      // Act
+      let actual =
+        partial_agents(flow, checks_list(), "draft", policy, unexpected_stop)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RequiredComplete(["first"])))
+      |> or_fail_with("Only return successful outputs")
+    }),
+    it(
+      "allow empty output only under explicit best effort after both failures",
+      fn() {
+        // Arrange
+        let prior =
+          partial_checks(BestEffort, [
+            Recorded(RunId(nil), Available(Error(failure()))),
+            Recorded(RunId(namespace_oid), Available(Error(failure()))),
+          ])
+        let flow = team(replay(prior))
+        // Act
+        let actual =
+          partial_agents(
+            flow,
+            checks_list(),
+            "draft",
+            BestEffort,
+            unexpected_stop,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(RequiredComplete([])))
+        |> or_fail_with("Best effort keeps both failures private")
+      },
+    ),
+    it("stop active siblings when the minimum becomes impossible", fn() {
+      // Arrange
+      let events = new_subject()
+      let policy = AtLeast(2)
+      let failed = RunId(namespace_oid)
+      let running = RunId(nil)
+      let prior =
+        partial_checks(policy, [
+          Started(running),
+          Recorded(failed, Available(Error(failure()))),
+        ])
+      let flow = team(replay(prior))
+      let stop = fn(owner, change) {
+        send(events, Stopped(owner, change))
+        Ok(Nil)
+      }
+      // Act
+      let actual =
+        observe(
+          partial_agents(flow, checks_list(), "draft", policy, stop),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(RequiredFailed([#(failed, failure())], [running])), [
+          Stopped(parent(), GroupStop(prior.plan, [failed], [running])),
+        ]),
+      )
+      |> or_fail_with("Fence the failed plan before any other dispatch")
+    }),
+    it("reject a changed success policy on recovery", fn() {
+      // Arrange
+      let flow =
+        team(replay(partial_checks(AtLeast(1), [Unstarted, Unstarted])))
+      // Act
+      let actual =
+        partial_agents(
+          flow,
+          checks_list(),
+          "draft",
+          BestEffort,
+          unexpected_stop,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("checks"))))
+      |> or_fail_with("A new condition cannot reinterpret the old group")
+    }),
+    it("finish outstanding work even after reaching the minimum", fn() {
+      // Arrange
+      let policy = AtLeast(1)
+      let previous = answer(RunId(nil), "first")
+      let second = RunId(namespace_oid)
+      let events = new_subject()
+      let before = partial_checks(policy, [previous, Started(second)])
+      let result = Ok(StoredOutput(check_pin(), encode("second")))
+      let after =
+        partial_checks(policy, [previous, Recorded(second, Available(result))])
+      let flow = team(script(before, after, events))
+      let reply = Report(second, result)
+      let call =
+        Continue(
+          step("checks"),
+          Partial(1, check_pin(), policy),
+          StoredInput(check_pin(), encode("draft")),
+          second,
+        )
+      // Act
+      let actual =
+        observe(
+          partial_agents(
+            with_report(flow, reply),
+            checks_list(),
+            "draft",
+            policy,
+            unexpected_stop,
+          ),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(RequiredComplete(["first", "second"])), [
+          Loaded(before.plan),
+          Saved(call, reply),
+          Loaded(after.plan),
+        ]),
+      )
+      |> or_fail_with("Join pending children without repeating completed work")
+    }),
+    it("keep an assigned child key stable across threshold recovery", fn() {
+      // Arrange
+      let input = StoredInput(check_pin(), encode("draft"))
+      let key = step("checks")
+      let assigned = Begin(key, Assigned(1, check_pin()), input)
+      let partial =
+        Continue(key, Partial(1, check_pin(), AtLeast(1)), input, RunId(nil))
+      // Act
+      let actual = invocation_to_key(partial)
+      // Assert
+      actual
+      |> should
+      |> be_equal(invocation_to_key(assigned))
+      |> or_fail_with("A changed plan must conflict at the original slot")
     }),
     it("resume only the unfinished agent with the original pin and slot", fn() {
       // Arrange
@@ -6122,4 +6350,14 @@ fn publishing() -> Agent(String, String, String) {
   |> add_stage(count_agent(), definition: measure())
   |> add_publication(to: count_topic())
   |> add_stage(report_agent(), definition: describe_count())
+}
+
+fn partial_checks(policy, progress) {
+  snapshot(
+    Plan(step("checks"), parent().run.pin, [
+      #(Partial(0, child_pin(), policy), encode("draft")),
+      #(Partial(1, check_pin(), policy), encode("draft")),
+    ]),
+    progress,
+  )
 }
