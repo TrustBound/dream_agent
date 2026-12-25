@@ -8,12 +8,13 @@ import dream_agent/message.{
   type Message, AssistantMessage, AssistantText, ToolUse, deserialize_message,
   serialize_message,
 }
+import dream_agent/money.{microdollars}
 import dream_agent/provider.{
   type ModelEvent, ContextFull, EndOfTurn, ModelRefused, ModelResponse,
   OutputTokensReached, PausedByProvider, StopSequenceReached, TextDelta,
   ToolInputDelta, ToolUseRequested,
 }
-import dream_agent/usage.{Usage}
+import dream_agent/usage.{Priced, Usage, usage_to_cost}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
@@ -26,10 +27,74 @@ import gleam/json.{
 }
 import gleam/list.{append, reverse}
 import gleam/option.{None}
+import snippets/rates.{rates}
 import snippets/streamed_message.{streamed_message}
 
 pub fn tests() -> TestSuite {
   describe("Anthropic response stream", [
+    it(
+      "price only the final cumulative cache totals after partial updates",
+      fn() {
+        // Arrange
+        let chunks = [
+          begin("assistant", [
+            #("cache_creation_input_tokens", int(2)),
+            #("cache_read_input_tokens", int(6)),
+          ]),
+          update([#("cache_creation_input_tokens", int(4))], 5),
+          update([#("cache_read_input_tokens", int(10))], 7),
+          finish("end_turn"),
+          end_event(),
+        ]
+        // Act
+        let assert Ok(response) = streamed_message(chunks, new_subject())
+        let assert Priced(usage: observed, amount: amount, ..) =
+          usage_to_cost(
+            response.usage,
+            rates(),
+            provider: "example",
+            model: "demo",
+          )
+        let actual = #(observed, amount)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(Usage(7, 12, 4, 10, 1, 0), microdollars(219)))
+        |> or_fail_with(
+          "Expected each cumulative cache category to be billed once",
+        )
+      },
+    ),
+    it(
+      "replace an earlier cache write with explicit zero while retaining reads",
+      fn() {
+        // Arrange
+        let chunks = [
+          begin("assistant", [
+            #("cache_creation_input_tokens", int(2)),
+            #("cache_read_input_tokens", int(3)),
+          ]),
+          update([#("cache_creation_input_tokens", int(0))], 5),
+          finish("end_turn"),
+          end_event(),
+        ]
+        // Act
+        let assert Ok(response) = streamed_message(chunks, new_subject())
+        let assert Priced(usage: observed, amount: amount, ..) =
+          usage_to_cost(
+            response.usage,
+            rates(),
+            provider: "example",
+            model: "demo",
+          )
+        let actual = #(observed, amount)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(Usage(7, 12, 0, 3, 1, 0), microdollars(202)))
+        |> or_fail_with("Expected no write charge and the retained read charge")
+      },
+    ),
     it(
       "deliver ordinary text without emitting signed or redacted material",
       fn() {

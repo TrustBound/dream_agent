@@ -122,6 +122,8 @@ fn cost_to_credits(cost: Microdollars) -> Int {
 
 Supply disjoint ordinary input, output, cache write and cache read counts. Rates are illustrative and belong to your application. The calculation rounds up each category to whole microdollars. Preserve the price and version alongside each receipt. A missing price leaves the cost unknown. This helper prices tokens only. Track other charges separately.
 
+For Anthropic Messages streams, price the completed response once. Each reported cache counter replaces its prior value. An omitted counter keeps its previous value, while an explicit zero clears it. With the example rates below, seven ordinary input tokens, twelve output tokens, four cache writes and ten cache reads cost 21 + 180 + 15 + 3 = 219 microdollars. Earlier updates reporting two writes and six reads add no separate charge.
+
 ### Configure a versioned price table <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/rates.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
