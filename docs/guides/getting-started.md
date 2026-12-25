@@ -6795,6 +6795,8 @@ pub fn act_for_owner(
 
 Use `run_stand_in` for a protected operation requiring a delegation. Refresh identity, membership and policy in the store loader. Return the key from the locked live row. Map unavailable consent to `Ok(None)` after rolling back the failed statement to a savepoint so the refusal can be audited. Propagate database failures. A helper still needs permission for every hop. A successful operation gives no reusable consent.
 
+When a helper inherits a rule, the personal review appears once in the evidence. Distinct rules can name the same reviewer. Keep their original positions with the policy snapshot. Return `ReviewRequired` without dispatching while the harness resolves the requirements.
+
 Before each managed use, bind the authenticated organization, owner, original grant ID and first agent in the path. Call `agent_require_stand_in` in the authorizing transaction. It holds a shared row lock and checks withdrawal and expiry against the database clock after locking. A concurrent withdrawal takes the conflicting lock. A missing, withdrawn, expired or mismatched grant cannot authorize a use. Treat a rejected lookup as a refusal and retain the operation's scoped refusal audit through the managed authorization path.
 
 Apply the owner's current rules and every delegation check as well. A live grant conveys no role and grants no specific operation. Keep the locks through the protected database operation or dispatch admission. Recheck external preconditions at the destination. A previously returned row carries no authority into a new transaction.
