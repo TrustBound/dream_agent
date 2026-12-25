@@ -1191,6 +1191,35 @@ def check_work_race(psql, env, support):
             raise SystemExit("Competing queue admissions failed")
 
 
+def check_budget_race(psql, env, support):
+    takeover = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+        UPDATE agent_run_trees SET lease_until=clock_timestamp() WHERE root_run_id=pg_temp.id(8200);
+        SELECT FROM agent_claim_tree('red',pg_temp.id(8200),pg_temp.id(41050),9007199254740993);
+    """
+    subprocess.run(psql, input=takeover, text=True, env=env, check=True)
+    connection = support + """
+        SET ROLE fixture_writer;
+        BEGIN;
+        SET LOCAL dream_agent.organization='red';
+        CREATE FUNCTION pg_temp.reserve(n integer) RETURNS boolean LANGUAGE plpgsql AS $$
+        BEGIN
+          PERFORM agent_admit_budgets('red',pg_temp.id(n),pg_temp.id(CASE WHEN n=41002 THEN 41050 ELSE 401 END),
+            3,'catalog',CASE WHEN n=41002 THEN ARRAY[
+            ROW(pg_temp.id(41101),'organization',1250,'microdollars','reservation',1250,NULL)::agent_budget_charge
+          ] ELSE ARRAY[
+            ROW(pg_temp.id(41101),'organization',1250,'microdollars','reservation',1250,NULL)::agent_budget_charge,
+            ROW(pg_temp.id(41100),'tree',1250,'microdollars','reservation',1250,NULL)::agent_budget_charge
+          ] END);
+          RETURN true;
+        END
+        $$;
+    """
+    compete_for_work(psql, env, connection, "SELECT pg_temp.reserve(41001);",
+                     "SELECT pg_temp.reject('SELECT pg_temp.reserve(41002)','23514'); COMMIT;\n")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1270,6 +1299,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_park_tree.sql").read_text())
     check_work_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_eligible_work.sql").read_text())
+    check_budget_race(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
