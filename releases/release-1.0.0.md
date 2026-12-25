@@ -76,6 +76,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 - Use `run_claim` to reserve capacity through commit and recover uncertain work claims without reusing a live reservation.
 
+- Install migration 61 to recover an exact work receipt after a lost acknowledgement.
+
 - Stop active batch workers that trap linked exits when the coordinator detects caller loss.
 
 - Use `run_revision_step` to recover a writer draft from admitted feedback. Handle the new `Revising` position in workflow adapters.

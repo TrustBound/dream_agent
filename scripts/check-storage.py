@@ -1430,10 +1430,9 @@ def check_lost_claim(psql, env, support):
         [*psql, "-v", f"claim_transaction={transaction}"], env=env, text=True,
         input=scope + """
             SELECT count(*)=1 AND bool_and(claimed_generation=2 AND observed_generation=2)
-            FROM agent_work_receipts WHERE organization='red' AND worker=pg_temp.id(40031)
-              AND capacity_ref=pg_temp.id(40042) AND checked_in=:'claim_transaction'::xid8
-              AND trigger_id=pg_temp.id(40011) AND target_id=pg_temp.id(40000)
-              AND root_run_id=pg_temp.id(40000) AND run_version=pg_temp.id(40002);
+            FROM agent_load_work_receipt(ROW(:'claim_transaction'::xid8,'red',pg_temp.id(40031),
+              pg_temp.id(40000),pg_temp.id(40011),pg_temp.id(40000),pg_temp.id(40002),2,
+              pg_temp.id(40042),true)::agent_work_admission);
             SELECT NOT EXISTS(SELECT FROM agent_steps WHERE run_id=pg_temp.id(40000));
         """,
     )
