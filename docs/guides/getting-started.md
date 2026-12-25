@@ -7382,3 +7382,25 @@ Keep only a scoped reference in durable metadata. Authenticate the principal and
 With migration 68, use `agent_start_action_attempt` for a new tracked dispatch. After checking current permission, reviewed details, business preconditions and budget, supply the stable action reference, exact revision, scoped content reference and a new attempt ID. The database commits the journal start, dispatch and attempt relationship together. Earlier dispatches remain historical facts without invented attempt IDs.
 
 After uncertain execution, query status by the original action reference. A later attempt at the same intention retains that reference across provider calls and runs. A separate intentional refund has its own action reference even for an identical amount. Keep the attempt identity separate from provider call IDs and destination duplicate handling. The destination must independently check current business preconditions when applying the change.
+
+### Deliver a pinned completion to a typed listener <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/completion_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/config.{
+  type Branch, type Registry, type StoredInput, type StoredOutput,
+  serialize_completion,
+}
+import dream_agent/error.{type AgentError}
+import dream_errors.{type Error}
+
+pub fn prepare_completion(
+  output: StoredOutput,
+  source: Branch(services, input, result),
+  target: Branch(services, result, final),
+  registry: Registry(services),
+) -> Result(StoredInput, Error(AgentError)) {
+  serialize_completion(output, from: source, to: target, using: registry)
+}
+```
+
+Use a verified completion from an authorized run. Match its original producing definition, including a retained historical version, and the current subscribed binding before decoding. Only the active recipient can accept a new delivery. Persist the authorized admission with the originating event.
