@@ -295,6 +295,33 @@ def check_wakeup_listener(psql, env, support):
                 AND w.accepted_at=r.created_at AND r.driver='automatic'), 'committed run identity');
             COMMIT;
         """)
+        with session() as listener:
+            listen(listener)
+            # A commit after subscription and before the first scan is visible.
+            prepare(writer, 6203)
+            execute(writer, "COMMIT;")
+            verify(listener, "4|9|9|8", True)
+
+            def claim_state(tree, wake, count):
+                execute(writer, f"""
+                    BEGIN;
+                    SET LOCAL ROLE fixture_writer;
+                    SET LOCAL dream_agent.organization='listener-fixture';
+                    UPDATE agent_run_trees SET {tree} WHERE root_run_id=pg_temp.id(88101);
+                    UPDATE agent_wakeups SET {wake} WHERE trigger_id=pg_temp.id(88103);
+                    COMMIT;
+                """)
+                verify(listener, f"4|9|{count}|8")
+
+            live = "generation=1,owner=pg_temp.id(88104),lease_until='infinity'"
+            claimed = "disposition='claimed',claimed_generation=1"
+            claim_state(live, claimed, 8)
+            claim_state("lease_until='-infinity'", claimed, 9)
+            claim_state("owner=NULL,lease_until=NULL", claimed, 9)
+            claim_state("generation=2,owner=pg_temp.id(88105),lease_until='infinity'", claimed, 9)
+            claim_state("generation=2", "claimed_generation=2", 8)
+            claim_state("lease_until='-infinity'", "disposition='consumed'", 8)
+    print("Verified wake discovery across the subscription gap, expiry, release and takeover")
     print("Verified LISTEN before discovery, transaction rollback, empty coalesced hints, release, missed signals and reconnect")
 
     # Leave the listening session in a transaction. PostgreSQL defers

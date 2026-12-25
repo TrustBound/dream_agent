@@ -12,6 +12,8 @@
 
 ### Added
 
+- Rediscover claimed wakes after lease expiry, release and ownership changes.
+
 - Consume an automatic run start atomically with the reserved worker transition.
 
 - Transfer confirmed work by its persisted driver while preserving the slot and receipt on uncertain startup.

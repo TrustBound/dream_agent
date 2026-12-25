@@ -32,7 +32,7 @@ type Session =
   Result(#(Listener(String, String), String), ListenerFailure(String))
 
 const query =
-  "SELECT organization, trigger_id, target_id, root_run_id, cause, disposition, claimed_generation, accepted_at FROM agent_ready_wakeups()"
+  "SELECT organization, trigger_id, target_id, root_run_id, cause, disposition, claimed_generation, accepted_at FROM agent_ready_wakeups() UNION ALL SELECT w.organization, w.trigger_id, w.target_id, w.root_run_id, w.cause, w.disposition, w.claimed_generation, w.accepted_at FROM agent_wakeups w JOIN agent_run_trees t ON (t.organization,t.root_run_id)=(w.organization,w.root_run_id) WHERE w.disposition='claimed' AND (w.claimed_generation<t.generation OR (w.claimed_generation=t.generation AND (t.owner IS NULL OR t.lease_until<=statement_timestamp())))"
 
 pub fn tests() -> TestSuite {
   describe("Durable work discovery", [
