@@ -65,16 +65,16 @@ import dream_agent/workflow.{
   type Progress, type Report, type ReviewRecord, type ReviewRound, type Snapshot,
   type StepFact, type StepJournal, type StepKey, type StepPlan,
   type StepSnapshot, type ToolAction, type Work, type Workflow, type Writer,
-  AcceptedDraft, Assigned, AtLeast, AwaitingRevision, Begin, BestEffort,
-  BranchReport, Continue, Delay, DraftAccepted, FeedbackPending, FeedbackReceipt,
-  GroupStop, InvokeTool, ObservedRandom, ObservedTime, Parallel, Partial, Plan,
-  QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom, ReadTime, Recorded,
-  Report, RequiredComplete, RequiredFailed, RequiredPending, ReturnFeedback,
-  ReviewRecord, ReviewRound, Reviewing, Revising, Revision, Routed, Runner,
-  Single, Snapshot, Stage, Started, StepDone, StepJournal, StepKey, StepPaused,
-  StepPlan, StepSnapshot, TimerDue, TimerElapsed, ToolAction, ToolEntry,
-  Unstarted, Workflow, Writer, invocation_to_key, run_review_step, run_step,
-  run_workflow, workflow,
+  AcceptedDraft, AllRequired, Assigned, AtLeast, AwaitingRevision, Begin,
+  BestEffort, BranchReport, Continue, Delay, DraftAccepted, FeedbackPending,
+  FeedbackReceipt, GroupStop, InvokeTool, ObservedRandom, ObservedTime, Parallel,
+  Partial, PartialSuccess, Plan, QuestionAnswered, QuestionFor, QuestionOpen,
+  ReadRandom, ReadTime, Recorded, Report, RequiredComplete, RequiredFailed,
+  RequiredPending, ReturnFeedback, ReviewRecord, ReviewRound, Reviewing,
+  Revising, Revision, Routed, Runner, Single, Snapshot, Stage, Started, StepDone,
+  StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot, TimerDue,
+  TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, Writer,
+  invocation_to_key, run_review_step, run_step, run_workflow, workflow,
 }
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -119,6 +119,7 @@ import snippets/routed_stage.{routed_stage}
 import snippets/run_research.{run_research}
 import snippets/run_review.{run_review}
 import snippets/stage_reference.{stage_reference}
+import snippets/stop_checks.{stop_checks}
 import snippets/stop_research.{stop_research}
 import snippets/workflow_observations.{ask_owner, follow_up, observed_at, sample}
 import snippets/workflow_position.{journal_position}
@@ -3010,6 +3011,98 @@ pub fn tests() -> TestSuite {
         |> or_fail_with("Best effort keeps both failures private")
       },
     ),
+    it("stop impossible assignments in the report transaction", fn() {
+      // Arrange
+      let events = new_subject()
+      let policy = AtLeast(2)
+      let failed = RunId(namespace_oid)
+      let running = RunId(nil)
+      let prior =
+        partial_checks(policy, [
+          Started(running),
+          Recorded(failed, Available(Error(failure()))),
+        ])
+      let flow = team(replay(prior))
+      let stop = fn(owner, change) {
+        send(events, Stopped(owner, change))
+        Ok(Nil)
+      }
+      // Act
+      let actual =
+        observe(
+          stop_checks(
+            flow,
+            checks_list(),
+            "draft",
+            PartialSuccess(policy),
+            stop,
+          ),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(RequiredFailed([#(failed, failure())], [running])), [
+          Stopped(parent(), GroupStop(prior.plan, [failed], [running])),
+        ]),
+      )
+      |> or_fail_with("Fence the failed plan before any other dispatch")
+    }),
+    it("stop required siblings before the scheduler joins", fn() {
+      // Arrange
+      let events = new_subject()
+      let failed = RunId(namespace_oid)
+      let running = RunId(nil)
+      let prior =
+        checks([
+          Started(running),
+          Recorded(failed, Available(Error(failure()))),
+        ])
+      let flow = team(replay(prior))
+      let stop = fn(owner, change) {
+        send(events, Stopped(owner, change))
+        Ok(Nil)
+      }
+      // Act
+      let actual =
+        observe(
+          stop_checks(flow, checks_list(), "draft", AllRequired, stop),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(RequiredFailed([#(failed, failure())], [running])), [
+          Stopped(parent(), GroupStop(prior.plan, [failed], [running])),
+        ]),
+      )
+      |> or_fail_with("Fence the failed plan before any other dispatch")
+    }),
+    it("leave a reachable minimum open without scheduling", fn() {
+      // Arrange
+      let policy = AtLeast(1)
+      let prior =
+        partial_checks(policy, [
+          Recorded(RunId(nil), Available(Error(failure()))),
+          Unstarted,
+        ])
+      // Act
+      let actual =
+        stop_checks(
+          team(replay(prior)),
+          checks_list(),
+          "draft",
+          PartialSuccess(policy),
+          unexpected_stop,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RequiredPending))
+      |> or_fail_with("A remaining slot can still satisfy the requirement")
+    }),
     it("stop active siblings when the minimum becomes impossible", fn() {
       // Arrange
       let events = new_subject()

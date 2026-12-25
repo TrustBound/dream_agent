@@ -154,6 +154,14 @@ pub type StepResult(value) {
   StepPaused(on: Wait)
 }
 
+/// Match the exact assignment plan when recording a branch failure.
+pub type AssignmentRule {
+  /// Every assigned branch must succeed.
+  AllRequired
+  /// Use the same declared policy as the partial assignment.
+  PartialSuccess(policy: SuccessPolicy)
+}
+
 /// Choose whether a group must produce successful outputs.
 pub type SuccessPolicy {
   /// Require a positive number of successes within the assigned group.
@@ -1300,6 +1308,67 @@ pub fn run_partial_agents(
   run_required_plan(flow, plan, targets, stop)
 }
 
+/// Check whether an assigned group can still succeed without scheduling work.
+/// In the trusted runner's save transaction, record the failure, then use a
+/// loader and stop writer bound to that same transaction and tree lock.
+/// Roll back on any error. Reconcile a lost acknowledgement from the journal.
+///
+/// ### Check siblings inside the report transaction <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stop_checks.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{type Parent}
+/// import dream_agent/workflow.{
+///   type AssignmentRule, type GroupStop, type RequiredGroup, type Workflow,
+///   stop_failed_agents,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn stop_checks(
+///   flow: Workflow(services),
+///   agents: List(
+///     #(AgentBinding(services, input, output), Definition(input, output)),
+///   ),
+///   draft: input,
+///   policy: AssignmentRule,
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(RequiredGroup(output), Error(AgentError)) {
+///   stop_failed_agents(
+///     flow,
+///     key: "checks",
+///     agents:,
+///     input: draft,
+///     require: policy,
+///     stop:,
+///   )
+/// }
+/// ```
+pub fn stop_failed_agents(
+  flow: Workflow(services),
+  key key: String,
+  agents agents: List(
+    #(AgentBinding(services, input, output), Definition(input, output)),
+  ),
+  input value: input,
+  require rule: AssignmentRule,
+  stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  use policy <- try(get_assignment_policy(rule, length(agents)))
+  use #(plan, targets) <- try(create_assignment(
+    flow,
+    key,
+    agents,
+    value,
+    policy,
+  ))
+  use states <- try(load_progress(flow, plan))
+  use _verified <- try(build_pending(flow, plan, states))
+  use status <- try(build_required_result(states, plan, targets))
+  apply_group_stop(status, flow.parent, plan, stop)
+}
+
 /// Run or recover one named review. Use a distinct journal key per round.
 /// The loader verifies the writer, session and draft against the original
 /// stage under current permissions. Supply the deterministic acceptance
@@ -1460,6 +1529,19 @@ pub fn run_revision_step(
   use report <- try(run_single_branch(flow, plan, target))
   use draft <- try(report.result)
   Ok(Revision(Writer(..receipt.writer, run: report.child), draft))
+}
+
+fn get_assignment_policy(
+  rule: AssignmentRule,
+  size: Int,
+) -> Result(Option(SuccessPolicy), Error(AgentError)) {
+  case rule {
+    AllRequired -> Ok(None)
+    PartialSuccess(policy) -> {
+      use Nil <- try(validate_success(policy, size))
+      Ok(Some(policy))
+    }
+  }
 }
 
 fn validate_success(

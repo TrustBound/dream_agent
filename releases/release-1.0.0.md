@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Use `stop_failed_agents` while saving branch failures to check an assigned group before the scheduler joins.
+
 - Apply migration 85 for transactional message audit events. Match the new publication and delivery cases in tracing adapters.
 
 - Apply migration 84 for typed completion receipts. Named topics with matching text keep their own duplicate history.
