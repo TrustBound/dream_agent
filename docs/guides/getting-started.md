@@ -3995,6 +3995,28 @@ pub fn control_snapshot(
 }
 ```
 
+Use `run_control` when the harness supplies a transaction runner and a private worker registry. Run the callback once and acknowledge its result only after commit. The interruption callback receives the organization, run ID and **previous** version. Resolve that exact entry and call `stop_model_task` for its live model handle. Never fall back to a replacement worker. The signal is local and asynchronous. A lost acknowledgement or a crash after commit requires recovery from durable state. Keep dispatch and completion checks in force even if a signal never arrives.
+
+### Interrupt a worker after cancellation commits <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/control_worker.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/authorization.{type ManagedResult}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{
+  type ControlDriver, type Run, type RunControl, run_control,
+}
+import dream_errors.{type Error}
+
+pub fn control_worker(
+  run: Run,
+  driver: ControlDriver(transaction, caller),
+  by caller: caller,
+  change change: RunControl,
+) -> Result(ManagedResult(Run), Error(AgentError)) {
+  run_control(run, driver, by: caller, change:)
+}
+```
+
 <a id="define-typed-topics"></a>
 
 ## Define typed topics
