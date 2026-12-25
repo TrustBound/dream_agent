@@ -1433,6 +1433,19 @@ def check_lost_claim(psql, env, support):
     print("Verified lost claim acknowledgement in a fresh session without manual advancement")
 
 
+def check_fallback_race(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        BEGIN;
+        SET LOCAL dream_agent.organization='red';
+    """
+    launch = "pg_temp.admit_route(pg_temp.route('initial',45011,1),3031,1)"
+    first = f"SELECT ({launch}).destination_attempt=pg_temp.id(45011);"
+    second = f"SELECT pg_temp.reject($q$SELECT {launch}$q$,'23505'); COMMIT;\n"
+    compete_for_work(psql, env, connection, first, second)
+    print("Verified competing admissions cannot duplicate a fallback attempt")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1454,6 +1467,8 @@ def check_schema(psql, env):
         helpers = mail_support if file.name == "36_team_mail.sql" else support
         if file.name == "10_journal_batches.sql":
             helpers += (ROOT / "test/sql/batch_support.sql").read_text()
+        if file.name == "57_model_switches.sql":
+            helpers += (ROOT / "test/sql/model_switch_support.sql").read_text()
         execute(helpers + (ROOT / "test/sql" / file.name).read_text())
         if file == files[0]:
             migrate(grant)
@@ -1516,6 +1531,9 @@ def check_schema(psql, env):
                    input=support + (ROOT / "test/sql/reload_work_receipts.sql").read_text(),
                    text=True, env=env, check=True)
     check_lost_claim(psql, env, support)
+    switches = support + (ROOT / "test/sql/model_switch_support.sql").read_text()
+    check_fallback_race(psql, env, switches)
+    execute(switches + (ROOT / "test/sql/reload_model_switches.sql").read_text())
     check_budget_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_remote_wait(psql, env, support)
