@@ -1,5 +1,5 @@
 -module(dream_agent_runtime_fixture).
--export([wake_hibernating/1, rescue/1, read_with_link/1, report_version/2, release_owner/2, await_release/0, restart_registry/1, stop_host/1,
+-export([crash_registry/1, wake_hibernating/1, rescue/1, read_with_link/1, report_version/2, release_owner/2, await_release/0, restart_registry/1, stop_host/1,
          registry_shutdown/1, schema_reader/1, read_version/1,
          restart_under_stale_schema/2]).
 
@@ -74,4 +74,27 @@ wake_hibernating(Pid) ->
         {current_function, {erlang, hibernate, 3}} -> Pid ! release, true;
         undefined -> false;
         _ -> erlang:yield(), wake_hibernating(Pid)
+    end.
+
+%% A manual supervisor:restart_child does not exercise intensity. Kill
+%% the real registry and observe either the next child or root shutdown.
+crash_registry(Host) ->
+    Root = runtime(Host),
+    [{_, Worker, worker, _}] = supervisor:which_children(Root),
+    Ref = monitor(process, Root),
+    Child = monitor(process, Worker),
+    exit(Worker, kill),
+    receive {'DOWN', Child, process, Worker, killed} -> ok end,
+    observe_registry(Root, Worker, Ref).
+
+observe_registry(Root, Worker, Ref) ->
+    try supervisor:which_children(Root) of
+        [{_, Next, worker, _}] when is_pid(Next), Next =/= Worker ->
+            demonitor(Ref, [flush]),
+            true;
+        _ -> observe_registry(Root, Worker, Ref)
+    catch
+        exit:_ ->
+            receive {'DOWN', Ref, process, Root, Reason} -> shutdown = Reason end,
+            false
     end.
