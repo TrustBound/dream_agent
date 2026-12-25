@@ -10,6 +10,8 @@
 
 ### Added
 
+- Verify a single MCP code exchange when independent workers handle the same browser return.
+
 - Install migration 59 for atomic sign-in consumption and replay refusal across servers.
 
 - Handle MCP OAuth query responses through a trusted state consumer and code exchange with `dream_agent/oauth.handle_callback`.

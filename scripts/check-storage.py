@@ -1481,6 +1481,43 @@ def check_browser_race(psql, env, support):
     print("Verified competing workers cannot consume the same sign-in twice")
 
 
+def check_browser_workers(psql, env, support):
+    options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    identifier = subprocess.check_output(
+        psql, env=env, text=True, input=support + "SELECT pg_temp.id(47000);"
+    ).strip()
+    command = ["gleam", "run", "-m", "sign_in_fixture"]
+
+    def ready(worker):
+        if worker.stdout.readline().strip() != "sign-in":
+            raise SystemExit("Sign-in worker did not request the selected transaction")
+        if read_session(worker, identifier) != f"consume {identifier} red lee":
+            raise SystemExit("Unexpected sign-in binding or exchange before consumption")
+
+    with subprocess.Popen(command, cwd=ROOT, **options) as holder:
+        try:
+            ready(holder)
+            with subprocess.Popen(command, cwd=ROOT, **options) as waiting:
+                try:
+                    ready(waiting)
+                    check_browser_race(psql, env, support)
+                    if read_session(waiting, "replay") != "withheld":
+                        raise SystemExit("Competing return reached code exchange")
+                    if read_session(holder, "committed") != "exchange https://auth.test/token":
+                        raise SystemExit("Committed response used the wrong token endpoint")
+                    if read_session(holder, "stored") != "signed in":
+                        raise SystemExit("Missing private adapter receipt")
+                finally:
+                    waiting.stdin.close()
+                if waiting.wait():
+                    raise SystemExit("Rejected sign-in worker failed")
+        finally:
+            holder.stdin.close()
+        if holder.wait():
+            raise SystemExit("Committed sign-in worker failed")
+    print("Verified a single code exchange across competing browser returns in independent VMs")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1572,7 +1609,7 @@ def check_schema(psql, env):
     check_fallback_takeover(psql, env, switches, execute)
     execute(support + (ROOT / "test/sql/reload_mcp_credentials.sql").read_text())
     browser = support + (ROOT / "test/sql/sign_in_support.sql").read_text()
-    check_browser_race(psql, env, browser)
+    check_browser_workers(psql, env, browser)
     execute(browser + (ROOT / "test/sql/reload_mcp_sign_ins.sql").read_text())
     check_budget_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
