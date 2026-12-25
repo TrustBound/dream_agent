@@ -4430,6 +4430,24 @@ on each invocation. Load only reviewed content and return safe failures.
 Both tools use exact catalogue keys. They never open paths or run scripts.
 Check permission on each bound tool before invoking it.
 
+### Separate skill metadata from Markdown <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_document.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/skill.{type SkillDocument, parse_skill_document}
+import dream_errors.{type Error}
+
+pub fn skill_document(
+  source: String,
+) -> Result(SkillDocument, Error(AgentError)) {
+  parse_skill_document(source)
+}
+```
+
+Use `parse_skill_document` on text from a trusted reader before decoding the YAML. It separates the opening and closing `---` lines from the original header and body. A missing opening line yields `MissingFrontmatter`. An absent closing line yields `UnclosedFrontmatter`. Indented separators belong to the YAML and later Markdown separators stay in the body.
+
+The parts remain untrusted. Validate the metadata, resolve permitted resources and authorize publication separately. Parsing alone never installs instructions, grants access to tools or runs scripts.
+
 ### Read authorized skill content <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_resources.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

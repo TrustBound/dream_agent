@@ -19,18 +19,18 @@ import dream_agent/failure.{
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
   InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
   InvalidTokenMeasurement, InvalidTokenResponse, InvalidTokenThreshold,
-  MissingBrowserState, MissingExecution, MissingRemoteReply, OperationDenied,
-  OperationFailed, Overloaded, PackageNotFound, PostFailed, PostInterrupted,
-  ProviderMismatch, RejectedPost, RemoteAttemptChanged, RemoteDisconnected,
-  RemoteEventFailure, RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
-  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
-  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
-  ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
-  ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed, SourceNotRead,
-  StateConsumptionCrashed, StateMismatch, TaskChanged, TimestampInUse,
-  ToolListChanged, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
-  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
-  WorkflowUnavailable, WrongResponse,
+  MissingBrowserState, MissingExecution, MissingFrontmatter, MissingRemoteReply,
+  OperationDenied, OperationFailed, Overloaded, PackageNotFound, PostFailed,
+  PostInterrupted, ProviderMismatch, RejectedPost, RemoteAttemptChanged,
+  RemoteDisconnected, RemoteEventFailure, RemoteFailure, RemoteJobChanged,
+  RemoteProtocolFailure, RemoteRestrictionsChanged, RemoteScopeChanged,
+  RemoteSetupFailed, RepeatedAuthorizationParameter, RepeatedChallengeParameter,
+  RepeatedMember, ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted,
+  SandboxMismatch, ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed,
+  SourceNotRead, StateConsumptionCrashed, StateMismatch, TaskChanged,
+  TimestampInUse, ToolListChanged, UnclosedFrontmatter, UnexpectedRemoteReply,
+  UnexpectedRequest, UnfinishedLine, UnmatchedResponse, WorkflowChanged,
+  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -219,6 +219,10 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Failed("Workflow result removed", error)
     WorkflowFailed(WorkflowUnavailable(_, _)) ->
       Failed("Workflow step unavailable", error)
+    ConfigInvalid(MissingFrontmatter) ->
+      Invalid("Missing skill frontmatter", error)
+    ConfigInvalid(UnclosedFrontmatter) ->
+      Invalid("Unclosed skill frontmatter", error)
     ConfigInvalid(InvalidCorrectionCount(_)) ->
       Invalid("Invalid output correction count", error)
     ConfigInvalid(InvalidRestartCount(_)) ->

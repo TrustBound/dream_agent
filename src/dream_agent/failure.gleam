@@ -151,6 +151,10 @@ pub type WorkflowFailure {
 
 /// A problem in a definition supplied by the caller.
 pub type ConfigFault {
+  /// A skill source lacks its opening metadata delimiter.
+  MissingFrontmatter
+  /// A skill source lacks its closing metadata delimiter.
+  UnclosedFrontmatter
   /// Corrections count additional answers and cannot be negative.
   InvalidCorrectionCount(value: Int)
   /// The managed recovery threshold must be a positive stored count.

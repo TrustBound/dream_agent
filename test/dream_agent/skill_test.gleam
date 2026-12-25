@@ -1,20 +1,169 @@
 //// Exercise both skill handlers through the public tool boundary.
 
-import dream_agent/skill.{type Skill, Skill}
+import dream_agent/error.{AgentError}
+import dream_agent/failure.{MissingFrontmatter, UnclosedFrontmatter}
+import dream_agent/outcome.{ConfigInvalid}
+import dream_agent/skill.{type Skill, Skill, SkillDocument}
 import dream_agent/tool.{
   type ToolCall, type ToolFailure, Rejected, Returned, ToolFailure, get_contract,
   get_definition, text_output,
 }
 import dream_agent/tool_test.{original_call}
+import dream_errors.{Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import gleam/dict.{type Dict, from_list, new}
+import gleam/option.{None}
 import snippets/invocation.{invocation}
+import snippets/skill_document.{skill_document}
 import snippets/skill_resources.{skill_resources}
 
 pub fn tests() -> TestSuite {
   describe("Skill resources", [
+    it("preserve description blocks and later Markdown separators", fn() {
+      // Arrange
+      let source =
+        "---\nname: example\ndescription: |\n  ---\n  more\n---\n# Title\n---\nbody\n"
+      // Act
+      let actual = skill_document(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(SkillDocument(
+          "name: example\ndescription: |\n  ---\n  more\n",
+          "# Title\n---\nbody\n",
+        )),
+      )
+      |> or_fail_with(
+        "Expected the parser to preserve description blocks and later Markdown separators",
+      )
+    }),
+    it("keep mixed line endings and Unicode text", fn() {
+      // Arrange
+      let source = "\u{feff}---\r\nname: café\r\n---\r\n\n中\r\n"
+      // Act
+      let actual = skill_document(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(SkillDocument("name: café\r\n", "\n中\r\n")))
+      |> or_fail_with(
+        "Expected the parser to keep mixed line endings and Unicode text",
+      )
+    }),
+    it("keep the empty header available for field validation", fn() {
+      // Arrange
+      let source = "---\n---\nbody"
+      // Act
+      let actual = skill_document(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(SkillDocument("", "body")))
+      |> or_fail_with(
+        "Expected the parser to keep the empty header available for field validation",
+      )
+    }),
+    it("accept a closing delimiter at end of input", fn() {
+      // Arrange
+      let source = "---\nname: x\n---"
+      // Act
+      let actual = skill_document(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(SkillDocument("name: x\n", "")))
+      |> or_fail_with(
+        "Expected the parser to accept a closing delimiter at end of input",
+      )
+    }),
+    it("preserve a blank header line and delimiter whitespace", fn() {
+      // Arrange
+      let source = "--- \n\nname: val\n--- \t\ntext"
+      // Act
+      let actual = skill_document(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(SkillDocument("\nname: val\n", "text")))
+      |> or_fail_with(
+        "Expected the parser to preserve a blank header line and delimiter whitespace",
+      )
+    }),
+    it("distinguish a missing header from an unclosed one", fn() {
+      // Arrange
+      let source = "# Title\n---\nbody"
+      // Act
+      let actual = skill_document(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Missing skill frontmatter",
+          AgentError(None, None, ConfigInvalid(MissingFrontmatter)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the parser to distinguish a missing header from an unclosed one",
+      )
+    }),
+    it("refuse an indented opening delimiter", fn() {
+      // Arrange
+      let source = "  ---\n---\n"
+      // Act
+      let actual = skill_document(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Missing skill frontmatter",
+          AgentError(None, None, ConfigInvalid(MissingFrontmatter)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the parser to refuse an indented opening delimiter",
+      )
+    }),
+    it("avoid exposing a private header in a missing delimiter error", fn() {
+      // Arrange
+      let source = "---\nname: private\n---suffix"
+      // Act
+      let actual = skill_document(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Unclosed skill frontmatter",
+          AgentError(None, None, ConfigInvalid(UnclosedFrontmatter)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the parser to avoid exposing a private header in a missing delimiter error",
+      )
+    }),
+    it("detect an opening delimiter without a following line", fn() {
+      // Arrange
+      let source = "---"
+      // Act
+      let actual = skill_document(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Unclosed skill frontmatter",
+          AgentError(None, None, ConfigInvalid(UnclosedFrontmatter)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected the parser to detect an opening delimiter without a following line",
+      )
+    }),
     it("advertise only the two read-only skill operations", fn() {
       // Arrange
       let assert [body, file] = skill_resources(load)
