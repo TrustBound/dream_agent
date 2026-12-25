@@ -2,14 +2,15 @@
 
 import dream_access.{Principal, create_agent_ref}
 import dream_agent/agent.{
-  type AgentBinding, add_tool, agent, create_binding, instructions, model,
+  type AgentBinding, add_tool, agent, create_binding, get_completion_topic,
+  instructions, model,
 }
 import dream_agent/config.{
   type Definition, type Pin, type Registration, type Registry, Codec, Definition,
   Pin, StoredInput, StoredOutput, add_agent, add_child, add_historical_agent,
   add_provider, add_registration, create_config, create_registration,
-  deserialize_output, find_active_pin, restore_state, serialize_input,
-  validate_config,
+  deserialize_output, find_active_pin, find_subscribers, restore_state,
+  serialize_input, validate_config,
 }
 import dream_agent/error.{AgentError}
 import dream_agent/execution.{
@@ -30,6 +31,10 @@ import dream_agent/outcome.{
   TextOutput, UnknownAgent, UnknownProvider, UserMessageStep, Waiting,
 }
 import dream_agent/provider.{type Model, Model, ModelOptions}
+import dream_agent/topic.{
+  type Publication, MessageId, Named, ProducerSource, Publication, build_message,
+  create_text_topic, get_source, serialize_publication,
+}
 import dream_agent/turn.{
   type State, NeedModel, Produced, apply_reply, create_reply, get_plan,
   get_request_input,
@@ -58,10 +63,159 @@ import snippets/read_typed_output.{read_typed_output}
 import snippets/recover_turn.{recover_turn}
 import snippets/register_tree.{register_tree}
 import snippets/registered.{registered, text_definition}
+import snippets/registered_delivery.{listen, prepare_delivery, recipients}
 import snippets/registered_provider.{registered_provider}
 
 pub fn tests() -> TestSuite {
   describe("Versioned registrations", [
+    it("keep distinct active subscribers to the same source", fn() {
+      // Arrange
+      let channel =
+        create_text_topic(name: "alert", version: DefinitionVersion("wire"))
+      let version = DefinitionVersion("active")
+      let definition = text_definition(version)
+      let assert Ok(registry) =
+        create_config()
+        |> add_provider(adapter())
+        |> add_agent(listen(binding("first", nil), channel), definition:)
+        |> add_agent(listen(binding("second", max), channel), definition:)
+        |> validate_config
+
+      // Act
+      let actual = recipients(publication(), registry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal([
+        Pin(create_agent_ref(nil), version),
+        Pin(create_agent_ref(max), version),
+      ])
+      |> or_fail_with("Expected both independent recipients")
+    }),
+
+    it("feed a registered result into another typed stage", fn() {
+      // Arrange
+      let registry = delivery_registry()
+      let message = publication()
+      let assert [pin] = recipients(message, registry)
+      let assert Ok(stored) = prepare_delivery(message, pin, registry)
+      let assert Ok(turn) =
+        restore_state(stored, registry, reference: "inbound")
+      let assert Ok(Produced(output)) = get_plan(finish(turn, "triage"))
+      let assert Ok(reply) =
+        deserialize_output(
+          output,
+          binding("first", nil),
+          definition: text_definition(DefinitionVersion("active")),
+        )
+      let channel = create_text_topic(name: "triaged", version: message.version)
+      let assert Named(codec) = get_source(channel)
+      let next =
+        build_message(channel, reply, id: MessageId(max))
+        |> serialize_publication(using: codec)
+      let assert [target] = recipients(next, registry)
+
+      // Act
+      let actual = prepare_delivery(next, target, registry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(StoredInput(
+          Pin(create_agent_ref(max), DefinitionVersion("next")),
+          "\"triage\"",
+        )),
+      )
+      |> or_fail_with("Expected the second stage to receive the first result")
+    }),
+    it(
+      "index the active subscriber once despite a historical and repeated declaration",
+      fn() {
+        // Arrange
+        let registry = delivery_registry()
+
+        // Act
+        let actual = recipients(publication(), registry)
+
+        // Assert
+        actual
+        |> should
+        |> be_equal([Pin(create_agent_ref(nil), DefinitionVersion("active"))])
+        |> or_fail_with("Expected only the active pin")
+      },
+    ),
+    it("index producer completions independently of named messages", fn() {
+      // Arrange
+      let registry = delivery_registry()
+
+      // Act
+      let actual =
+        find_subscribers(ProducerSource(create_agent_ref(nil)), registry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal([Pin(create_agent_ref(max), DefinitionVersion("next"))])
+      |> or_fail_with("Expected the registered completion listener")
+    }),
+    it("ignore an unregistered message version", fn() {
+      // Arrange
+      let registry = delivery_registry()
+      let message =
+        Publication(..publication(), version: DefinitionVersion("unknown"))
+
+      // Act
+      let actual = recipients(message, registry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal([])
+      |> or_fail_with("Expected no recipient for another version")
+    }),
+
+    it("refuse a historical subscriber before parsing untrusted input", fn() {
+      // Arrange
+      let registry = delivery_registry()
+      let message = Publication(..publication(), body: "broken")
+
+      // Act
+      let actual =
+        prepare_delivery(
+          message,
+          Pin(create_agent_ref(nil), DefinitionVersion("old")),
+          registry,
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(unavailable())
+      |> or_fail_with("Expected to refuse a historical subscriber")
+    }),
+
+    it("refuse a different topic before parsing untrusted input", fn() {
+      // Arrange
+      let registry = delivery_registry()
+      let message = Publication(..publication(), body: "broken")
+
+      // Act
+      let actual =
+        prepare_delivery(
+          message,
+          Pin(create_agent_ref(max), DefinitionVersion("next")),
+          registry,
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(unavailable())
+      |> or_fail_with("Expected to refuse a different topic")
+    }),
+
     it("install the root alongside a child with a different input type", fn() {
       // Arrange
       let version = DefinitionVersion("two")
@@ -1310,4 +1464,39 @@ fn unavailable() {
     "Definition unavailable",
     AgentError(None, None, DefinitionUnavailable),
   ))
+}
+
+fn publication() -> Publication {
+  Publication(
+    "alert",
+    DefinitionVersion("wire"),
+    MessageId(nil),
+    "key",
+    None,
+    "\"incident\"",
+  )
+}
+
+fn delivery_registry() -> Registry(Nil) {
+  let version = DefinitionVersion("wire")
+  let channel = create_text_topic(name: "alert", version:)
+  let first = binding("first", nil) |> listen(channel) |> listen(channel)
+  let second =
+    binding("second", max)
+    |> listen(create_text_topic(name: "triaged", version:))
+    |> listen(get_completion_topic(first))
+  let assert Ok(registry) =
+    create_config()
+    |> add_provider(adapter())
+    |> add_historical_agent(
+      first,
+      definition: text_definition(DefinitionVersion("old")),
+    )
+    |> add_agent(
+      first,
+      definition: text_definition(DefinitionVersion("active")),
+    )
+    |> add_agent(second, definition: text_definition(DefinitionVersion("next")))
+    |> validate_config
+  registry
 }

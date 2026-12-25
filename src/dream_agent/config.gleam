@@ -5,7 +5,7 @@ import dream_access.{type AgentRef}
 import dream_agent/agent.{
   type Agent, type AgentBinding, add_link, get_agent, get_agent_ref,
   get_compactions, get_name as get_agent_name, get_path, get_structure,
-  get_tools, require_choices, validate_agent,
+  get_subscriptions, get_tools, require_choices, validate_agent,
 }
 import dream_agent/compaction.{validate_compactions}
 import dream_agent/error.{type AgentError}
@@ -30,13 +30,18 @@ import dream_agent/provider.{
   type Model, type Provider, add_header_secrets, get_name,
 }
 import dream_agent/tool.{type Tool}
+import dream_agent/topic.{
+  type MessageSource, type PayloadCodec, type Publication, type Source,
+  Completion, Named, deserialize_publication, get_message_source, get_source,
+}
 import dream_agent/turn.{type State, create_registered_state}
 import dream_errors.{type Error}
-import gleam/dict.{type Dict, get, has_key, insert, new}
+import gleam/dict.{type Dict, get, has_key, insert, new, upsert}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json.{type DecodeError, type Json, parse, to_string}
 import gleam/list.{
-  find, flatten, fold, map, prepend, reverse, try_fold, try_map, unique,
+  filter_map, find, flatten, fold, map, prepend, reverse, try_fold, try_map,
+  unique,
 }
 import gleam/option.{type Option, None, Some, or}
 import gleam/result.{map_error, try}
@@ -145,6 +150,7 @@ pub opaque type Registry(services) {
   Registry(
     providers: Dict(String, Provider),
     active: Dict(AgentRef, Pin),
+    subscribers: Dict(MessageSource, List(Pin)),
     teams: Dict(Pin, List(TeamPlan)),
     definitions: Dict(Pin, Entry(services)),
     secrets: Secrets,
@@ -171,6 +177,8 @@ type Candidate(services) {
 
 type Entry(services) {
   Entry(
+    subscriptions: List(MessageSource),
+    deliver: fn(Publication) -> Result(StoredInput, Error(AgentError)),
     contract: LocalContract,
     tools: List(Tool(services)),
     prepare: fn(String, String) ->
@@ -705,7 +713,15 @@ pub fn validate_config(
   let index =
     Index(
       set.new(),
-      Registry(providers, new(), new(), new(), config.secrets, config.defaults),
+      Registry(
+        providers,
+        new(),
+        new(),
+        new(),
+        new(),
+        config.secrets,
+        config.defaults,
+      ),
     )
   use complete <- try(try_fold(reverse(config.candidates), index, add_entry))
   use registry <- try(try_fold(
@@ -743,6 +759,105 @@ pub fn find_active_pin(
   case get(registry.active, agent) {
     Ok(pin) -> Ok(pin)
     Error(Nil) -> Error(create_error(UnknownAgent(agent)))
+  }
+}
+
+/// Find each active registration once. These pins identify candidates only.
+/// Authorize delivery in the current scope and persist the decision atomically.
+///
+/// ### Prepare input for a registered subscriber <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_delivery.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding, add_subscription}
+/// import dream_agent/config.{
+///   type Pin, type Registry, type StoredInput, find_subscribers,
+///   serialize_delivery,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/topic.{type Publication, type Topic, NamedSource}
+/// import dream_errors.{type Error}
+///
+/// pub fn listen(
+///   binding: AgentBinding(services, input, output),
+///   channel: Topic(input),
+/// ) -> AgentBinding(services, input, output) {
+///   add_subscription(binding, to: channel)
+/// }
+///
+/// pub fn recipients(
+///   message: Publication,
+///   registry: Registry(services),
+/// ) -> List(Pin) {
+///   find_subscribers(NamedSource(message.name, message.version), registry)
+/// }
+///
+/// pub fn prepare_delivery(
+///   message: Publication,
+///   pin: Pin,
+///   registry: Registry(services),
+/// ) -> Result(StoredInput, Error(AgentError)) {
+///   serialize_delivery(message, to: pin, using: registry)
+/// }
+/// ```
+pub fn find_subscribers(
+  source: MessageSource,
+  registry: Registry(services),
+) -> List(Pin) {
+  case get(registry.subscribers, source) {
+    Ok(pins) -> reverse(pins)
+    Error(Nil) -> []
+  }
+}
+
+/// Recheck the live pin before invoking the registered subscription codec.
+/// This prepares private input without starting or authorizing a run.
+///
+/// ### Prepare input for a registered subscriber <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_delivery.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding, add_subscription}
+/// import dream_agent/config.{
+///   type Pin, type Registry, type StoredInput, find_subscribers,
+///   serialize_delivery,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/topic.{type Publication, type Topic, NamedSource}
+/// import dream_errors.{type Error}
+///
+/// pub fn listen(
+///   binding: AgentBinding(services, input, output),
+///   channel: Topic(input),
+/// ) -> AgentBinding(services, input, output) {
+///   add_subscription(binding, to: channel)
+/// }
+///
+/// pub fn recipients(
+///   message: Publication,
+///   registry: Registry(services),
+/// ) -> List(Pin) {
+///   find_subscribers(NamedSource(message.name, message.version), registry)
+/// }
+///
+/// pub fn prepare_delivery(
+///   message: Publication,
+///   pin: Pin,
+///   registry: Registry(services),
+/// ) -> Result(StoredInput, Error(AgentError)) {
+///   serialize_delivery(message, to: pin, using: registry)
+/// }
+/// ```
+pub fn serialize_delivery(
+  publication: Publication,
+  to pin: Pin,
+  using registry: Registry(services),
+) -> Result(StoredInput, Error(AgentError)) {
+  use current <- try(find_active_pin(pin.agent, registry))
+  case current == pin {
+    False -> Error(create_error(DefinitionUnavailable))
+    True -> {
+      use entry <- try(find_entry(pin, registry))
+      entry.deliver(publication)
+    }
   }
 }
 
@@ -1178,7 +1293,13 @@ fn create_entry(
   definition: Definition(input, output),
 ) -> Entry(services) {
   // The registry stores the heterogeneous binding and its codecs.
+  let sources = map(get_subscriptions(binding), get_source)
+  let codecs = filter_map(sources, find_named_codec)
   Entry(
+    map(sources, get_message_source),
+    fn(publication) {
+      serialize_message(publication, codecs, binding, definition)
+    },
     create_contract(binding, definition),
     get_tools(get_agent(binding)),
     fn(body, reference) { restore_turn(body, reference, binding, definition) },
@@ -1321,7 +1442,8 @@ fn add_selection(
 ) -> Result(Index(services), Error(AgentError)) {
   case candidate.selection {
     Historical -> Ok(index)
-    Active -> add_active(index, candidate.pin, name)
+    Active ->
+      add_active(index, candidate.pin, name, candidate.entry.subscriptions)
   }
 }
 
@@ -1329,6 +1451,7 @@ fn add_active(
   index: Index(services),
   pin: Pin,
   name: String,
+  subscriptions: List(MessageSource),
 ) -> Result(Index(services), Error(AgentError)) {
   case has_key(index.registry.active, pin.agent), contains(index.names, name) {
     True, _ -> Error(create_error(AmbiguousAgent(pin.agent)))
@@ -1339,6 +1462,11 @@ fn add_active(
         Registry(
           ..index.registry,
           active: insert(index.registry.active, pin.agent, pin),
+          subscribers: fold(
+            unique(subscriptions),
+            index.registry.subscribers,
+            fn(routes, source) { add_subscriber(routes, source, pin) },
+          ),
         ),
       ))
   }
@@ -1571,4 +1699,54 @@ fn input_failure_to_error(failure: DecodeError) -> Error(AgentError) {
 
 fn output_failure_to_error(failure: DecodeError) -> Error(AgentError) {
   create_error(StoredOutputInvalid(failure))
+}
+
+fn serialize_message(
+  publication: Publication,
+  codecs: List(PayloadCodec(input)),
+  binding: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+) -> Result(StoredInput, Error(AgentError)) {
+  use codec <- try(find_message_codec(publication, codecs))
+  use message <- try(deserialize_publication(publication, using: codec))
+  Ok(serialize_input(message.body, binding, definition:))
+}
+
+fn find_named_codec(source: Source(input)) -> Result(PayloadCodec(input), Nil) {
+  case source {
+    Completion(_) -> Error(Nil)
+    Named(codec) -> Ok(codec)
+  }
+}
+
+fn add_subscriber(
+  routes: Dict(MessageSource, List(Pin)),
+  source: MessageSource,
+  pin: Pin,
+) -> Dict(MessageSource, List(Pin)) {
+  upsert(routes, source, fn(existing) { add_recipient(existing, pin) })
+}
+
+fn add_recipient(existing: Option(List(Pin)), pin: Pin) -> List(Pin) {
+  case existing {
+    None -> [pin]
+    Some(pins) -> [pin, ..pins]
+  }
+}
+
+fn find_message_codec(
+  publication: Publication,
+  codecs: List(PayloadCodec(input)),
+) -> Result(PayloadCodec(input), Error(AgentError)) {
+  case find(codecs, fn(codec) { match_publication(codec, publication) }) {
+    Error(Nil) -> Error(create_error(DefinitionUnavailable))
+    Ok(codec) -> Ok(codec)
+  }
+}
+
+fn match_publication(
+  codec: PayloadCodec(input),
+  publication: Publication,
+) -> Bool {
+  codec.name == publication.name && codec.version == publication.version
 }
