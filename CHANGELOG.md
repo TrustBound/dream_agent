@@ -12,6 +12,8 @@
 
 - Install migration 57 for atomic model switch and budget admission. Grant trusted writers select and insert on `agent_model_switches` and authorized recovery readers select.
 
+- Add migration 58 for sealed MCP credentials. Match the organization, account, issuer, resource, client and complete granted scope set when loading a selected credential.
+
 - Document and test recovery when a worker loses ownership before receiving confirmation of fallback admission.
 
 - Dispatch an explicitly selected fallback through `run_fallback_attempt` with fresh history, provider admission and settlement.
