@@ -21,6 +21,7 @@ import dream_agent/config_test
 import dream_agent/decision_test
 import dream_agent/delegation_test
 import dream_agent/driver_test
+import dream_agent/egress_test
 import dream_agent/error_test
 import dream_agent/evaluation_test
 import dream_agent/event_stream_test
@@ -103,6 +104,7 @@ pub fn main() {
     decision_test.tests(),
     delegation_test.tests(),
     driver_test.tests(),
+    egress_test.tests(),
     hedge_test.tests(),
     audit_test.tests(),
     authorization_test.tests(),
