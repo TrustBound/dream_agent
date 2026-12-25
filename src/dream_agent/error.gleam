@@ -20,8 +20,8 @@ import dream_agent/failure.{
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
   InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
   InvalidSuccessCount, InvalidTokenMeasurement, InvalidTokenResponse,
-  InvalidTokenThreshold, InvalidWarmDuration, MissingBrowserState,
-  MissingExecution, MissingFrontmatter, MissingRemoteReply,
+  InvalidTokenThreshold, InvalidTreeDepth, InvalidWarmDuration,
+  MissingBrowserState, MissingExecution, MissingFrontmatter, MissingRemoteReply,
   MissingSkillDescription, MissingSkillName, NonTextSkillDescription,
   NonTextSkillName, OperationDenied, OperationFailed, Overloaded,
   PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
@@ -268,6 +268,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid run crash threshold", error)
     ConfigInvalid(InvalidSuccessCount(..)) ->
       Invalid("Invalid success requirement", error)
+    ConfigInvalid(InvalidTreeDepth(_)) ->
+      Invalid("Maximum depth must be positive", error)
     ConfigInvalid(InvalidAgentCapacity(_)) ->
       Invalid("Tree capacity must be positive", error)
     ConfigInvalid(InvalidReadCapacity(_)) ->

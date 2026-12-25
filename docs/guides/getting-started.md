@@ -3086,7 +3086,7 @@ pub fn protected_span(
 
 ## Resolve run controls
 
-Supply only the fields an application or run changes. For each field the run takes precedence over the application. The shipped values are depth 3, 20 concurrent agents across the run tree and 50 turns per agent. A per-agent turn override leaves inherited depth and concurrency intact.
+Choose `RootOnly` for no descendants or `MaxDepth` with a checked positive depth. Supply only the fields an application or run changes. For each field the run takes precedence over the application. The shipped values are depth 3, 20 concurrent agents across the run tree and 50 turns per agent. A per-agent turn override leaves inherited depth and concurrency intact.
 
 A run can supply its own tree budget in place of the application budget. No amount ships with the library. Without either tree budget, require_controls returns BudgetNotSet before a model call, even when an organization has its own cap. Supply all applicable inherited budgets from trusted scope data. A child retains its parent's budget constraints. Keep the same identities across workers, including when two budgets have equal amounts.
 
@@ -3101,10 +3101,10 @@ Read the original terms from each exposure during recovery. A later budget edit 
 ### Resolve independent shape fields <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_shape.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
-import dream_agent/config.{create_agent_capacity}
+import dream_agent/config.{create_agent_capacity, create_positive_depth}
 import dream_agent/error.{type AgentError}
 import dream_agent/limit.{
-  type Shape, apply_limits, create_limits, set_max_concurrent_agents,
+  type Shape, MaxDepth, apply_limits, create_limits, set_max_concurrent_agents,
   set_max_depth, set_max_turns,
 }
 import dream_errors.{type Error}
@@ -3116,9 +3116,10 @@ pub fn run_shape(
   turns turns: Int,
 ) -> Result(Shape, Error(AgentError)) {
   use capacity <- try(create_agent_capacity(agents))
+  use levels <- try(create_positive_depth(depth))
   let defaults =
     create_limits()
-    |> set_max_depth(depth)
+    |> set_max_depth(MaxDepth(levels))
     |> set_max_concurrent_agents(capacity)
   Ok(create_limits() |> set_max_turns(turns) |> apply_limits(defaults))
 }

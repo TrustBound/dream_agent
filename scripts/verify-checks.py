@@ -57,11 +57,17 @@ def check_schedule_forms(copy):
 
 
 def check_agent_capacity(copy):
+    expect_type_error(copy, "a raw integer as the depth policy",
+                      "limit.set_max_depth(limit.create_limits(), 0)",
+                      ["Type mismatch", "TreeDepth", "Int"], "import dream_agent/limit")
+    expect_type_error(copy, "an unchecked number of delegation levels",
+                      "limit.MaxDepth(0)",
+                      ["Type mismatch", "PositiveDepth", "Int"], "import dream_agent/limit")
     expect_type_error(copy, "raw capacity in a limits override",
                       "limit.set_max_concurrent_agents(limit.create_limits(), 0)",
                       ["Type mismatch", "AgentCapacity", "Int"], "import dream_agent/limit")
     expect_type_error(copy, "raw capacity in a resolved shape",
-                      "limit.Shape(3, 0, 50, limit.CountExecuting)",
+                      "limit.Shape(limit.RootOnly, 0, 50, limit.CountExecuting)",
                       ["Type mismatch", "AgentCapacity", "Int"], "import dream_agent/limit")
 
 

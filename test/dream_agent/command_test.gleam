@@ -1,6 +1,6 @@
 //// Exercise managed commands with an independently supplied transactional adapter.
 
-import checked_capacity.{capacity}
+import checked_capacity.{capacity, depth}
 import dream_access.{
   type Principal, Actor, ForPerson, Principal, add_approval, allow, anyone, ask,
   create_agent_ref, permission, role, rules,
@@ -3484,7 +3484,7 @@ fn accept(
       snapshot.driver,
       NewSession(SharedOrder),
       ResolvedControls(
-        Shape(3, capacity(20), 10, CountUnfinished),
+        Shape(depth(3), capacity(20), 10, CountUnfinished),
         create_budget(RequestCap(4)),
         [
           HelperBudget(max, create_budget(RequestCap(3))),
@@ -3567,7 +3567,7 @@ fn accept_bound(
       Manual,
       ExistingSession(SessionId(max), Some(PerSourceOrder)),
       ResolvedControls(
-        Shape(3, capacity(20), 10, CountUnfinished),
+        Shape(depth(3), capacity(20), 10, CountUnfinished),
         create_budget(RequestCap(4)),
         [
           HelperBudget(max, create_budget(RequestCap(3))),

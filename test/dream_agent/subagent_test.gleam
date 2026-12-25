@@ -1,6 +1,6 @@
 //// Exercise helper storage and typed recovery without a running supervisor.
 
-import checked_capacity.{capacity}
+import checked_capacity.{capacity, depth}
 import dream_access.{
   type Principal, Actor, ForPerson, Principal, create_agent_ref,
 }
@@ -1779,7 +1779,7 @@ fn parent() -> Parent {
     )
   let controls =
     ResolvedControls(
-      Shape(3, capacity(20), 10, CountExecuting),
+      Shape(depth(3), capacity(20), 10, CountExecuting),
       create_budget(RequestCap(4)),
       [HelperBudget(max, create_budget(RequestCap(3)))],
     )
