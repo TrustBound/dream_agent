@@ -7985,3 +7985,9 @@ At a committed wait, manual and automatic callers can observe the same facts whi
 ## Handle catalog changes before HTTP dispatch
 
 If a modern tool catalog changes after queuing a listing or call, the HTTP router checks the revision at claim. A stale request consumes its wire ID and returns `ToolListChanged` to both callers before the adapter sends anything. Once claimed, preserve a tool call’s result even when the catalog changes. Discard a stale successful listing. On a shared wire the harness controls transmission. Check authority separately for each operation.
+
+## Recover a group with different child definitions
+
+Keep each output reader with its original position, agent reference and definition version. Rebuild those readers from the registered definitions on recovery. Check the entire plan and current access before interpreting a result. A reader failure remains a recovery error even if other branches satisfy the requested success count.
+
+For example, consider two independent groups with the same outcomes. The first check produced a report and the second failed. Under `AllRequired`, fence the group and preserve the failure even when no other child is running. Under `PartialSuccess(AtLeast(1))`, return the first report and retain the failure in private history. Neither recovery invokes either child again. Keep each group’s own rule fixed through replay. When a group can no longer succeed, close it and cancel active siblings under the same tree lock used for admission. A competing admission that acquires the lock after closure must leave no child run or session.

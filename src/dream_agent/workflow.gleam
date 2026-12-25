@@ -330,6 +330,16 @@ pub type GroupStop {
   GroupStop(plan: Plan, failed: List(RunId), cancel: List(RunId))
 }
 
+// Bind each local decoder before entering the common journal path.
+// A composed stage can supply its own reader without retaining the
+// input type or reconstructing a child from a display name.
+type BranchReader(output) {
+  BranchReader(
+    read: fn(Progress, StepKey) ->
+      Result(BranchReport(output), Error(AgentError)),
+  )
+}
+
 type RequiredState(output) {
   RequiredState(
     step: StepKey,
@@ -1160,7 +1170,12 @@ pub fn run_required_group(
     target,
     index_map(values, create_argument),
   ))
-  run_required_plan(flow, plan, repeat(target, length(values)), stop)
+  run_required_plan(
+    flow,
+    plan,
+    repeat(create_branch_reader(target), length(values)),
+    stop,
+  )
 }
 
 /// Send the same typed input to each registered agent. The group uses
@@ -1200,7 +1215,7 @@ pub fn run_required_agents(
   stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
 ) -> Result(RequiredGroup(output), Error(AgentError)) {
   use #(plan, targets) <- try(create_assignment(flow, key, agents, value, None))
-  run_required_plan(flow, plan, targets, stop)
+  run_required_plan(flow, plan, map(targets, create_branch_reader), stop)
 }
 
 /// Collect private reports from distinct registered agents in assignment order.
@@ -1242,7 +1257,11 @@ pub fn run_agent_reports(
   case pending.jobs {
     [] -> deserialize_reports(before, plan, targets)
     jobs -> {
-      use _checked <- try(build_required_result(before, plan, targets))
+      use _checked <- try(build_required_result(
+        before,
+        plan,
+        map(targets, create_branch_reader),
+      ))
       use joined <- try(run_remaining(flow, plan, before, jobs))
       deserialize_reports(joined, plan, targets)
     }
@@ -1305,7 +1324,7 @@ pub fn run_partial_agents(
     value,
     Some(policy),
   ))
-  run_required_plan(flow, plan, targets, stop)
+  run_required_plan(flow, plan, map(targets, create_branch_reader), stop)
 }
 
 /// Check whether an assigned group can still succeed without scheduling work.
@@ -1365,7 +1384,11 @@ pub fn stop_failed_agents(
   ))
   use states <- try(load_progress(flow, plan))
   use _verified <- try(build_pending(flow, plan, states))
-  use status <- try(build_required_result(states, plan, targets))
+  use status <- try(build_required_result(
+    states,
+    plan,
+    map(targets, create_branch_reader),
+  ))
   apply_group_stop(status, flow.parent, plan, stop)
 }
 
@@ -1635,20 +1658,28 @@ fn serialize_branch(
   serialize_argument(#(branch.0, value), branch.1)
 }
 
+fn create_branch_reader(
+  target: Target(services, input, output),
+) -> BranchReader(output) {
+  // The workflow stores this callback across scheduling and reload so each
+  // slot uses the same registered decoder before and after child work.
+  BranchReader(fn(progress, step) { deserialize_branch(progress, step, target) })
+}
+
 fn run_required_plan(
   flow: Workflow(services),
   plan: Plan,
-  targets: List(Target(services, input, output)),
+  readers: List(BranchReader(output)),
   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
 ) -> Result(RequiredGroup(output), Error(AgentError)) {
   use before <- try(load_progress(flow, plan))
   use pending <- try(build_pending(flow, plan, before))
-  use status <- try(build_required_result(before, plan, targets))
+  use status <- try(build_required_result(before, plan, readers))
   use joined <- try(run_required_jobs(
     status,
     flow,
     plan,
-    targets,
+    readers,
     before,
     pending,
   ))
@@ -1662,21 +1693,25 @@ fn load_required_result(
 ) -> Result(RequiredGroup(output), Error(AgentError)) {
   use states <- try(load_progress(flow, plan))
   use _validated <- try(build_pending(flow, plan, states))
-  build_required_result(states, plan, repeat(target, length(states)))
+  build_required_result(
+    states,
+    plan,
+    repeat(create_branch_reader(target), length(states)),
+  )
 }
 
 fn run_required_jobs(
   status: RequiredGroup(output),
   flow: Workflow(services),
   plan: Plan,
-  targets: List(Target(services, input, output)),
+  readers: List(BranchReader(output)),
   before: List(Progress),
   pending: Pending,
 ) -> Result(RequiredGroup(output), Error(AgentError)) {
   case status {
     RequiredPending -> {
       use after <- try(run_remaining(flow, plan, before, pending.jobs))
-      build_required_result(after, plan, targets)
+      build_required_result(after, plan, readers)
     }
     _ -> Ok(status)
   }
@@ -1685,11 +1720,11 @@ fn run_required_jobs(
 fn build_required_result(
   states: List(Progress),
   plan: Plan,
-  targets: List(Target(services, input, output)),
+  readers: List(BranchReader(output)),
 ) -> Result(RequiredGroup(output), Error(AgentError)) {
   let initial = RequiredState(plan.step, [], [], [], False)
   use branches <- try(
-    strict_zip(states, targets) |> map_error(invalid_group(_, plan.step)),
+    strict_zip(states, readers) |> map_error(invalid_group(_, plan.step)),
   )
   use state <- try(try_fold(branches, initial, add_required))
   Ok(get_required_result(state, plan.inputs))
@@ -1717,7 +1752,7 @@ fn get_failed_child(failure: #(RunId, Error(AgentError))) -> RunId {
 
 fn add_required(
   state: RequiredState(output),
-  branch: #(Progress, Target(services, input, output)),
+  branch: #(Progress, BranchReader(output)),
 ) -> Result(RequiredState(output), Error(AgentError)) {
   case branch.0 {
     Unstarted -> Ok(RequiredState(..state, pending: True))
@@ -1732,9 +1767,9 @@ fn add_required(
 fn add_recorded_branch(
   state: RequiredState(output),
   progress: Progress,
-  target: Target(services, input, output),
+  reader: BranchReader(output),
 ) -> Result(RequiredState(output), Error(AgentError)) {
-  use report <- try(deserialize_branch(progress, state.step, target))
+  use report <- try(reader.read(progress, state.step))
   Ok(add_required_report(state, report))
 }
 

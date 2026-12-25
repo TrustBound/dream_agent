@@ -902,6 +902,36 @@ def compete_for_work(psql, env, connection, first, second):
             raise SystemExit("Competing work transactions failed")
 
 
+def check_group_closure(psql, env, support):
+    # Recover the committed group from migration 30. Hold the original tree
+    # lock through cancellation while another dispatcher tries a new slot.
+    scope = support + "SET ROLE fixture_writer; SET dream_agent.organization='red';"
+    compete_for_work(psql, env, scope, """
+        BEGIN;
+        WITH change AS (SELECT ROW('red',pg_temp.id(19100),pg_temp.id(19104),'cancel',
+          pg_temp.id(62000))::agent_control_request AS request)
+        SELECT (agent_stop_required_group('red',pg_temp.id(19000),pg_temp.id(403),3,
+          pg_temp.id(19002),'["research"]',ARRAY[pg_temp.id(19200)],
+          ARRAY[ROW(request,ROW(pg_current_xact_id(),ROW('red','lee',NULL,'{}')::agent_respondent,
+            request,'allow',pg_temp.id(62001))::agent_control_authority,
+            pg_temp.id(62002),pg_temp.id(62003))::agent_sibling_stop],
+          pg_temp.id(62004),'{}','{}','{}')).state='finished' FROM change;
+    """, """
+        SELECT pg_temp.reject($q$SELECT agent_start_workflow_child('red',pg_temp.id(19000),pg_temp.id(403),3,
+          pg_temp.id(19002),'["research"]','["research",2]',ROW(pg_temp.id(19300),pg_temp.id(19301),
+          pg_temp.id(19302),pg_temp.id(72),'researcher','v2','shared',pg_temp.id(19303))::agent_helper_start)$q$,'55000');
+        SELECT pg_temp.verify((SELECT result_ref=pg_temp.id(62004) AND state='finished'
+            FROM agent_steps WHERE run_id=pg_temp.id(19000) AND sequence=1)
+          AND (SELECT outcome->>'status'='cancelled' FROM agent_runs WHERE id=pg_temp.id(19100))
+          AND (SELECT count(*)=1 FROM agent_run_controls WHERE run_id=pg_temp.id(19100))
+          AND (SELECT run_version=pg_temp.id(19205) FROM agent_runs WHERE id=pg_temp.id(19200))
+          AND NOT EXISTS(SELECT FROM agent_sessions WHERE id=pg_temp.id(19301))
+          AND NOT EXISTS(SELECT FROM agent_runs WHERE id=pg_temp.id(19300)),
+          'closing a failed group fences a concurrently submitted sibling');
+    """)
+    print("Verified concurrent child admission blocked by failure and sibling cancellation")
+
+
 def check_competing_grants(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -2321,6 +2351,7 @@ def check_schema(psql, env, restart):
     execute(support + (ROOT / "test/sql/reload_audience.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_rules.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_workflow.sql").read_text())
+    check_group_closure(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_fork.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_definition_history.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_helper_messages.sql").read_text())

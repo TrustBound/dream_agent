@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Compare all-required and partial joins on recovered branch reports using the original typed readers.
+
 - Recheck the tool catalog when claiming an HTTP request and preserve calls already dispatched.
 
 - Verify driver parity while retaining manual control over dispatch.
