@@ -2,9 +2,10 @@
 //// no dispatch rights. Run the final check in the protected transaction.
 
 import dream_access.{
-  type Actor, type Approval, type AuditRecord, type Rules, type Verdict, Action,
-  Actor, Allow, Ask, AuditRecord, Deny, ForPerson, InvalidScope, Outstanding,
-  Unmatched, authorize_with_audit,
+  type Actor, type AgentRef, type Approval, type AuditRecord, type GrantId,
+  type Rules, type Verdict, Action, Actor, Allow, Ask, AuditRecord, Deny,
+  ForPerson, InvalidScope, Outstanding, StandingInFor, Unmatched,
+  authorize_with_audit,
 }
 import dream_agent/access.{
   type Operation, type ToolBinding, CallTool, ReadConversation, get_tool,
@@ -49,6 +50,17 @@ pub type ManagedAuthority {
     organization: String,
     owner: Option(String),
     reason: String,
+  )
+}
+
+/// Exact identity of a delegation in the protected transaction.
+pub type StandInKey {
+  /// Use the first agent in the authenticated path, including for helper work.
+  StandInKey(
+    organization: String,
+    grant: GrantId,
+    owner: String,
+    agent: AgentRef,
   )
 }
 
@@ -272,9 +284,45 @@ pub fn run_authorized(
   by caller: caller,
 ) -> Result(ManagedResult(value), Error(AgentError)) {
   use authority <- try(store.load(store.transaction, operation, caller))
-  let record = authorize_operation(operation, authority)
-  use Nil <- try(store.record(store.transaction, record))
-  handle_authority(record, store)
+  apply_authority(operation, store, authority)
+}
+
+/// Require live owner consent in the same transaction as the operation.
+/// Load current identity and policy through the store. The lock callback
+/// must return the exact live row key, or None for unavailable consent.
+/// Keep the row locked through commit. Consent grants no additional rights.
+///
+/// ### Verify consent before acting for an owner <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stand_in_dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/access.{type Operation}
+/// import dream_agent/authorization.{
+///   type ManagedResult, type ManagedStore, type StandInKey, run_stand_in,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn act_for_owner(
+///   operation: Operation,
+///   store: ManagedStore(transaction, caller, value),
+///   caller: caller,
+///   lock: fn(transaction, StandInKey) ->
+///     Result(Option(StandInKey), Error(AgentError)),
+/// ) -> Result(ManagedResult(value), Error(AgentError)) {
+///   run_stand_in(operation, store, by: caller, lock:)
+/// }
+/// ```
+pub fn run_stand_in(
+  operation: Operation,
+  store: ManagedStore(transaction, caller, value),
+  by caller: caller,
+  lock lock: fn(transaction, StandInKey) ->
+    Result(Option(StandInKey), Error(AgentError)),
+) -> Result(ManagedResult(value), Error(AgentError)) {
+  use authority <- try(store.load(store.transaction, operation, caller))
+  use checked <- try(load_consent(authority, store.transaction, lock))
+  apply_authority(operation, store, checked)
 }
 
 /// Ask the trusted classifier adapter about the original bound request.
@@ -318,6 +366,73 @@ pub fn run_model_review(
         result: Ok(get_verdict_for_classification(classification)),
       )
   }
+}
+
+fn load_consent(
+  authority: ManagedAuthority,
+  transaction: transaction,
+  lock: fn(transaction, StandInKey) ->
+    Result(Option(StandInKey), Error(AgentError)),
+) -> Result(ManagedAuthority, Error(AgentError)) {
+  case authority {
+    Inactive(..) -> Ok(authority)
+    Current(
+      Actor(StandingInFor(person, grant), [agent, ..]),
+      organization,
+      _,
+      _,
+    )
+      if person.organization == organization
+    ->
+      load_grant(
+        authority,
+        transaction,
+        lock,
+        StandInKey(organization, grant, person.id, agent),
+      )
+    _ -> Ok(create_inactive_authority(authority))
+  }
+}
+
+fn load_grant(
+  authority: ManagedAuthority,
+  transaction: transaction,
+  lock: fn(transaction, StandInKey) ->
+    Result(Option(StandInKey), Error(AgentError)),
+  key: StandInKey,
+) -> Result(ManagedAuthority, Error(AgentError)) {
+  use found <- try(lock(transaction, key))
+  Ok(validate_consent(authority, key, found))
+}
+
+fn validate_consent(
+  authority: ManagedAuthority,
+  key: StandInKey,
+  found: Option(StandInKey),
+) -> ManagedAuthority {
+  case found == Some(key) {
+    True -> authority
+    False -> create_inactive_authority(authority)
+  }
+}
+
+fn create_inactive_authority(authority: ManagedAuthority) -> ManagedAuthority {
+  Inactive(
+    authority.actor,
+    authority.organization,
+    authority.owner,
+    "Stand-in unavailable",
+  )
+}
+
+fn apply_authority(
+  operation: Operation,
+  store: ManagedStore(transaction, caller, value),
+  authority: ManagedAuthority,
+) -> Result(ManagedResult(value), Error(AgentError)) {
+  let record = authorize_operation(operation, authority)
+  use Nil <- try(store.record(store.transaction, record))
+  handle_authority(record, store)
 }
 
 fn authorize_operation(
