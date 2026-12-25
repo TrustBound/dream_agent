@@ -77,6 +77,15 @@ int main(int argc, char **argv) {
     fflush(stdout);
     char go;
     assert(read(STDIN_FILENO, &go, 1) == 1 && go == '!');
+    if (strcmp(argv[2], "cancel") == 0) {
+        start_holder();
+        puts("locked");
+        fflush(stdout);
+        /* The namespace must end while the descendant holds the lock.
+         * A closed control pipe also lets a failed test unwind. */
+        assert(read(STDIN_FILENO, &go, 1) == 0);
+        return EXIT_FAILURE;
+    }
     if (atoi(argv[2]) != 0) {
         start_holder();
     }
