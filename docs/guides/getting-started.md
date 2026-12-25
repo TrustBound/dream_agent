@@ -3370,6 +3370,8 @@ pub fn prepared_tool(
 }
 ```
 
+When the coordinator observes caller loss, it stops the active batch workers directly, including handlers that trap linked exits. A journal callback already in progress can delay detection. Do not rely on handler cleanup running. Reconcile dispatched effects against the destination before deciding what to do next.
+
 ### Drive one protected batch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tool_batch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

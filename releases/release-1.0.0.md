@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Stop active batch workers that trap linked exits when the coordinator detects caller loss.
+
 - Use `run_revision_step` to recover a writer draft from admitted feedback. Handle the new `Revising` position in workflow adapters.
 
 - Install migration 55 to start a writer revision once from admitted feedback. Grant trusted writers select and insert on `agent_writer_revisions`.

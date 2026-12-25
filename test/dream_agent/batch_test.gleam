@@ -36,9 +36,10 @@ import dream_test/unit.{describe, it}
 
 import dream_uuid.{max, namespace_dns, namespace_oid, namespace_url, nil, v5}
 import gleam/erlang/process.{
-  type Pid, type Subject, ProcessDown, kill, monitor, new_selector, new_subject,
-  receive_forever, select_specific_monitor, selector_receive_forever, self, send,
-  spawn, spawn_unlinked, subject_owner,
+  type Pid, type Subject, Killed, ProcessDown, kill, monitor, new_selector,
+  new_subject, receive_forever, select_specific_monitor, select_trapped_exits,
+  selector_receive_forever, self, send, spawn, spawn_unlinked, subject_owner,
+  trap_exits,
 }
 import gleam/function.{identity}
 import gleam/json.{int, string}
@@ -463,6 +464,31 @@ pub fn tests() -> TestSuite {
         )
       },
     ),
+    it("stop a tool that traps exits when its caller disappears", fn() {
+      // Act
+      let actual = stop_trapping_worker()
+      // Assert
+      actual
+      |> should
+      |> be_equal(Killed)
+      |> or_fail_with(
+        "Expected caller loss to stop a worker even when it handles linked exits",
+      )
+    }),
+    it(
+      "stop a trapping sibling after caller loss during a journal commit",
+      fn() {
+        // Act
+        let actual = stop_after_commit()
+        // Assert
+        actual
+        |> should
+        |> be_equal(Killed)
+        |> or_fail_with(
+          "Expected active reads to stop before another worker starts",
+        )
+      },
+    ),
     it("stop an active worker when its batch caller exits", fn() {
       // Act
       let actual = stop_owner()
@@ -617,7 +643,10 @@ fn invoke(
 ) -> Result(ToolOutput, ToolFailure) {
   let assert True = value == bound.call_id
   send(service.trace, Invoked(value))
-  wait_for_release(value, service.gates)
+  case value {
+    "trapping" -> wait_for_exit(service.gates)
+    _ -> wait_for_release(value, service.gates)
+  }
   reply(value)
 }
 
@@ -782,3 +811,73 @@ fn count_after_exit() {
 
 @external(erlang, "dream_agent_batch_fixture", "count_starts")
 fn count_starts(coordinator: Pid, release: fn() -> Nil) -> Int
+
+fn wait_for_exit(gates: Option(Subject(#(String, Subject(Nil))))) {
+  let assert Some(gate) = gates
+  trap_exits(True)
+  let selector = new_selector() |> select_trapped_exits(identity)
+  send(gate, #("trapping", new_subject()))
+  let _exit = selector_receive_forever(selector)
+  Nil
+}
+
+fn stop_trapping_worker() {
+  let gates = new_subject()
+  let trace = new_subject()
+  let owner =
+    spawn_unlinked(fn() {
+      tool_batch(
+        batch([read("trapping")]),
+        controls(trace),
+        Service(trace, Some(gates)),
+        read_capacity: 1,
+      )
+    })
+  let assert #("trapping", gate) = receive_forever(gates)
+  let assert Ok(worker) = subject_owner(gate)
+  let selector =
+    new_selector() |> select_specific_monitor(monitor(worker), identity)
+  kill(owner)
+  let assert ProcessDown(_, _, reason) = selector_receive_forever(selector)
+  reason
+}
+
+fn stop_after_commit() {
+  let gates = new_subject()
+  let trace = new_subject()
+  let blocked = new_subject()
+  let owner =
+    spawn_unlinked(fn() {
+      let settings =
+        Controls(..controls(trace), store: fn(_) {
+          let release = new_subject()
+          send(blocked, release)
+          receive_forever(release)
+          Ok(Nil)
+        })
+      tool_batch(
+        batch([read("trapping"), read("saving"), read("queued")]),
+        settings,
+        Service(trace, Some(gates)),
+        read_capacity: 2,
+      )
+    })
+  let #(first, left) = receive_forever(gates)
+  let #(_, right) = receive_forever(gates)
+  let #(trapping, saving) = case first {
+    "trapping" -> #(left, right)
+    _ -> #(right, left)
+  }
+  let assert Ok(worker) = subject_owner(trapping)
+  let selector =
+    new_selector() |> select_specific_monitor(monitor(worker), identity)
+  send(saving, Nil)
+  let gate = receive_forever(blocked)
+  let owner_selector =
+    new_selector() |> select_specific_monitor(monitor(owner), identity)
+  kill(owner)
+  let assert ProcessDown(_, _, _) = selector_receive_forever(owner_selector)
+  send(gate, Nil)
+  let assert ProcessDown(_, _, reason) = selector_receive_forever(selector)
+  reason
+}

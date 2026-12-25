@@ -38,7 +38,7 @@ advance(Batch, [{Read, Job} | Rest], Index, Active, Done, ready)
     %% Store may have blocked while the caller exited. Its DOWN message
     %% can still be queued when another slot becomes available.
     case is_process_alive(Batch#batch.caller) of
-        false -> exit(owner_down);
+        false -> stop_workers(Active);
         true -> ok
     end,
     Pid = spawn_link(?MODULE, execute,
@@ -48,7 +48,7 @@ advance(Batch, [{Read, Job} | Rest], Index, Active, Done, ready)
 advance(Batch, Jobs, Index, Active, Done, Mode) ->
     #batch{owner = Owner, token = Token, store = Store, context = Context} = Batch,
     {Worker, Outcome} = receive
-        {'DOWN', Owner, process, _, _} -> exit(owner_down);
+        {'DOWN', Owner, process, _, _} -> stop_workers(Active);
         {Token, Pid, Value} when is_map_key(Pid, Active) -> {Pid, {ok, Value}};
         {'EXIT', Pid, Reason} when is_map_key(Pid, Active) -> {Pid, {error, Reason}}
     end,
@@ -56,6 +56,15 @@ advance(Batch, Jobs, Index, Active, Done, Mode) ->
     {Continue, Record} = Store(Job, Outcome, Context),
     Next = case Continue andalso Mode =/= held of true -> ready; false -> held end,
     advance(Batch, Jobs, Index, Running, Done#{Position => Record}, Next).
+
+%% A handler may trap linked exits. Stop the active batch workers directly
+%% before exiting. A remote effect may already need reconciliation.
+stop_workers(Active) ->
+    lists:foreach(fun stop_worker/1, maps:keys(Active)),
+    exit(owner_down).
+
+stop_worker(Pid) ->
+    exit(Pid, kill).
 
 execute(Parent, Token, Execute, Job, Context) ->
     Value = Execute(Job, Context),
