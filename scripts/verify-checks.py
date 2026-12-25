@@ -389,6 +389,12 @@ def main():
                           ["Type mismatch", "AgentBinding", "Agent"],
                           "import dream_agent/workflow.{type Workflow, run_agent_step}\n"
                           "import dream_agent/config.{type Definition}")
+        expect_type_error(copy, "a revision verdict incompatible with the writer",
+                          'fn(flow: Workflow(Nil), codecs: Definition(String, String), review: ReviewRecord(String, Int)) { '
+                          'run_revision_step(flow, key: "writer", writer: helper, definition: codecs, review: review) }',
+                          ["Type mismatch", "String", "Int"],
+                          "import dream_agent/workflow.{type Workflow, type ReviewRecord, run_revision_step}\n"
+                          "import dream_agent/config.{type Definition}")
         expect_type_error(copy, "incompatible inputs for a parallel workflow",
                           'fn(flow: Workflow(Nil), codecs: Definition(String, String)) { '
                           'run_parallel_steps(flow, key: "research", agent: helper, definition: codecs, inputs: [4]) }',

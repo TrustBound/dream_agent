@@ -59,16 +59,17 @@ import dream_agent/turn.{
 import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
   type FeedbackReceipt, type Invocation, type Plan, type Progress, type Report,
-  type ReviewRound, type Snapshot, type StepFact, type StepJournal, type StepKey,
-  type StepPlan, type StepSnapshot, type ToolAction, type Work, type Workflow,
-  type Writer, AcceptedDraft, AwaitingRevision, Begin, BranchReport, Continue,
-  Delay, DraftAccepted, FeedbackPending, FeedbackReceipt, InvokeTool,
-  ObservedRandom, ObservedTime, Parallel, Plan, QuestionAnswered, QuestionFor,
-  QuestionOpen, ReadRandom, ReadTime, Recorded, Report, ReturnFeedback,
-  ReviewRecord, ReviewRound, Reviewing, Routed, Runner, Single, Snapshot, Stage,
+  type ReviewRecord, type ReviewRound, type Snapshot, type StepFact,
+  type StepJournal, type StepKey, type StepPlan, type StepSnapshot,
+  type ToolAction, type Work, type Workflow, type Writer, AcceptedDraft,
+  AwaitingRevision, Begin, BranchReport, Continue, Delay, DraftAccepted,
+  FeedbackPending, FeedbackReceipt, InvokeTool, ObservedRandom, ObservedTime,
+  Parallel, Plan, QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom,
+  ReadTime, Recorded, Report, ReturnFeedback, ReviewRecord, ReviewRound,
+  Reviewing, Revising, Revision, Routed, Runner, Single, Snapshot, Stage,
   Started, StepDone, StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot,
   TimerDue, TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, Writer,
-  run_step,
+  run_review_step, run_step,
 }
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -100,6 +101,7 @@ import snippets/research_reports.{research_reports}
 import snippets/review_delivery.{review_delivery}
 import snippets/review_history.{review_history}
 import snippets/review_round.{review_round}
+import snippets/revision_step.{revision_step}
 import snippets/routed_stage.{routed_stage}
 import snippets/run_research.{run_research}
 import snippets/run_review.{run_review}
@@ -2710,6 +2712,401 @@ pub fn tests() -> TestSuite {
       |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
       |> or_fail_with("Expected to reject reversed feedback positions")
     }),
+    it("start the original writer from admitted feedback", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let events = new_subject()
+      let response = report(RunId(max), "updated")
+      let flow =
+        script(
+          snapshot(plan, [Unstarted]),
+          snapshot(plan, [answer(RunId(max), "updated")]),
+          events,
+        )
+        |> with_report(response)
+      let assert Some(receipt) = record.receipt
+      let call =
+        Begin(
+          plan.step,
+          Revising(receipt),
+          StoredInput(child_pin(), encode("cite evidence")),
+        )
+      // Act
+      let actual =
+        observe(revision_step(flow, binding(), definition(), record), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Ok(Revision(Writer(..record.round.writer, run: RunId(max)), "updated")),
+          [Loaded(plan), Saved(call, response), Loaded(plan)],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to start the original writer from admitted feedback",
+      )
+    }),
+    it("resume the exact interrupted revision child", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let events = new_subject()
+      let response = report(RunId(max), "updated")
+      let flow =
+        script(
+          snapshot(plan, [Started(RunId(max))]),
+          snapshot(plan, [answer(RunId(max), "updated")]),
+          events,
+        )
+        |> with_report(response)
+      let assert Some(receipt) = record.receipt
+      let call =
+        Continue(
+          plan.step,
+          Revising(receipt),
+          StoredInput(child_pin(), encode("cite evidence")),
+          RunId(max),
+        )
+      // Act
+      let actual =
+        observe(revision_step(flow, binding(), definition(), record), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Ok(Revision(Writer(..record.round.writer, run: RunId(max)), "updated")),
+          [Loaded(plan), Saved(call, response), Loaded(plan)],
+        ),
+      )
+      |> or_fail_with("Expected to resume the exact interrupted revision child")
+    }),
+    it("recover a revised draft without another writer call", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let flow = replay(snapshot(plan, [answer(RunId(max), "updated")]))
+      // Act
+      let actual = revision_step(flow, binding(), definition(), record)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(Revision(Writer(..record.round.writer, run: RunId(max)), "updated")),
+      )
+      |> or_fail_with(
+        "Expected to recover a revised draft without another writer call",
+      )
+    }),
+    it("reject a revision reusing the reviewer", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let flow =
+        replay(snapshot(plan, [answer(record.round.reviewer, "updated")]))
+      // Act
+      let actual = revision_step(flow, binding(), definition(), record)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("writer/round-2"))))
+      |> or_fail_with("Expected to reject a revision reusing the reviewer")
+    }),
+    it("refuse to resume the original writer run", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let flow = replay(snapshot(plan, [Started(record.round.writer.run)]))
+      // Act
+      let actual = revision_step(flow, binding(), definition(), record)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("writer/round-2"))))
+      |> or_fail_with("Expected to refuse to resume the original writer run")
+    }),
+    it("preserve a missing revision result", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let flow = replay(snapshot(plan, [Recorded(RunId(max), Removed)]))
+      // Act
+      let actual = revision_step(flow, binding(), definition(), record)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowResultMissing("writer/round-2"))))
+      |> or_fail_with("Expected to preserve a missing revision result")
+    }),
+    it("propagate a committed revision failure", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let flow =
+        replay(
+          snapshot(plan, [Recorded(RunId(max), Available(Error(failure())))]),
+        )
+      // Act
+      let actual = revision_step(flow, binding(), definition(), record)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure()))
+      |> or_fail_with("Expected to propagate a committed revision failure")
+    }),
+    it("refuse a live writer report reusing the reviewer", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let initial = snapshot(plan, [Unstarted])
+      let flow =
+        script(initial, initial, new_subject())
+        |> with_report(report(record.round.reviewer, "updated"))
+      // Act
+      let actual = revision_step(flow, binding(), definition(), record)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("writer/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse a live writer report reusing the reviewer",
+      )
+    }),
+    it("require current access for a recorded draft", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let saved = snapshot(plan, [answer(RunId(max), "updated")])
+      let flow = replay(Snapshot(..saved, access: AccessDenied))
+      // Act
+      let actual = revision_step(flow, binding(), definition(), record)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem(WorkflowUnavailable("writer/round-2", AccessDenied))),
+      )
+      |> or_fail_with("Expected to require current access for a recorded draft")
+    }),
+    it("reject a revision without feedback admission", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let flow = replay(snapshot(plan, [Unstarted]))
+      // Act
+      let actual =
+        revision_step(
+          flow,
+          binding(),
+          definition(),
+          ReviewRecord(record.round, None),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-1"))))
+      |> or_fail_with(
+        "Expected to reject a revision without feedback admission",
+      )
+    }),
+    it("refuse to revise an accepted draft", fn() {
+      // Arrange
+      let flow = replay(snapshot(revision_plan(), [Unstarted]))
+      // Act
+      let actual =
+        revision_step(
+          flow,
+          binding(),
+          definition(),
+          ReviewRecord(saved_review("answer"), None),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-1"))))
+      |> or_fail_with("Expected to refuse to revise an accepted draft")
+    }),
+    it("refuse another writer binding for a revision", fn() {
+      // Arrange
+      let round = saved_review("cite evidence")
+      let record = ReviewRecord(round, Some(saved_feedback(round)))
+      let flow = replay(snapshot(revision_plan(), [Unstarted]))
+      // Act
+      let actual = revision_step(flow, binding(), definition(), record)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("writer/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse another writer binding for a revision",
+      )
+    }),
+    it("reject a different parent on revision", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let flow = replay(snapshot(plan, [Unstarted]))
+      let round =
+        ReviewRound(
+          ..record.round,
+          step: StepKey(..record.round.step, run: RunId(namespace_url)),
+        )
+      // Act
+      let actual =
+        revision_step(
+          flow,
+          binding(),
+          definition(),
+          ReviewRecord(round, Some(saved_feedback(round))),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("writer/round-2"))))
+      |> or_fail_with("Expected to reject a different parent on revision")
+    }),
+    it("reject a different workflow version on revision", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let flow = replay(snapshot(plan, [Unstarted]))
+      let round =
+        ReviewRound(
+          ..record.round,
+          step: StepKey(..record.round.step, workflow: child_pin()),
+        )
+      // Act
+      let actual =
+        revision_step(
+          flow,
+          binding(),
+          definition(),
+          ReviewRecord(round, Some(saved_feedback(round))),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("writer/round-2"))))
+      |> or_fail_with(
+        "Expected to reject a different workflow version on revision",
+      )
+    }),
+    it("reject the original review key on revision", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let flow = replay(snapshot(plan, [Unstarted]))
+      let round = ReviewRound(..record.round, step: plan.step)
+      // Act
+      let actual =
+        revision_step(
+          flow,
+          binding(),
+          definition(),
+          ReviewRecord(round, Some(saved_feedback(round))),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("writer/round-2"))))
+      |> or_fail_with("Expected to reject the original review key on revision")
+    }),
+    it("refuse an altered admission on revision replay", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let flow = replay(snapshot(plan, [Unstarted]))
+      let assert Some(receipt) = record.receipt
+      // Act
+      let actual =
+        revision_step(
+          flow,
+          binding(),
+          definition(),
+          ReviewRecord(
+            record.round,
+            Some(FeedbackReceipt(..receipt, accepted_position: 3)),
+          ),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("writer/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse an altered admission on revision replay",
+      )
+    }),
+    it("refuse changed feedback on revision replay", fn() {
+      // Arrange
+      let record = committed_review()
+      let plan = revision_plan()
+      let flow = replay(snapshot(plan, [Unstarted]))
+      // Act
+      let actual =
+        revision_step(
+          flow,
+          binding(),
+          definition(),
+          ReviewRecord(
+            ReviewRound(..record.round, verdict: "changed"),
+            record.receipt,
+          ),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("writer/round-2"))))
+      |> or_fail_with("Expected to refuse changed feedback on revision replay")
+    }),
+    it("recover a rejected review through a revised draft and acceptance", fn() {
+      // Arrange
+      let original = Writer(..writer(), pin: child_pin())
+      let first =
+        Plan(step("review/round-1"), child_pin(), [
+          #(Reviewing(original), encode("draft")),
+        ])
+      let assert Ok(round) =
+        review_round(
+          replay(
+            snapshot(first, [answer(RunId(namespace_oid), "cite evidence")]),
+          ),
+          binding(),
+          definition(),
+          original,
+          "draft",
+          is_accepted,
+        )
+      let assert Ok(admission) =
+        review_delivery(round, fn(rejected) { Ok(saved_feedback(rejected)) })
+      let entry = ReviewRecord(round, admission)
+      let flow =
+        replay(snapshot(revision_plan(), [answer(RunId(max), "updated")]))
+      let assert Ok(revision) =
+        revision_step(flow, binding(), definition(), entry)
+      let next =
+        Plan(step("review/round-2"), child_pin(), [
+          #(Reviewing(revision.writer), encode(revision.draft)),
+        ])
+      let assert Ok(accepted) =
+        run_review_step(
+          replay(snapshot(next, [answer(RunId(namespace_url), "answer")])),
+          key: "review/round-2",
+          reviewer: binding(),
+          definition: definition(),
+          writer: revision.writer,
+          draft: revision.draft,
+          accepted: is_accepted,
+        )
+      // Act
+      let actual = review_history(entry, [ReviewRecord(accepted, None)])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AcceptedDraft("updated")))
+      |> or_fail_with("Expected the revised draft without a second dispatch")
+    }),
     it("retain the reviewed draft and verdict after acceptance", fn() {
       // Arrange
       let plan = review_plan()
@@ -4078,4 +4475,19 @@ fn rejected_revision() -> ReviewRound(String, String) {
   let source = InputSource("workflow_review", uuid_to_string(namespace_url))
   let key = InputKey("studio", revision.writer.session, source)
   ReviewRound(..revision, verdict: "more evidence", action: ReturnFeedback(key))
+}
+
+fn committed_review() -> ReviewRecord(String, String) {
+  let original = saved_review("cite evidence")
+  let writer = Writer(..original.writer, pin: child_pin())
+  let round = ReviewRound(..original, writer: writer)
+  ReviewRecord(round, Some(saved_feedback(round)))
+}
+
+fn revision_plan() -> Plan {
+  let record = committed_review()
+  let assert Some(receipt) = record.receipt
+  Plan(step("writer/round-2"), child_pin(), [
+    #(Revising(receipt), encode(record.round.verdict)),
+  ])
 }

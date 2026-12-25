@@ -4988,6 +4988,29 @@ pub fn review_history(
 }
 ```
 
+Use `run_revision_step` for a writer that accepts the reviewer's verdict type. Verify the whole history first and apply the harness's round policy. Supply the rejected round and its committed receipt as a `ReviewRecord`. Handle `Revising(receipt)` through migration 55 in the trusted runner. Resolve the exact input and authority under lock before dispatch. Resume the recorded child on interruption. Pass the returned writer and draft to the next review only when policy allows it.
+
+### Recover a writer revision from committed feedback <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/revision_step.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/workflow.{
+  type ReviewRecord, type Revision, type Workflow, run_revision_step,
+}
+import dream_errors.{type Error}
+
+pub fn revision_step(
+  flow: Workflow(services),
+  writer: AgentBinding(services, verdict, draft),
+  definition: Definition(verdict, draft),
+  review: ReviewRecord(draft, verdict),
+) -> Result(Revision(draft), Error(AgentError)) {
+  run_revision_step(flow, key: "writer/round-2", writer:, definition:, review:)
+}
+```
+
 ### Derive separate group and child journal keys <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_keys.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
