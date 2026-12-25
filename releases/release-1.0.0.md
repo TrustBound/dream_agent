@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Before publishing, run `make check-registration`. It verifies that the installed Dream Standards rules flag both a self-dependency and an unshared public error for this package. Missing registration fails this separate check. Normal development uses `make check`.
+
 - Install migration 53 for ordered topic publication. Grant delivery writers access to the new source records before session binding.
 - Install migration 52 and grant history writes and reads to recover the first requested committed transition across hosts.
 - Reconstruct an interrupted tool batch with `create_interrupted_reply` while retaining uncertainty about dispatched actions. Check caller liveness before starting another queued tool.
