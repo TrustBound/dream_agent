@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Install migration 44 to claim released or expired run trees with a fresh ownership generation.
 - Read live run counts by registered agent and worker peaks under current operator authority.
 - Install migration 43 to serialize publication decisions and save messages, deliveries and wake-ups atomically.
 - Offer a fork tool that runs a task on a separately admitted branch of permitted history.

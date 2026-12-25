@@ -1040,6 +1040,19 @@ def check_publication_race(psql, env, support):
     compete_for_work(psql, env, connection, first, second)
 
 
+def check_claim_race(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+    """
+    # The renewal contention fixture left this tree expired at generation three.
+    first = "BEGIN; SELECT (agent_claim_tree('red',pg_temp.id(9000),pg_temp.id(9022),9007199254740993)).generation=4;"
+    second = """
+        SELECT pg_temp.reject($q$SELECT agent_claim_tree('red',pg_temp.id(9000),pg_temp.id(9023),1)$q$,'55000');
+    """
+    compete_for_work(psql, env, connection, first, second)
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1105,6 +1118,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_live_evaluation.sql").read_text())
     check_publication_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_atomic_publication.sql").read_text())
+    check_claim_race(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_claim_tree.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
