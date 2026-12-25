@@ -10,6 +10,8 @@
 
 ### Added
 
+- Narrow a skill’s tools to offered bindings by stable tool reference.
+
 - Verify macOS Seatbelt workspace permissions through Erlang ports.
 
 - Bind masked credentials to an authorized host and keep private values out of proxy results.

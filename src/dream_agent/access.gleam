@@ -14,8 +14,9 @@ import dream_agent/identity.{
 import dream_agent/tool.{type Tool}
 import dream_agent/topic.{type Topic, Completion, Named, get_source}
 import dream_uuid.{type Uuid}
-import gleam/list.{map}
+import gleam/list.{filter, map}
 import gleam/option.{type Option, None, Some}
+import gleam/set.{type Set, contains}
 
 /// Store parameters for a single currently authorized reader. Both forms
 /// of access still require the reader to qualify for the item's audience.
@@ -319,6 +320,28 @@ pub fn audience_to_predicate(audience: AudienceAccess) -> StorePredicate {
   }
 }
 
+/// Resolve skill declarations to stable references through the trusted registry. Keep only the original offered bindings in their existing order. An empty set selects nothing. A selection grants no authority. Recheck the current actor and action at dispatch.
+///
+/// ### Narrow the tools offered to a skill <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/access.{type ToolBinding, type ToolRef, get_skill_tools}
+/// import gleam/set.{from_list}
+///
+/// pub fn skill_tools(
+///   offered: List(ToolBinding(services)),
+///   resolved: List(ToolRef),
+/// ) -> List(ToolBinding(services)) {
+///   get_skill_tools(offered, allowed: from_list(resolved))
+/// }
+/// ```
+pub fn get_skill_tools(
+  offered: List(ToolBinding(services)),
+  allowed allowed: Set(ToolRef),
+) -> List(ToolBinding(services)) {
+  filter(offered, is_selected(_, allowed))
+}
+
 fn reader_to_columns(reader: ReaderAccess) -> ReaderColumns {
   case reader {
     AllRows(actor) -> build_columns(actor, must_own: False)
@@ -338,4 +361,8 @@ fn build_columns(actor: Actor, must_own must_own: Bool) -> ReaderColumns {
     AsItself(_, organization, _) ->
       ReaderColumns(organization, None, [], must_own)
   }
+}
+
+fn is_selected(binding: ToolBinding(services), allowed: Set(ToolRef)) -> Bool {
+  contains(allowed, get_tool_ref(binding))
 }
