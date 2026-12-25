@@ -10,6 +10,8 @@
 
 ### Added
 
+- Settle verified late charges once across cancellation and takeover in migration 60.
+
 - Signal the prior worker version after acknowledged cancellation through `run_control`.
 
 - Verify cancellation, stale snapshot rejection and explicit resume across independent VMs and PostgreSQL connections.
