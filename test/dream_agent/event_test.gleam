@@ -7,7 +7,8 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/event.{
-  type AccessCheck, type Entry, type Update, AgentReported, AgentSpawned, Cursor,
+  type AccessCheck, type ContentRef, type ContentRow, type Entry, type Update,
+  AgentReported, AgentSpawned, ContentRef, ContentRow, ContentStore, Cursor,
   DecisionClosed, DeliverEntry, DraftDelta, Entry, EventId, EvidenceRecorded,
   FeedId, GoalAssessed, OpenFeed, RunFinished, RunStarted, RunWaiting,
   StepFinished, ToolInputDelta, ToolReport, create_checked_text,
@@ -20,6 +21,7 @@ import dream_agent/outcome.{
   FeedMismatch, HistoryDenied, ModelCallStep, SubscriberUnavailable, TextOutput,
   outcome_to_summary,
 }
+import dream_agent/replay.{Available, Removed}
 import dream_errors.{type Error}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
@@ -32,8 +34,9 @@ import gleam/erlang/process.{
   type Name, named_subject, new_name, new_subject, receive_forever, register,
   self, send, spawn, unregister,
 }
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import snippets/developer_diagnostics.{developer_diagnostics}
+import snippets/event_content.{read_content}
 import snippets/public_updates.{public_updates}
 import snippets/read_display.{read_display}
 import snippets/route_event.{route_event}
@@ -44,6 +47,242 @@ pub fn tests() -> TestSuite {
   let retired = new_name(prefix: "agent_retired")
   let replaced = new_name(prefix: "agent_replaced")
   describe("Scoped run events", [
+    it("read the authorized body", fn() {
+      // Arrange
+      let store =
+        ContentStore(
+          Ok(Some(ContentRow("sam", scoped_entry(), Available("safe")))),
+          resolve_row,
+        )
+
+      // Act
+      let actual = read_content(scoped_entry(), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Some(entry(Available("safe")))))
+      |> or_fail_with("Expected to read the authorized body")
+    }),
+
+    it("preserve placement after removal", fn() {
+      // Arrange
+      let store =
+        ContentStore(
+          Ok(Some(ContentRow("sam", scoped_entry(), Removed))),
+          resolve_row,
+        )
+
+      // Act
+      let actual = read_content(scoped_entry(), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Some(entry(Removed))))
+      |> or_fail_with("Expected to preserve placement after removal")
+    }),
+
+    it("distinguish an authorized miss", fn() {
+      // Arrange
+      let store = ContentStore(Ok(None), resolve_row)
+
+      // Act
+      let actual = read_content(scoped_entry(), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(None))
+      |> or_fail_with("Expected to distinguish an authorized miss")
+    }),
+
+    it("return the current access refusal", fn() {
+      // Arrange
+      let store = ContentStore(Error(denial()), resolve_row)
+
+      // Act
+      let actual = read_content(scoped_entry(), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(denial()))
+      |> or_fail_with("Expected to return the current access refusal")
+    }),
+
+    it("preserve a failed read", fn() {
+      // Arrange
+      let store = ContentStore(Error(unavailable()), resolve_row)
+
+      // Act
+      let actual = read_content(scoped_entry(), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(unavailable()))
+      |> or_fail_with("Expected to preserve a failed read")
+    }),
+
+    it("reject a foreign organization before storage", fn() {
+      // Arrange
+      let store = ContentStore(Ok(None), resolve_row)
+
+      // Act
+      let actual =
+        read_content(entry(ContentRef("blue", namespace_url)), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(content_denial()))
+      |> or_fail_with(
+        "Expected to reject a foreign organization before storage",
+      )
+    }),
+
+    it("withhold another reader’s content", fn() {
+      // Arrange
+      let store =
+        ContentStore(
+          Ok(Some(ContentRow("lee", scoped_entry(), Available("private")))),
+          resolve_row,
+        )
+
+      // Act
+      let actual = read_content(scoped_entry(), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(content_denial()))
+      |> or_fail_with("Expected to withhold another reader’s content")
+    }),
+
+    it("reject a substituted feed position", fn() {
+      // Arrange
+      let store =
+        ContentStore(
+          Ok(
+            Some(ContentRow(
+              "sam",
+              Entry(..scoped_entry(), cursor: Cursor(feed(), 8)),
+              Available("private"),
+            )),
+          ),
+          resolve_row,
+        )
+
+      // Act
+      let actual = read_content(scoped_entry(), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(content_denial()))
+      |> or_fail_with("Expected to reject a substituted feed position")
+    }),
+
+    it("reject a different event", fn() {
+      // Arrange
+      let store =
+        ContentStore(
+          Ok(
+            Some(ContentRow(
+              "sam",
+              Entry(..scoped_entry(), id: EventId(max)),
+              Available("private"),
+            )),
+          ),
+          resolve_row,
+        )
+
+      // Act
+      let actual = read_content(scoped_entry(), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(content_denial()))
+      |> or_fail_with("Expected to reject a different event")
+    }),
+
+    it("reject a different run", fn() {
+      // Arrange
+      let store =
+        ContentStore(
+          Ok(
+            Some(ContentRow(
+              "sam",
+              Entry(..scoped_entry(), run_id: RunId(max)),
+              Available("private"),
+            )),
+          ),
+          resolve_row,
+        )
+
+      // Act
+      let actual = read_content(scoped_entry(), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(content_denial()))
+      |> or_fail_with("Expected to reject a different run")
+    }),
+
+    it("reject a substituted payload", fn() {
+      // Arrange
+      let store =
+        ContentStore(
+          Ok(
+            Some(ContentRow(
+              "sam",
+              Entry(..scoped_entry(), payload: ContentRef("red", max)),
+              Available("private"),
+            )),
+          ),
+          resolve_row,
+        )
+
+      // Act
+      let actual = read_content(scoped_entry(), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(content_denial()))
+      |> or_fail_with("Expected to reject a substituted payload")
+    }),
+
+    it("reject a foreign returned reference", fn() {
+      // Arrange
+      let store =
+        ContentStore(
+          Ok(
+            Some(ContentRow(
+              "sam",
+              Entry(
+                ..scoped_entry(),
+                payload: ContentRef("blue", namespace_url),
+              ),
+              Available("private"),
+            )),
+          ),
+          resolve_row,
+        )
+
+      // Act
+      let actual = read_content(scoped_entry(), store, reader())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(content_denial()))
+      |> or_fail_with("Expected to reject a foreign returned reference")
+    }),
+
     it("keep equal local steps distinct in parent and child entries", fn() {
       // Arrange
       let payload = StepFinished(4, ModelCallStep)
@@ -592,4 +831,26 @@ fn replace_owner(name: Name(Entry(Update))) {
 fn create_release(text: String) -> Update {
   let assert Ok(update) = create_checked_text(agent(name: "display"), text)
   update
+}
+
+fn scoped_entry() {
+  entry(ContentRef("red", namespace_url))
+}
+
+fn resolve_row(
+  result: Result(Option(ContentRow(String)), Error(AgentError)),
+  person: Principal,
+  requested: Entry(ContentRef),
+) -> Result(Option(ContentRow(String)), Error(AgentError)) {
+  let assert True = person == reader()
+  let assert True = requested == scoped_entry()
+  result
+}
+
+fn content_denial() {
+  agent_error_to_dream_error(AgentError(
+    None,
+    None,
+    HistoryDenied("Content access denied"),
+  ))
 }

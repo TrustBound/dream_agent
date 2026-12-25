@@ -7353,3 +7353,26 @@ pub fn attributed_writer(
 Pass checked content and the authenticated stand-in actor to the projection. HTTP and agent-to-agent adapters carry the AI mark, responsible agent and scoped person identity together. The application controls the display and resolves names for authorized recipients. Keep roles, grant IDs and private helper paths out of the response.
 
 Supply the adapted writer to `create_publisher` and use `save_publication`. Verify live consent and publisher rights in the trusted write transaction. Store the attribution with the message identity, separate from the removable body. Keep the original attribution when recognizing a duplicate.
+
+### Read a private event body under current authority <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/event_content.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/event.{
+  type ContentRef, type ContentStore, type Entry, load_content,
+}
+import dream_agent/replay.{type Content}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn read_content(
+  entry: Entry(ContentRef),
+  store: ContentStore(connection, value),
+  reader: Principal,
+) -> Result(Option(Entry(Content(value))), Error(AgentError)) {
+  load_content(entry, store, by: reader)
+}
+```
+
+Keep only a scoped reference in durable metadata. Authenticate the principal and check the audience, visibility and every source in the store query. For a forbidden reader, return a denial independent of whether the event exists. An authorized miss is `Ok(None)`. A confirmed removal returns the original event with `Removed`. Treat unexplained missing bytes as a store failure. Recheck public text before delivery.
