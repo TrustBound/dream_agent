@@ -1946,6 +1946,7 @@ def check_schema(psql, env):
                    input=support + (ROOT / "test/sql/reload_work_receipts.sql").read_text(),
                    text=True, env=env, check=True)
     check_lost_claim(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_claimed_work.sql").read_text())
     switches = support + (ROOT / "test/sql/model_switch_support.sql").read_text()
     check_fallback_takeover(psql, env, switches, execute)
     execute(support + (ROOT / "test/sql/reload_mcp_credentials.sql").read_text())

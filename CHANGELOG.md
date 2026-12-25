@@ -12,6 +12,8 @@
 
 ### Added
 
+- Recheck the committed work receipt under the current reservation, worker generation, run version and wake-up lock before dispatch.
+
 - Separate private bytes from scoped permanent identities and source links. Record explicit content removal atomically with migration 66.
 
 - Store planned organization ticks and commit each authorized publication once across competing workers with migration 65.
