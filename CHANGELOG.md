@@ -12,6 +12,8 @@
 
 ### Added
 
+- Preserve goal versions, run contributions, evaluator attribution and independent requirement results in migration 72.
+
 - Resolve approval details from immutable decision snapshots and reviewed versions in migration 71.
 
 - Deduplicate action observations by organization, source and observation identity across attempts in migration 70.

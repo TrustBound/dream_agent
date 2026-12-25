@@ -7424,3 +7424,11 @@ The same observation returns its first evidence reference even when another run 
 Apply migration 71. After checking current access, use `agent_load_approval_history` with the organization and decision ID. Each position returns its recorded fact and the requested and effective details references. A refused submission may name a previous revision. Resolve its requested details only when that revision was recorded for the reviewed version of this decision. An unverified request and a legacy record without a snapshot supply no such binding.
 
 Authorize each content read separately. Keep the original revision and refusal visible to authorized readers after content removal. Never transfer authority to the replacement action by reading a historical approval.
+
+## Save a judgment across runs
+
+Apply migration 72. In one transaction save the scoped goal version with its owner, evaluator and requirements. Link each contributing run to that version using its original goal reference. Keep each session and journal independent.
+
+Authenticate the evaluator and check the scope and provenance of each evidence reference. Evidence can come from an authorized external source. Save a new assessment, its contributing run links and its requirement results in one transaction. Store the basis separately from the evidence for the whole goal and each requirement. A later assessment gets its own identity. Preserve the earlier judgment for historical reads.
+
+An unchecked requirement remains `NotAssessed`. A checked requirement with inconclusive evidence is `Unknown`. The evaluator supplies the overall judgment independently of execution status.
