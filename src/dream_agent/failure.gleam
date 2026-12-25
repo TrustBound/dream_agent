@@ -42,6 +42,16 @@ pub type SandboxFailure {
 
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
+  /// Protected resource metadata names a different resource.
+  AuthorizationResourceChanged
+  /// The selected issuer is absent from the resource metadata.
+  AuthorizationIssuerUnlisted
+  /// The authorization issuer changed.
+  AuthorizationIssuerChanged
+  /// The advertised authorization issuer is missing.
+  AuthorizationIssuerMissing
+  /// The sign-in binding changed.
+  AuthorizationBindingChanged
   /// The subprocess closed stdout with an unfinished JSON-RPC line.
   UnfinishedLine
   /// The request-scoped exchange ended before a final reply.

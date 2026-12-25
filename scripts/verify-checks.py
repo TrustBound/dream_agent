@@ -72,6 +72,10 @@ def main():
         expect_failure(copy, "a stale example", "README.md:")
         readme.write_text(original)
 
+        expect_type_error(copy, "an unchecked binding submitted as a pending sign-in",
+                          'fn(binding: Binding, callback: Callback) { validate_callback(binding, callback) }',
+                          ["Type mismatch", "Pending", "Binding"],
+                          "import dream_agent/oauth.{type Binding, type Callback, validate_callback}")
         expect_type_error(copy, "an unchecked turn substituted for a checked turn",
                           'get_checked_plan(create_state(definition, input: "test", reference: "turn"))',
                           ["Type mismatch", "CheckedTurn", "State"],

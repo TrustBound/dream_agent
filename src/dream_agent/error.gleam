@@ -1,25 +1,27 @@
 //// Public failure context. Keep private causes out of display text.
 
 import dream_agent/failure.{
-  type ProviderFailure, BackendCrashed, BackendUnavailable, CleanupFailed,
-  ConnectionFailed, ConnectionLost, CorrelationChanged, DestinationNotWritten,
-  DiscoveryConflict, DuplicateAgentName, DuplicateProvider,
-  DuplicateReviewSchedule, ExposedProbe, FolderNotRead, FutureMigration,
-  HiddenProbe, InactivePolicy, InterfaceUnavailable, InvalidCopyCommand,
-  InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
-  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidPacket,
-  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
-  InvalidRemoteValue, InvalidRequest, InvalidRestartCount, InvalidRestartPeriod,
-  InvalidTokenMeasurement, InvalidTokenThreshold, MissingExecution,
-  MissingRemoteReply, OperationDenied, OperationFailed, Overloaded,
-  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
-  RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure, RemoteFailure,
-  RemoteJobChanged, RemoteProtocolFailure, RemoteRestrictionsChanged,
-  RemoteScopeChanged, RemoteSetupFailed, RepeatedMember, ReusedRequest,
-  SandboxInterrupted, SandboxMismatch, ScriptExhausted, ScriptStopped,
-  SourceNotRead, StateMismatch, TaskChanged, TimestampInUse,
-  UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine, UnmatchedResponse,
-  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  type ProviderFailure, AuthorizationBindingChanged, AuthorizationIssuerChanged,
+  AuthorizationIssuerMissing, AuthorizationIssuerUnlisted,
+  AuthorizationResourceChanged, BackendCrashed, BackendUnavailable,
+  CleanupFailed, ConnectionFailed, ConnectionLost, CorrelationChanged,
+  DestinationNotWritten, DiscoveryConflict, DuplicateAgentName,
+  DuplicateProvider, DuplicateReviewSchedule, ExposedProbe, FolderNotRead,
+  FutureMigration, HiddenProbe, InactivePolicy, InterfaceUnavailable,
+  InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
+  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
+  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
+  InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
+  InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
+  InvalidTokenThreshold, MissingExecution, MissingRemoteReply, OperationDenied,
+  OperationFailed, Overloaded, PackageNotFound, PostFailed, PostInterrupted,
+  ProviderMismatch, RejectedPost, RemoteAttemptChanged, RemoteDisconnected,
+  RemoteEventFailure, RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
+  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
+  RepeatedMember, ReusedRequest, SandboxInterrupted, SandboxMismatch,
+  ScriptExhausted, ScriptStopped, SourceNotRead, StateMismatch, TaskChanged,
+  TimestampInUse, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
+  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
   WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
@@ -123,6 +125,16 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Unexpected remote reply", error)
     RemoteAgentFailed(MissingRemoteReply) ->
       Unavailable("Remote reply missing", error)
+    McpFailed(_, AuthorizationResourceChanged) ->
+      Invalid("Protected resource metadata names a different resource", error)
+    McpFailed(_, AuthorizationIssuerUnlisted) ->
+      Invalid("The selected issuer is absent from the resource metadata", error)
+    McpFailed(_, AuthorizationIssuerChanged) ->
+      Invalid("The authorization issuer changed", error)
+    McpFailed(_, AuthorizationIssuerMissing) ->
+      Invalid("The advertised authorization issuer is missing", error)
+    McpFailed(_, AuthorizationBindingChanged) ->
+      Invalid("The sign-in binding changed", error)
     McpFailed(_, UnfinishedLine) -> Invalid("Unfinished MCP line", error)
     McpFailed(_, PostInterrupted(_)) ->
       Unavailable("MCP exchange interrupted", error)

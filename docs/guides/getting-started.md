@@ -4650,6 +4650,35 @@ Close the session on disconnect. Pending callers observe `ConnectionLost` throug
 
 ## Discover the MCP protocol
 
+Before opening the browser, check the protected resource and authorization server documents against the trusted connection. Validate endpoint safety and metadata syntax separately. Bind the resulting pending value to a private single-use record. Keep state secrets, codes, PKCE verifiers and tokens out of these values and all model messages.
+
+Opening the URL does not complete sign-in. On a successful callback, verify the exact redirect and state, reject duplicate parameters and resolve the current account and connection independently. Pass the decoded issuer unchanged. A present issuer must match exactly. An omitted issuer fails when the authorization server advertised it. Use the checked binding for exchange only after atomically consuming the sign-in record. The adapter must complete PKCE and check the token response.
+
+### Check an MCP sign-in before exchanging the code <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_binding.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/oauth.{
+  type Binding, type Callback, type Metadata, type Pending, validate_callback,
+  validate_metadata,
+}
+import dream_errors.{type Error}
+
+pub fn check_discovery(
+  binding: Binding,
+  metadata: Metadata,
+) -> Result(Pending, Error(AgentError)) {
+  validate_metadata(binding, metadata)
+}
+
+pub fn check_return(
+  pending: Pending,
+  callback: Callback,
+) -> Result(Binding, Error(AgentError)) {
+  validate_callback(pending, callback)
+}
+```
+
 Install migration 58 for credential storage. Give a dedicated trusted adapter select, insert and delete on `agent_mcp_credentials` under a role subject to row security. Authenticate the account and authorize the connection before calling `agent_use_mcp_principal` with its organization and account inside each transaction. Keep this role and its SQL separate from the runtime and model tools.
 
 After validating the OAuth callback and token response, bind the grant to its verified issuer, intended resource, client ID, organization, account and granted scopes. Use `agent_mcp_scopes` for the case-sensitive scope set. Seal the token bundle with your application's authenticated encryption before insertion. Authenticate the entire binding and credential UUID as associated data and keep keys outside the database. Supply only sealed bytes to SQL. Keep secrets out of model input, events and logs.
