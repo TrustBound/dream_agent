@@ -1535,6 +1535,27 @@ Identify the envelope and its parts separately. Use `Original` for independent m
 
 Keep `get_entries` for transformations that need origins. Pass only `get_messages` to the model as conversation history. Check provider compatibility separately. Never attach a cached continuation on the strength of this read alone.
 
+When switching providers, supply the complete journal and freshly authorized destination settings, including instructions, tools, effort and cache scope. The fallback read replaces any supplied messages, clears continuation state and excludes private reasoning and provider blocks. Retain original evidence so an opaque summary is never the only record. The harness chooses when to switch and whether to dispatch after admission checks.
+
+### Rebuild input for a different provider <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/fallback_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{type Selection, load_fallback_request}
+import dream_agent/provider.{type ModelRequest}
+import dream_errors.{type Error}
+
+pub fn fallback_request(
+  journal: journal,
+  read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+  audience: AudienceAccess,
+  destination: ModelRequest,
+) -> Result(ModelRequest, Error(AgentError)) {
+  load_fallback_request(journal, read, for: audience, destination: destination)
+}
+```
+
 ### Read a fresh view for one model request <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/authorized_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
