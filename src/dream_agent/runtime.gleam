@@ -1,7 +1,7 @@
 //// Start and locate isolated, supervised runtimes on this node. Neither
 //// standalone agent steps nor user-defined control loops need these policies.
 
-import dream_access.{type AuditRecord, type Principal}
+import dream_access.{type AgentRef, type AuditRecord, type Principal}
 import dream_agent/access.{type Operation, Operate}
 import dream_agent/authorization.{
   type ManagedAuthority, type ManagedResult, Inactive, ManagedStore,
@@ -20,12 +20,13 @@ import dream_agent/identity.{type RunId}
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/migration.{validate_schema}
 import dream_agent/outcome.{
-  type Wait, ConfigInvalid, Finished, IsolationFailed, RunFinished,
+  type Wait, ConfigInvalid, Finished, IsolationFailed, ProviderTurn, RunFinished,
   RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed, WaitingForTask,
 }
 import dream_agent/protection.{type Secrets, remove_secrets}
 import dream_errors.{type Error, get_cause}
 import dream_uuid.{type Uuid}
+import gleam/dict.{type Dict, new as empty_dict, upsert}
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{
   type Down, type Monitor, type Name, type Pid, type Subject, Abnormal,
@@ -34,7 +35,11 @@ import gleam/erlang/process.{
   trap_exits,
 }
 import gleam/erlang/reference.{type Reference}
-import gleam/list.{map}
+import gleam/int.{max}
+import gleam/list.{fold, map, max as maximum}
+import gleam/option.{type Option, None, Some, from_result}
+import gleam/set.{type Set, contains, insert, new as empty_set}
+
 import gleam/otp/actor.{
   type StartError, type Started, InitExited, InitFailed, Started,
 }
@@ -46,7 +51,8 @@ import gleam/otp/supervision.{
   Supervisor, Worker,
 }
 import gleam/result.{map_error, try}
-import gleam/time/timestamp.{type Timestamp, system_time}
+import gleam/time/duration.{type Duration, compare}
+import gleam/time/timestamp.{type Timestamp, difference, system_time}
 
 /// Restart intensity for the runtime supervisor. This never retries a call.
 pub type RestartPolicy {
@@ -133,6 +139,18 @@ pub type LiveRun {
   )
 }
 
+/// Measurements for this runtime and organization. No free-form labels,
+/// conversation content, run identifiers or worker identifiers are exported.
+pub type LiveMetrics {
+  /// Count each run once even if several operations share it.
+  LiveMetrics(
+    runs: Dict(AgentRef, Int),
+    largest_memory_bytes: Option(Int),
+    longest_mailbox: Option(Int),
+    longest_provider_wait: Option(Duration),
+  )
+}
+
 /// Resolve the authenticated operator and record the decision in this transaction.
 pub type LiveAccess(transaction) {
   /// Load current membership and rules without taking roles from a caller.
@@ -169,8 +187,18 @@ pub type DrainStore(services, transaction) {
   )
 }
 
+type Observations {
+  Observations(at: Timestamp, seen: Set(RunId), metrics: LiveMetrics)
+}
+
 type Worker {
-  WorkerActivity(id: RunId, path: String, doing: Activity, since: Timestamp)
+  WorkerActivity(
+    id: RunId,
+    agent: AgentRef,
+    path: String,
+    doing: Activity,
+    since: Timestamp,
+  )
 }
 
 type View(services, transaction) {
@@ -418,6 +446,7 @@ pub fn run_with_activity(
   let activity =
     WorkerActivity(
       run.id,
+      run.pin.agent,
       remove_secrets(path, secrets),
       remove_activity_secrets(doing, secrets),
       system_time(),
@@ -504,6 +533,107 @@ pub fn get_live_runs(
   run_authorized(Operate, store, by: operator)
 }
 
+/// Read authorized aggregates at a caller-supplied observation time.
+///
+/// ### Read private worker measurements <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/live_snapshot.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/authorization.{type ManagedResult}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/runtime.{
+///   type LiveAccess, type LiveMetrics, type Runtime, get_live_metrics,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn sample_workers(
+///   runtime: Runtime(services),
+///   access: LiveAccess(transaction),
+///   operator: Principal,
+///   now: Timestamp,
+/// ) -> Result(ManagedResult(LiveMetrics), Error(AgentError)) {
+///   get_live_metrics(runtime, access, by: operator, at: now)
+/// }
+/// ```
+pub fn get_live_metrics(
+  runtime: Runtime(services),
+  access: LiveAccess(transaction),
+  by operator: Principal,
+  at now: Timestamp,
+) -> Result(ManagedResult(LiveMetrics), Error(AgentError)) {
+  let view = View(runtime, access)
+  let store =
+    ManagedStore(view, load_operator, save_operate_record, fn(scope, record) {
+      load_metrics(scope, record, now)
+    })
+  run_authorized(Operate, store, by: operator)
+}
+
+fn load_metrics(
+  view: View(s, t),
+  record: AuditRecord(Operation),
+  now: Timestamp,
+) -> Result(LiveMetrics, Error(AgentError)) {
+  use rows <- try(load_snapshots(view, record))
+  let start =
+    Observations(now, empty_set(), LiveMetrics(empty_dict(), None, None, None))
+  Ok(fold(rows, start, add_snapshot).metrics)
+}
+
+fn add_snapshot(state: Observations, row: Snapshot) -> Observations {
+  let #(worker, _, bytes, waiting, _) = row
+  let current = state.metrics
+  let runs = case contains(state.seen, worker.id) {
+    True -> current.runs
+    False -> upsert(current.runs, worker.agent, add_run)
+  }
+  let metrics =
+    LiveMetrics(
+      runs,
+      get_peak(current.largest_memory_bytes, bytes),
+      get_peak(current.longest_mailbox, waiting),
+      get_wait(current.longest_provider_wait, worker, state.at),
+    )
+  Observations(state.at, insert(state.seen, worker.id), metrics)
+}
+
+fn add_run(previous: Option(Int)) -> Int {
+  case previous {
+    None -> 1
+    Some(count) -> count + 1
+  }
+}
+
+fn get_peak(previous: Option(Int), current: Int) -> Option(Int) {
+  case previous {
+    None -> Some(current)
+    Some(value) -> Some(max(value, current))
+  }
+}
+
+fn get_wait(
+  previous: Option(Duration),
+  worker: Worker,
+  at: Timestamp,
+) -> Option(Duration) {
+  case worker.doing {
+    WaitingFor(ProviderTurn) ->
+      get_longest_wait(previous, difference(worker.since, at))
+    _ -> previous
+  }
+}
+
+fn get_longest_wait(
+  previous: Option(Duration),
+  elapsed: Duration,
+) -> Option(Duration) {
+  case previous {
+    None -> Some(elapsed)
+    Some(other) -> from_result(maximum([other, elapsed], compare))
+  }
+}
+
 fn require_unfinished(run: Run) -> Result(Nil, Error(AgentError)) {
   case run.status {
     Finished(outcome) -> Error(create_error(RunFinished(outcome)))
@@ -553,17 +683,22 @@ fn get_workers(
   view: View(services, transaction),
   record: AuditRecord(Operation),
 ) -> Result(List(LiveRun), Error(AgentError)) {
-  let runtime = view.runtime
-  use rows <- try(
-    get_snapshots(
-      runtime.scope,
-      runtime.group,
-      runtime.root,
-      record.action.organization,
-    )
-    |> map_error(handle_missing_runtime),
-  )
+  use rows <- try(load_snapshots(view, record))
   Ok(map(rows, build_live_run))
+}
+
+fn load_snapshots(
+  view: View(s, t),
+  record: AuditRecord(Operation),
+) -> Result(List(Snapshot), Error(AgentError)) {
+  let runtime = view.runtime
+  get_snapshots(
+    runtime.scope,
+    runtime.group,
+    runtime.root,
+    record.action.organization,
+  )
+  |> map_error(handle_missing_runtime)
 }
 
 fn build_live_run(snapshot: Snapshot) -> LiveRun {

@@ -8,6 +8,7 @@
 
 ### Added
 
+- Read live run counts by registered agent and worker peaks under current operator authority.
 - Install migration 43 to serialize publication decisions and save messages, deliveries and wake-ups atomically.
 - Offer a fork tool that runs a task on a separately admitted branch of permitted history.
 - Read signed Anthropic summary receipts and context edit observations with history provenance.
