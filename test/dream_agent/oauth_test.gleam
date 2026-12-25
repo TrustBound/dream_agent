@@ -15,9 +15,9 @@ import dream_agent/failure.{
 import dream_agent/oauth.{
   type AuthorizationCode, type Binding, type BrowserState, type Issuer,
   type Metadata, type Resource, AuthorizationCode, Binding, BrowserSessionId,
-  BrowserState, Callback, Challenge, ClientId, Discovery, Issuer, Metadata,
-  Resource, SignInAdapter, SignInId, StoredState, StoredVerifier, TokenChallenge,
-  TokenRequest,
+  BrowserState, Callback, Challenge, ClientId, CodeVerifier, Discovery, Issuer,
+  Metadata, Resource, SignInAdapter, SignInId, StoredState, StoredVerifier,
+  TokenChallenge, TokenRequest,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Failed, Invalid}
@@ -30,6 +30,7 @@ import gleam/dynamic/decode.{DecodeError}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/option.{type Option, None, Some}
 import snippets/browser_state.{check_browser}
+import snippets/oauth_authorization.{authorization_fields}
 import snippets/oauth_binding.{check_discovery, check_return}
 import snippets/oauth_challenges.{read_challenges}
 import snippets/oauth_discovery.{discover_sign_in}
@@ -56,6 +57,112 @@ type Behavior {
 
 pub fn tests() -> TestSuite {
   describe("MCP sign-in", [
+    it(
+      "match the RFC 7636 Appendix B challenge without exposing the verifier",
+      fn() {
+        // Arrange
+        let resource = Resource("https://tools.test/item")
+        let original =
+          Binding(
+            ..binding(),
+            client_id: ClientId("client"),
+            redirect_uri: "https://app.test/return",
+            resource:,
+          )
+        let assert Ok(pending) =
+          check_discovery(original, Metadata(..metadata(), resource:))
+        let verifier =
+          CodeVerifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+        let state = BrowserState("private")
+        // Act
+        let actual = authorization_fields(pending, state, verifier)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok([
+            #("response_type", "code"),
+            #("client_id", "client"),
+            #("redirect_uri", "https://app.test/return"),
+            #("resource", "https://tools.test/item"),
+            #("state", "private"),
+            #("code_challenge", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"),
+            #("code_challenge_method", "S256"),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected to match the RFC 7636 Appendix B challenge without exposing the verifier",
+        )
+      },
+    ),
+    it(
+      "preserve raw checked fields and derive the challenge for this verifier",
+      fn() {
+        // Arrange
+        let resource = Resource("https://tools.test/item?q=%2F")
+        let original =
+          Binding(
+            ..binding(),
+            client_id: ClientId("app +"),
+            redirect_uri: "https://app.test/cb?x=1&y=2",
+            resource:,
+          )
+        let assert Ok(pending) =
+          check_discovery(original, Metadata(..metadata(), resource:))
+        let verifier =
+          CodeVerifier("synthetic-verifier-for-a-private-browser-return_12345")
+        let state = BrowserState("a+b%3D")
+        // Act
+        let actual = authorization_fields(pending, state, verifier)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok([
+            #("response_type", "code"),
+            #("client_id", "app +"),
+            #("redirect_uri", "https://app.test/cb?x=1&y=2"),
+            #("resource", "https://tools.test/item?q=%2F"),
+            #("state", "a+b%3D"),
+            #("code_challenge", "3M8E-r_E-Nny9XM2gqSF31Zflx57EHNgI9sR9lubL1I"),
+            #("code_challenge_method", "S256"),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected to preserve raw checked fields and derive the challenge for this verifier",
+        )
+      },
+    ),
+    it("withhold authorization fields for absent browser state", fn() {
+      // Arrange
+      let resource = Resource("https://tools.test/item")
+      let original =
+        Binding(
+          ..binding(),
+          client_id: ClientId("client"),
+          redirect_uri: "https://app.test/return",
+          resource:,
+        )
+      let assert Ok(pending) =
+        check_discovery(original, Metadata(..metadata(), resource:))
+      let verifier = CodeVerifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+      let state = BrowserState("")
+      // Act
+      let actual = authorization_fields(pending, state, verifier)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Missing authorization state",
+          AgentError(None, None, McpFailed("catalog", MissingBrowserState)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to withhold authorization fields for absent browser state",
+      )
+    }),
+
     it("bind the public client and verifier to one token endpoint", fn() {
       // Arrange
       let original =
