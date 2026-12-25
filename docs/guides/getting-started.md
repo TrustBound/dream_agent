@@ -7376,3 +7376,9 @@ pub fn read_content(
 ```
 
 Keep only a scoped reference in durable metadata. Authenticate the principal and check the audience, visibility and every source in the store query. For a forbidden reader, return a denial independent of whether the event exists. An authorized miss is `Ok(None)`. A confirmed removal returns the original event with `Removed`. Treat unexplained missing bytes as a store failure. Recheck public text before delivery.
+
+### Preserve one intention across dispatch attempts
+
+With migration 68, use `agent_start_action_attempt` for a new tracked dispatch. After checking current permission, reviewed details, business preconditions and budget, supply the stable action reference, exact revision, scoped content reference and a new attempt ID. The database commits the journal start, dispatch and attempt relationship together. Earlier dispatches remain historical facts without invented attempt IDs.
+
+After uncertain execution, query status by the original action reference. A later attempt at the same intention retains that reference across provider calls and runs. A separate intentional refund has its own action reference even for an identical amount. Keep the attempt identity separate from provider call IDs and destination duplicate handling. The destination must independently check current business preconditions when applying the change.
