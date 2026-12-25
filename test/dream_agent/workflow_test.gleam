@@ -62,8 +62,8 @@ import dream_agent/workflow.{
   type Progress, type Report, type ReviewRecord, type ReviewRound, type Snapshot,
   type StepFact, type StepJournal, type StepKey, type StepPlan,
   type StepSnapshot, type ToolAction, type Work, type Workflow, type Writer,
-  AcceptedDraft, AwaitingRevision, Begin, BranchReport, Continue, Delay,
-  DraftAccepted, FeedbackPending, FeedbackReceipt, GroupStop, InvokeTool,
+  AcceptedDraft, Assigned, AwaitingRevision, Begin, BranchReport, Continue,
+  Delay, DraftAccepted, FeedbackPending, FeedbackReceipt, GroupStop, InvokeTool,
   ObservedRandom, ObservedTime, Parallel, Plan, QuestionAnswered, QuestionFor,
   QuestionOpen, ReadRandom, ReadTime, Recorded, Report, RequiredComplete,
   RequiredFailed, RequiredPending, ReturnFeedback, ReviewRecord, ReviewRound,
@@ -96,6 +96,7 @@ import gleam/time/timestamp.{from_unix_seconds}
 import snippets/adapter.{adapter}
 import snippets/advance_stage.{advance_stage}
 import snippets/draw_agent.{draw_agent}
+import snippets/drive_agents.{drive_agents}
 import snippets/drive_research.{drive_research}
 import snippets/order_form.{order_form}
 import snippets/registered.{text_definition}
@@ -2357,6 +2358,137 @@ pub fn tests() -> TestSuite {
         )
       },
     ),
+    it("resume only the unfinished agent with the original pin and slot", fn() {
+      // Arrange
+      let previous = answer(RunId(nil), "first")
+      let second = RunId(namespace_oid)
+      let events = new_subject()
+      let before = checks([previous, Started(second)])
+      let result = Ok(StoredOutput(check_pin(), encode("second")))
+      let after = checks([previous, Recorded(second, Available(result))])
+      let reply = Report(second, result)
+      let flow = team(script(before, after, events))
+      let call =
+        Continue(
+          step("checks"),
+          Assigned(1, check_pin()),
+          StoredInput(check_pin(), encode("draft")),
+          second,
+        )
+      let runner =
+        Runner(..flow.runner, run: fn(_, invocation) {
+          send(events, Ran(invocation))
+          Ok(reply)
+        })
+      // Act
+      let actual =
+        observe(
+          drive_agents(
+            Workflow(..flow, runner:),
+            checks_list(),
+            "draft",
+            unexpected_stop,
+          ),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(RequiredComplete(["first", "second"])), [
+          Loaded(before.plan),
+          Ran(call),
+          Saved(call, reply),
+          Loaded(after.plan),
+        ]),
+      )
+      |> or_fail_with(
+        "The second branch must resume under its own registered definition",
+      )
+    }),
+    it("reject reassignment of an existing slot before another dispatch", fn() {
+      // Arrange
+      let flow = team(replay(checks([Unstarted, Unstarted])))
+      // Act
+      let actual =
+        drive_agents(flow, reverse(checks_list()), "draft", unexpected_stop)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("checks"))))
+      |> or_fail_with("Agent order belongs to the plan")
+    }),
+    it(
+      "reject the second assigned agent before opening a journal if it is unregistered",
+      fn() {
+        // Arrange
+        let flow = Workflow(..ready(), load: fn(_, _) { panic })
+        // Act
+        let actual = drive_agents(flow, checks_list(), "draft", unexpected_stop)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(invalid_registration()))
+        |> or_fail_with("Check every binding first")
+      },
+    ),
+    it(
+      "reject a recorded output substituted from a sibling with a compatible type",
+      fn() {
+        // Arrange
+        let flow =
+          team(replay(checks([Unstarted, answer(RunId(nil), "wrong")])))
+        // Act
+        let actual = drive_agents(flow, checks_list(), "draft", unexpected_stop)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(invalid_registration()))
+        |> or_fail_with(
+          "A compatible type does not authorize a different producer",
+        )
+      },
+    ),
+    it("stop the active agent after a different agent failed", fn() {
+      // Arrange
+      let events = new_subject()
+      let failed = RunId(namespace_oid)
+      let running = RunId(nil)
+      let prior =
+        checks([Started(running), Recorded(failed, Available(Error(failure())))])
+      let flow = team(replay(prior))
+      let stop = fn(owner, change) {
+        send(events, Stopped(owner, change))
+        Ok(Nil)
+      }
+      // Act
+      let actual =
+        observe(drive_agents(flow, checks_list(), "draft", stop), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(RequiredFailed([#(failed, failure())], [running])), [
+          Stopped(parent(), GroupStop(prior.plan, [failed], [running])),
+        ]),
+      )
+      |> or_fail_with("Fence the group before another admission")
+    }),
+    it("recover an empty agent group against the parent workflow pin", fn() {
+      // Arrange
+      let flow =
+        replay(snapshot(Plan(step("checks"), parent().run.pin, []), []))
+      let agents: List(
+        #(AgentBinding(String, String, String), Definition(String, String)),
+      ) = []
+      // Act
+      let actual = drive_agents(flow, agents, "draft", unexpected_stop)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RequiredComplete([])))
+      |> or_fail_with("An empty plan is still journaled")
+    }),
     it("close a failed group before offering any work to the scheduler", fn() {
       // Arrange
       let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
@@ -5401,4 +5533,41 @@ fn checked_workflow(
 
 fn unexpected_stop(_: Parent, _: GroupStop) -> Reply {
   panic as "Unexpected cancellation"
+}
+
+fn check_pin() -> Pin {
+  Pin(create_agent_ref(namespace_oid), DefinitionVersion("quality-v2"))
+}
+
+fn checker() -> AgentBinding(String, String, String) {
+  agent(name: "quality")
+  |> model(Model("example", "local", ModelOptions([])))
+  |> create_binding(reference: check_pin().agent)
+}
+
+fn checks_list() {
+  [
+    #(binding(), definition()),
+    #(checker(), text_definition(check_pin().version)),
+  ]
+}
+
+fn checks(progress: List(Progress)) -> Snapshot {
+  snapshot(
+    Plan(step("checks"), parent().run.pin, [
+      #(Assigned(0, child_pin()), encode("draft")),
+      #(Assigned(1, check_pin()), encode("draft")),
+    ]),
+    progress,
+  )
+}
+
+fn team(flow: Workflow(String)) -> Workflow(String) {
+  let assert Ok(registry) =
+    create_config()
+    |> add_provider(adapter())
+    |> add_agent(binding(), definition: definition())
+    |> add_agent(checker(), definition: text_definition(check_pin().version))
+    |> validate_config
+  Workflow(..flow, registry:)
 }

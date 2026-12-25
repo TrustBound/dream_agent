@@ -5812,6 +5812,32 @@ pub fn drive_research(
 
 Call `run_required_group` for repeated invocations of the same pinned agent when every result is required. It verifies all recorded results before scheduling. A known failure goes straight to the stop writer. Only unfinished positions reach the scheduler. After the join, the reader checks fresh access, prior receipts and child identities before reporting ordered outputs or requesting a stop. A still incomplete journal yields `RequiredPending`.
 
+### Send one input to different registered agents <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/drive_agents.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/subagent.{type Parent}
+import dream_agent/workflow.{
+  type GroupStop, type RequiredGroup, type Workflow, run_required_agents,
+}
+import dream_errors.{type Error}
+
+pub fn drive_agents(
+  flow: Workflow(services),
+  agents: List(
+    #(AgentBinding(services, input, output), Definition(input, output)),
+  ),
+  draft: input,
+  stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  run_required_agents(flow, key: "checks", agents:, input: draft, stop:)
+}
+```
+
+Use `run_required_agents` for different agents that share input and output types. Register every binding and its codecs first. The plan uses the parent workflow pin as its group identity. Each `Assigned` position holds the exact agent and version. Compare the entire ordered plan under lock before admitting any child. Use the position's pin for child admission and the position index for its journal key. A reordered plan conflicts with the original. The scheduler controls parallelism. Use the same stop writer and failure fencing as for a repeated agent.
+
 The scheduler may have handed out work before another child failed. Check the group under the tree lock in each admission and continuation. Fence the group in the same transaction that saves a failure. The stop writer reconciles this fence and must recognize an existing committed stop. A scheduler or store error leaves progress uncertain. Recover from the journal under current authority.
 
 ### Recover every branch outcome <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/research_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>

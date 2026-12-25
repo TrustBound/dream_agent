@@ -48,7 +48,9 @@ import dream_agent/turn.{type State, get_child}
 import dream_errors.{type Error}
 import dream_uuid.{to_string as uuid_to_string}
 import gleam/json.{type Json, int, null, preprocessed_array, string, to_string}
-import gleam/list.{first, index_map, map, reverse, strict_zip, try_fold, try_map}
+import gleam/list.{
+  first, index_map, length, map, repeat, reverse, strict_zip, try_fold, try_map,
+}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error, try}
 import gleam/set.{type Set, contains, insert, new}
@@ -158,6 +160,8 @@ pub type Position {
   Routed(classifier: Pin, choice_key: String)
   /// An original input position, independent of completion order.
   Parallel(index: Int)
+  /// One registered agent in an ordered group sharing the same typed input.
+  Assigned(index: Int, pin: Pin)
   /// A review of one exact preceding stage.
   Reviewing(writer: Writer)
   /// Continue in the original writer session with the admitted verdict.
@@ -304,10 +308,9 @@ pub type GroupStop {
   GroupStop(plan: Plan, failed: List(RunId), cancel: List(RunId))
 }
 
-type RequiredState(services, input, output) {
+type RequiredState(output) {
   RequiredState(
     step: StepKey,
-    target: Target(services, input, output),
     outputs: List(output),
     failures: List(#(RunId, Error(AgentError))),
     running: List(RunId),
@@ -661,7 +664,7 @@ pub fn plan_to_key(plan: Plan) -> String {
 pub fn invocation_to_key(call: Invocation) -> String {
   let position = case call.position {
     Single | Stage | Routed(..) | Reviewing(_) | Revising(_) -> null()
-    Parallel(index) -> int(index)
+    Parallel(index) | Assigned(index, _) -> int(index)
   }
   preprocessed_array([
     step_to_json(call.step, is_positional(call.position)),
@@ -1092,18 +1095,55 @@ pub fn run_required_group(
     target,
     index_map(values, create_argument),
   ))
-  use before <- try(load_progress(flow, plan))
-  use pending <- try(build_pending(flow, plan, before))
-  use status <- try(build_required_result(before, plan, target))
-  use joined <- try(run_required_jobs(
-    status,
-    flow,
-    plan,
-    target,
-    before,
-    pending,
-  ))
-  apply_group_stop(joined, flow.parent, plan, stop)
+  run_required_plan(flow, plan, repeat(target, length(values)), stop)
+}
+
+/// Send the same typed input to each registered agent. The group uses
+/// the parent pin and Assigned stores each child's pin. Check the entire
+/// plan before admission and fence failures as for run_required_group.
+///
+/// ### Send one input to different registered agents <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/drive_agents.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{type Parent}
+/// import dream_agent/workflow.{
+///   type GroupStop, type RequiredGroup, type Workflow, run_required_agents,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn drive_agents(
+///   flow: Workflow(services),
+///   agents: List(
+///     #(AgentBinding(services, input, output), Definition(input, output)),
+///   ),
+///   draft: input,
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(RequiredGroup(output), Error(AgentError)) {
+///   run_required_agents(flow, key: "checks", agents:, input: draft, stop:)
+/// }
+/// ```
+pub fn run_required_agents(
+  flow: Workflow(services),
+  key key: String,
+  agents agents: List(
+    #(AgentBinding(services, input, output), Definition(input, output)),
+  ),
+  input value: input,
+  stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  let run = flow.parent.run
+  let step = StepKey(run.organization, run.id, run.pin, key)
+  let targets = map(agents, create_target)
+  use pins <- try(try_map(targets, require_target(_, flow.registry)))
+  use branches <- try(
+    strict_zip(index_map(pins, create_position), targets)
+    |> map_error(invalid_group(_, step)),
+  )
+  let plan = Plan(step, run.pin, map(branches, serialize_branch(_, value)))
+  run_required_plan(flow, plan, targets, stop)
 }
 
 /// Run or recover one named review. Use a distinct journal key per round.
@@ -1268,6 +1308,57 @@ pub fn run_revision_step(
   Ok(Revision(Writer(..receipt.writer, run: report.child), draft))
 }
 
+fn create_target(
+  pair: #(AgentBinding(services, input, output), Definition(input, output)),
+) -> Target(services, input, output) {
+  Target(pair.0, pair.1)
+}
+
+fn require_target(
+  target: Target(services, input, output),
+  registry: Registry(services),
+) -> Result(Pin, Error(AgentError)) {
+  let child = Pin(get_agent_ref(target.binding), target.definition.version)
+  use Nil <- try(require_definition(
+    child,
+    registry,
+    of: target.binding,
+    definition: target.definition,
+  ))
+  Ok(child)
+}
+
+fn create_position(pin: Pin, index: Int) -> Position {
+  Assigned(index, pin)
+}
+
+fn serialize_branch(
+  branch: #(Position, Target(services, input, output)),
+  value: input,
+) -> #(Position, String) {
+  serialize_argument(#(branch.0, value), branch.1)
+}
+
+fn run_required_plan(
+  flow: Workflow(services),
+  plan: Plan,
+  targets: List(Target(services, input, output)),
+  stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  use before <- try(load_progress(flow, plan))
+  use pending <- try(build_pending(flow, plan, before))
+  use status <- try(build_required_result(before, plan, targets))
+  use joined <- try(run_required_jobs(
+    status,
+    flow,
+    plan,
+    targets,
+    before,
+    pending,
+  ))
+  apply_group_stop(joined, flow.parent, plan, stop)
+}
+
 fn load_required_result(
   flow: Workflow(services),
   plan: Plan,
@@ -1275,21 +1366,21 @@ fn load_required_result(
 ) -> Result(RequiredGroup(output), Error(AgentError)) {
   use states <- try(load_progress(flow, plan))
   use _validated <- try(build_pending(flow, plan, states))
-  build_required_result(states, plan, target)
+  build_required_result(states, plan, repeat(target, length(states)))
 }
 
 fn run_required_jobs(
   status: RequiredGroup(output),
   flow: Workflow(services),
   plan: Plan,
-  target: Target(services, input, output),
+  targets: List(Target(services, input, output)),
   before: List(Progress),
   pending: Pending,
 ) -> Result(RequiredGroup(output), Error(AgentError)) {
   case status {
     RequiredPending -> {
       use after <- try(run_remaining(flow, plan, before, pending.jobs))
-      build_required_result(after, plan, target)
+      build_required_result(after, plan, targets)
     }
     _ -> Ok(status)
   }
@@ -1298,10 +1389,13 @@ fn run_required_jobs(
 fn build_required_result(
   states: List(Progress),
   plan: Plan,
-  target: Target(services, input, output),
+  targets: List(Target(services, input, output)),
 ) -> Result(RequiredGroup(output), Error(AgentError)) {
-  let initial = RequiredState(plan.step, target, [], [], [], False)
-  use state <- try(try_fold(states, initial, add_required))
+  let initial = RequiredState(plan.step, [], [], [], False)
+  use branches <- try(
+    strict_zip(states, targets) |> map_error(invalid_group(_, plan.step)),
+  )
+  use state <- try(try_fold(branches, initial, add_required))
   Ok(get_required_result(state))
 }
 
@@ -1326,31 +1420,32 @@ fn get_failed_child(failure: #(RunId, Error(AgentError))) -> RunId {
 }
 
 fn add_required(
-  state: RequiredState(services, input, output),
-  progress: Progress,
-) -> Result(RequiredState(services, input, output), Error(AgentError)) {
-  case progress {
+  state: RequiredState(output),
+  branch: #(Progress, Target(services, input, output)),
+) -> Result(RequiredState(output), Error(AgentError)) {
+  case branch.0 {
     Unstarted -> Ok(RequiredState(..state, pending: True))
     Started(child) ->
       Ok(
         RequiredState(..state, pending: True, running: [child, ..state.running]),
       )
-    Recorded(..) -> add_recorded_branch(state, progress)
+    Recorded(..) -> add_recorded_branch(state, branch.0, branch.1)
   }
 }
 
 fn add_recorded_branch(
-  state: RequiredState(services, input, output),
+  state: RequiredState(output),
   progress: Progress,
-) -> Result(RequiredState(services, input, output), Error(AgentError)) {
-  use report <- try(deserialize_branch(progress, state.step, state.target))
+  target: Target(services, input, output),
+) -> Result(RequiredState(output), Error(AgentError)) {
+  use report <- try(deserialize_branch(progress, state.step, target))
   Ok(add_required_report(state, report))
 }
 
 fn add_required_report(
-  state: RequiredState(services, input, output),
+  state: RequiredState(output),
   report: BranchReport(output),
-) -> RequiredState(services, input, output) {
+) -> RequiredState(output) {
   case report.result {
     Ok(value) -> RequiredState(..state, outputs: [value, ..state.outputs])
     Error(cause) ->
@@ -1361,9 +1456,7 @@ fn add_required_report(
   }
 }
 
-fn get_required_result(
-  state: RequiredState(services, input, output),
-) -> RequiredGroup(output) {
+fn get_required_result(state: RequiredState(output)) -> RequiredGroup(output) {
   case state.failures, state.pending {
     [_, ..], _ ->
       RequiredFailed(reverse(state.failures), reverse(state.running))
@@ -1382,7 +1475,7 @@ fn create_stage_position(routing: Routing, key: String) -> Position {
 fn is_positional(position: Position) -> Bool {
   case position {
     Stage | Routed(..) -> True
-    Single | Parallel(_) | Reviewing(_) | Revising(_) -> False
+    Single | Parallel(_) | Assigned(..) | Reviewing(_) | Revising(_) -> False
   }
 }
 
@@ -1613,13 +1706,7 @@ fn create_plan(
 ) -> Result(Plan, Error(AgentError)) {
   let run = flow.parent.run
   let step = StepKey(run.organization, run.id, run.pin, key)
-  let child = Pin(get_agent_ref(target.binding), target.definition.version)
-  use Nil <- try(require_definition(
-    child,
-    flow.registry,
-    of: target.binding,
-    definition: target.definition,
-  ))
+  use child <- try(require_target(target, flow.registry))
   Ok(Plan(step, child, map(values, serialize_argument(_, target))))
 }
 
@@ -1708,7 +1795,11 @@ fn add_invocation(
   item: #(#(Position, String), Progress),
 ) -> Result(Pending, Error(AgentError)) {
   let #(#(position, body), progress) = item
-  let input = StoredInput(pending.agent, body)
+  let pin = case position {
+    Assigned(_, pin) -> pin
+    _ -> pending.agent
+  }
+  let input = StoredInput(pin, body)
   use Nil <- try(validate_revision_progress(position, progress, pending.step))
   route_progress(pending, position, input, progress)
 }
@@ -1800,7 +1891,7 @@ fn run_single(
   flow: Workflow(services),
 ) -> Result(Nil, Error(AgentError)) {
   case work.invocation.position {
-    Parallel(_) -> flow.schedule([work], run_worker)
+    Parallel(_) | Assigned(..) -> flow.schedule([work], run_worker)
     _ -> run_worker(work)
   }
 }
