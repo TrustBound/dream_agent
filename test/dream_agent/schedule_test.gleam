@@ -10,23 +10,110 @@ import dream_agent/failure.{ScheduleInvalid}
 import dream_agent/identity.{DefinitionVersion}
 import dream_agent/outcome.{ConfigInvalid}
 import dream_agent/schedule.{
-  daily_at, one_organization, schedule, validate_schedule,
+  ScheduleClock, Tick, daily_at, one_organization, schedule, validate_schedule,
 }
+import dream_agent/timer.{Armed, Checked, FireFailed, Fired, Inactive}
 import dream_agent/topic.{MessageId, create_text_topic}
 import dream_errors.{Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{nil, to_string}
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import gleam/time/calendar.{TimeOfDay}
 import gleam/time/timestamp.{from_unix_seconds}
 import snippets/check_schedule.{build_tick}
 import snippets/daily_schedule.{build_digest}
 import snippets/registered_schedules.{get_names}
+import snippets/schedule_clock.{restore_schedule}
 
 pub fn tests() -> TestSuite {
   describe("Scheduled messages", [
+    it("arm future occurrences without constructing early messages", fn() {
+      // Arrange
+      let assert Ok(plan) =
+        validate_schedule(draft() |> daily_at(hour: 0, minute: 0))
+      let tick =
+        Tick("clock", "tenant", nil, from_unix_seconds(0), MessageId(nil))
+      let clock =
+        ScheduleClock(
+          fn(_) { Ok([tick]) },
+          fn() { from_unix_seconds(-1) },
+          fn(original) {
+            let assert True = original == tick
+            Ok(Nil)
+          },
+          fn(_, _, _) { panic },
+        )
+      // Act
+      let actual = restore_schedule(plan, Nil, clock)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([Armed(tick)]))
+      |> or_fail_with("Only arm the original tick")
+    }),
+    it(
+      "restore late messages at their planned instant and recheck membership",
+      fn() {
+        // Arrange
+        let assert Ok(plan) =
+          validate_schedule(draft() |> daily_at(hour: 0, minute: 0))
+        let tick =
+          Tick("clock", "tenant", nil, from_unix_seconds(0), MessageId(nil))
+        let removed = Tick(..tick, organization: "removed")
+        let late = from_unix_seconds(1)
+        let expected = plan.build(tick.planned, tick.message)
+        let clock =
+          ScheduleClock(
+            fn(_) { Ok([tick, removed]) },
+            fn() { late },
+            fn(_) { panic },
+            fn(original, observed, publication) {
+              check_delivery(
+                original,
+                observed,
+                publication,
+                tick,
+                removed,
+                late,
+                expected,
+              )
+            },
+          )
+        // Act
+        let actual = restore_schedule(plan, Nil, clock)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok([Checked(tick, Fired), Checked(removed, Inactive)]))
+        |> or_fail_with(
+          "Preserve message identity and record the removed organization as skipped",
+        )
+      },
+    ),
+    it("refuse a tick belonging to another schedule", fn() {
+      // Arrange
+      let assert Ok(plan) =
+        validate_schedule(draft() |> daily_at(hour: 0, minute: 0))
+      let tick =
+        Tick("other", "tenant", nil, from_unix_seconds(0), MessageId(nil))
+      let clock =
+        ScheduleClock(
+          fn(_) { Ok([tick]) },
+          fn() { tick.planned },
+          fn(_) { panic },
+          fn(_, _, _) { panic },
+        )
+      let assert Error(reason) = invalid()
+      // Act
+      let actual = restore_schedule(plan, Nil, clock)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([FireFailed(tick, reason)]))
+      |> or_fail_with("Reject the changed plan before submission")
+    }),
     it("register without loading organizations or building a message", fn() {
       // Arrange
       let config =
@@ -197,4 +284,26 @@ fn invalid() {
     "Invalid schedule",
     AgentError(None, None, ConfigInvalid(ScheduleInvalid("clock"))),
   ))
+}
+
+fn check_delivery(
+  original,
+  observed,
+  publication,
+  tick,
+  removed,
+  late,
+  expected,
+) {
+  let assert True = observed == late
+  case publication {
+    Some(value) -> {
+      let assert True = #(original, value) == #(tick, expected)
+      Ok(Fired)
+    }
+    None -> {
+      let assert True = original == removed
+      Ok(Inactive)
+    }
+  }
 }

@@ -7913,3 +7913,9 @@ The storage test rolls back a provisional finish, then makes two siblings with l
 Migration 87 queues an ordinary run inserted as ready. The initial run version identifies the trigger, the run ID identifies the target and the tree identifies the ownership scope. Supply wake insert and read privileges to the trusted admitting writer. Let the trigger enqueue the start once. Topic starts retain their existing delivery identity.
 
 Recheck the persisted driver and current eligibility before dispatch. A manual start only records availability. An automatic worker still needs capacity, permission and the current tree claim. Rediscover committed rows after reconnect even if no listener received the hint. Keep each timer, answer, child report, release and delivery trigger independent.
+
+## Restore scheduled messages
+
+For each checked schedule, bind the services and trusted `ScheduleClock` with `create_schedule_keeper`. Call `restore_timers` on startup and reconnect. Feed each stored timer to `handle_timer` when signalled. Preserve its original planned time, schedule, organization, timer ID and message ID. A late signal uses the planned time to construct the message. An early signal arms the original tick.
+
+The loader must verify the pinned schedule and occurrence. Check current eligibility under lock in the commit adapter before calling `agent_fire_tick`. Recheck membership and permissions through commit. A removed organization produces `None` for a recorded skip. A loader error leaves the outcome unresolved. Inspect all timer results before releasing work. The host still owns timer delivery and planning the next occurrence.

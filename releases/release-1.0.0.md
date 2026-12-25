@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Use `create_schedule_keeper` to arm future stored ticks and reconcile due messages with current organization membership.
+
 - Use the event-driven agents guide for tested topic, subscription, subject routing and recovery examples.
 
 - Apply migration 87 to enqueue ordinary ready starts even when no listener is connected. Topic starts keep their existing delivery wake.
