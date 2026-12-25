@@ -5,12 +5,13 @@ import dream_agent/failure.{
   ResponseUnreadable, StreamBroken, StreamRejected,
 }
 import dream_agent/message.{AssistantText, ToolUse}
+import dream_agent/money.{microdollars}
 import dream_agent/provider.{
   type ModelEvent, type ModelResponse, EndOfTurn, ModelRefused, ModelResponse,
   OutputTokensReached, ResponseIncomplete, TextDelta, ToolInputDelta,
   ToolUseRequested,
 }
-import dream_agent/usage.{Usage}
+import dream_agent/usage.{Priced, Usage, usage_to_cost}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
@@ -21,10 +22,59 @@ import gleam/json.{UnableToDecode, UnexpectedEndOfInput, int, object}
 import gleam/list.{reverse}
 import gleam/option.{None, Some}
 import gleam/string.{concat}
+import snippets/rates.{rates}
 import snippets/streamed_response.{streamed_response}
 
 pub fn tests() -> TestSuite {
   describe("Responses stream", [
+    it("price fully cached input without an ordinary input charge", fn() {
+      // Arrange
+      let chunks = [
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":4,\"input_tokens_details\":{\"cached_tokens\":10}}}}\n\n",
+      ]
+      // Act
+      let assert Ok(response) = parse_stream(chunks)
+      let assert Priced(usage: observed, amount: amount, ..) =
+        usage_to_cost(
+          response.usage,
+          rates(),
+          provider: "example",
+          model: "demo",
+        )
+      let actual = #(observed, amount)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Usage(0, 4, 0, 10, 1, 0), microdollars(63)))
+      |> or_fail_with(
+        "Expected to price fully cached input without an ordinary input charge",
+      )
+    }),
+    it("exclude both cache categories from the ordinary input charge", fn() {
+      // Arrange
+      let chunks = [
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":4,\"input_tokens_details\":{\"cached_tokens\":2,\"cache_write_tokens\":4}}}}\n\n",
+      ]
+      // Act
+      let assert Ok(response) = parse_stream(chunks)
+      let assert Priced(usage: observed, amount: amount, ..) =
+        usage_to_cost(
+          response.usage,
+          rates(),
+          provider: "example",
+          model: "demo",
+        )
+      let actual = #(observed, amount)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Usage(4, 4, 4, 2, 1, 0), microdollars(88)))
+      |> or_fail_with(
+        "Expected to exclude both cache categories from the ordinary input charge",
+      )
+    }),
     it(
       "preserve output order across interleaved deltas and every byte boundary",
       fn() {
