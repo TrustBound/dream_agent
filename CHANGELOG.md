@@ -12,6 +12,8 @@
 
 ### Added
 
+- Resolve concurrent topic deliveries into one ordered session per organization, subscriber and subject.
+
 - Apply publication and delivery quotas independently with migration 81. A refused fan-out records its reason and creates no deliveries.
 
 - Apply migration 80 to preserve publisher ancestry, shared budgets and ownership when dispatching a subscriber.

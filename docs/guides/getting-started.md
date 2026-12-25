@@ -7865,3 +7865,9 @@ pub fn stored_messages(budget: Budget) -> String {
   to_string(message_caps_to_json(budget))
 }
 ```
+
+## Resolve topic subjects
+
+Use migration 82 and `agent_resolve_delivery_session` before starting an unbound ordered delivery. The trusted dispatcher supplies the organization, delivery ID, fresh candidate session ID, creator, requested input order, current transaction ID, authority reference and permission result. Keep the subscription and session access checks valid through commit. Grant the dispatcher insert access to session inputs and read and insert access to subject mappings. Commit resolution before claiming the tree, then recheck current access at startup.
+
+The stored delivery identifies the subscriber and subject. Concurrent first messages for the same organization, subscriber and subject share one session. A message without a subject creates a fresh session. Replaying a bound delivery returns the original session ID. Only creation uses the requested order, with shared order when omitted. Continued sessions keep their order and active speaker. Binding records the original source exactly once. Use the returned ID when checking eligibility for dispatch.
