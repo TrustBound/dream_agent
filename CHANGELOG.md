@@ -12,6 +12,8 @@
 
 ### Added
 
+- Compare local and managed tool requests and the manual and automatic pause snapshots.
+
 - Verify missed notifications across success, failure and cancellation with interleaved input sources.
 
 - Exercise missed signals and competing reservations against an unrelated parked tree.

@@ -7975,3 +7975,9 @@ After a missed hint, read the original trigger and target. If capacity is occupi
 Reconnect with the original accepted version and the return condition chosen for that request. A terminal failure or cancellation satisfies a completion wait. An earlier committed pause still satisfies a pause observer. An explicit resume starts a new observation from its own version. Recheck current authorization when reading each observation.
 
 Waiting for a transition never processes pending session inputs. Two sources can supply the same item identifier independently. Keep the source reference with the item and retain the session’s ordering choice across restarts.
+
+## Compare driver traces
+
+Compare a tool request by its execution reference, position and actual work. Process-local reply handles belong to one state. A managed driver reloads the committed receipt and rebinds it to its own state. An explicit managed step and a monitored worker must agree on the admitted attempt.
+
+At a committed wait, manual and automatic callers can observe the same facts while retaining their chosen drivers. A resolved manual wait remains ready for the next explicit command. Reload before advancing and handle a conflicting version without dispatch.
