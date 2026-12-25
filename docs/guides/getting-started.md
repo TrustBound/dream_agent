@@ -7030,3 +7030,52 @@ pub fn apply_plan_answer(answer: PlanAnswer) -> #(Mode, Option(String)) {
 ```
 
 The example applies a trusted `PlanAnswer` after consuming the committed answer for this exact plan. Persist the transition in the same transaction as consumption. A missing or stale answer cannot switch modes. A denial keeps the run in planning and returns permitted feedback. An approved mode affects later proposals. It grants no authority to execute a step in the plan.
+
+### Save a one-time or standing approval <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/approval.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/decision.{
+  type ApprovalReceipt, type ApprovalWriter, type Decision, ThisRun, approval,
+  save_approval, set_standing_rule_scope,
+}
+import dream_agent/error.{type AgentError}
+import dream_errors.{type Error}
+
+pub fn approve_run(
+  reviewed: Decision(details),
+  runtime: ApprovalWriter(connection),
+  lead: Principal,
+) -> Result(ApprovalReceipt, Error(AgentError)) {
+  approval(reviewed)
+  |> set_standing_rule_scope(ThisRun)
+  |> save_approval(runtime, by: lead)
+}
+
+pub fn approve_once(
+  reviewed: Decision(details),
+  runtime: ApprovalWriter(connection),
+  lead: Principal,
+) -> Result(ApprovalReceipt, Error(AgentError)) {
+  approval(reviewed) |> save_approval(runtime, by: lead)
+}
+```
+
+### Check a standing grant against current arguments <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/standing_match.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/authorization.{type ToolDecision}
+import dream_agent/decision.{
+  type StandingCheck, type StandingRuleId, match_standing_rule,
+}
+import dream_agent/error.{type AgentError}
+import dream_errors.{type Error}
+
+pub fn check_grant(
+  current: ToolDecision,
+  id: StandingRuleId,
+  check: StandingCheck(transaction),
+) -> Result(Bool, Error(AgentError)) {
+  match_standing_rule(current, id, check)
+}
+```

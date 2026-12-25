@@ -12,6 +12,8 @@
 
 ### Added
 
+- Save an approval once or request a standing rule. Migration 63 records the authorized scope, grantor and argument pattern. Recheck current authority and effective arguments under lock before reuse.
+
 - Supply an explicit worker idle policy. Park immediately or retain a waiting worker for a positive duration. Discard stale timers after a resume or takeover.
 
 - Check the exact live owner grant through `run_stand_in` before applying a managed operation.

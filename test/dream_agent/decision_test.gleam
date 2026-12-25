@@ -1,23 +1,34 @@
-import dream_access.{type Principal, Principal}
+import dream_access.{type Principal, Allow, Deny, Principal}
+import dream_agent/access.{create_tool_ref}
 import dream_agent/action.{ActionRef, ActionRevision}
+import dream_agent/authorization.{type ToolDecision, ToolDecision}
 import dream_agent/decision.{
+  type ApprovalReceipt, type ApprovalRequest, type ArgumentPattern,
   type AssignmentReceipt, type Decision, type DecisionStore, type Reassignment,
-  AssignmentReceipt, AssignmentWriter, Decision, DecisionStore, DecisionVersion,
-  Person, Reassignment, ReviewedAction,
+  type StandingRule, type StandingRuleId, ApprovalReceipt, ApprovalRequest,
+  ApprovalWriter, ArgumentPattern, AssignmentReceipt, AssignmentWriter, Decision,
+  DecisionStore, DecisionVersion, Person, Reassignment, ReviewedAction,
+  StandingCheck, StandingRule, StandingRuleId, ThisRun, WholeOrganization,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
+import dream_agent/hook.{type ToolRequest, ToolRequest}
 import dream_agent/identity.{type DecisionId, DecisionId}
 import dream_agent/outcome.{DecisionChanged, DecisionNotFound}
+import dream_agent/tool.{Effectful}
+import dream_agent/tool_test.{original_call}
 import dream_errors.{type Error}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, namespace_dns, namespace_url, nil}
+import gleam/json.{type Json, string, to_string}
 import gleam/option.{type Option, None, Some}
+import snippets/approval.{approve_once, approve_run}
 import snippets/reassignment.{transfer}
 import snippets/reviewed_decision.{recipient, review}
+import snippets/standing_match.{check_grant}
 
 type Lookup =
   Result(Option(Decision(String)), Error(AgentError))
@@ -25,8 +36,357 @@ type Lookup =
 type Saved =
   Result(AssignmentReceipt, Error(AgentError))
 
+type Commit =
+  Result(ApprovalReceipt, Error(AgentError))
+
+type Candidate =
+  Result(Option(StandingRule), Error(AgentError))
+
+type Facts {
+  Facts(candidate: Candidate, current: Result(Bool, Error(AgentError)))
+}
+
 pub fn tests() -> TestSuite {
   describe("Reviewed decision snapshots", [
+    it("commit the reviewed action and explicit run scope", fn() {
+      // Arrange
+      let result = Ok(receipt())
+
+      // Act
+      let actual =
+        approve_run(
+          snapshot(),
+          ApprovalWriter(result, commit_approval),
+          caller(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(receipt()))
+      |> or_fail_with(
+        "Expected to commit the reviewed action and explicit run scope",
+      )
+    }),
+    it("omit a grant when the caller omits the scope", fn() {
+      // Arrange
+      let saved = receipt()
+      let once =
+        ApprovalReceipt(
+          ApprovalRequest(..saved.request, scope: None),
+          max,
+          None,
+        )
+
+      // Act
+      let actual =
+        approve_once(
+          snapshot(),
+          ApprovalWriter(Ok(once), commit_once),
+          caller(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(once))
+      |> or_fail_with(
+        "Expected to omit a grant when the caller omits the scope",
+      )
+    }),
+    it("reject a wider committed grant", fn() {
+      // Arrange
+      let result =
+        Ok(ApprovalReceipt(..receipt(), granted: Some(WholeOrganization)))
+
+      // Act
+      let actual =
+        approve_run(
+          snapshot(),
+          ApprovalWriter(result, commit_approval),
+          caller(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(stale()))
+      |> or_fail_with("Expected to reject a wider committed grant")
+    }),
+    it("reject a substituted grantor", fn() {
+      // Arrange
+      let result =
+        Ok(
+          ApprovalReceipt(
+            ..receipt(),
+            request: ApprovalRequest(..receipt().request, actor: "other"),
+          ),
+        )
+
+      // Act
+      let actual =
+        approve_run(
+          snapshot(),
+          ApprovalWriter(result, commit_approval),
+          caller(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(stale()))
+      |> or_fail_with("Expected to reject a substituted grantor")
+    }),
+    it("preserve the store refusal", fn() {
+      // Arrange
+      let result = Error(denied())
+
+      // Act
+      let actual =
+        approve_run(
+          snapshot(),
+          ApprovalWriter(result, commit_approval),
+          caller(),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(denied()))
+      |> or_fail_with("Expected to preserve the store refusal")
+    }),
+    it("reject foreign organizations", fn() {
+      // Arrange
+      let view = Decision(..snapshot(), organization: "blue")
+      let result = Error(denied())
+
+      // Act
+      let actual =
+        approve_run(view, ApprovalWriter(result, commit_approval), caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(stale()))
+      |> or_fail_with("Expected to reject foreign organizations")
+    }),
+    it("reject standing grants without actions", fn() {
+      // Arrange
+      let view = Decision(..snapshot(), action: None)
+      let result = Error(denied())
+
+      // Act
+      let actual =
+        approve_run(view, ApprovalWriter(result, commit_approval), caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(stale()))
+      |> or_fail_with("Expected to reject standing grants without actions")
+    }),
+    it("match the authorized effective arguments", fn() {
+      // Arrange
+      let current = proposal("paid")
+      let check =
+        StandingCheck(
+          Facts(Ok(Some(rule())), Ok(True)),
+          load_rule,
+          authorized,
+          matches,
+        )
+
+      // Act
+      let actual = check_grant(current, StandingRuleId(max), check)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(True))
+      |> or_fail_with("Expected to match the authorized effective arguments")
+    }),
+    it("exclude changed arguments", fn() {
+      // Arrange
+      let current = proposal("other")
+      let check =
+        StandingCheck(
+          Facts(Ok(Some(rule())), Ok(True)),
+          load_rule,
+          authorized,
+          matches,
+        )
+
+      // Act
+      let actual = check_grant(current, StandingRuleId(max), check)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(False))
+      |> or_fail_with("Expected to exclude changed arguments")
+    }),
+    it("respect a current denial before lookup", fn() {
+      // Arrange
+      let current =
+        ToolDecision(..proposal("paid"), result: Ok(Deny("blocked")))
+      let check =
+        StandingCheck(
+          Facts(Error(denied()), Ok(True)),
+          load_rule,
+          authorized,
+          matches,
+        )
+
+      // Act
+      let actual = check_grant(current, StandingRuleId(max), check)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(False))
+      |> or_fail_with("Expected to respect a current denial before lookup")
+    }),
+    it("preserve a current policy error", fn() {
+      // Arrange
+      let current = ToolDecision(..proposal("paid"), result: Error(stale()))
+      let check =
+        StandingCheck(
+          Facts(Error(denied()), Ok(True)),
+          load_rule,
+          authorized,
+          matches,
+        )
+
+      // Act
+      let actual = check_grant(current, StandingRuleId(max), check)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(stale()))
+      |> or_fail_with("Expected to preserve a current policy error")
+    }),
+    it("exclude revoked grants", fn() {
+      // Arrange
+      let current = proposal("paid")
+      let check =
+        StandingCheck(Facts(Ok(None), Ok(True)), load_rule, authorized, matches)
+
+      // Act
+      let actual = check_grant(current, StandingRuleId(max), check)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(False))
+      |> or_fail_with("Expected to exclude revoked grants")
+    }),
+    it("exclude substituted grants", fn() {
+      // Arrange
+      let current = proposal("paid")
+      let check =
+        StandingCheck(
+          Facts(
+            Ok(Some(StandingRule(..rule(), id: StandingRuleId(nil)))),
+            Ok(True),
+          ),
+          load_rule,
+          authorized,
+          matches,
+        )
+
+      // Act
+      let actual = check_grant(current, StandingRuleId(max), check)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(False))
+      |> or_fail_with("Expected to exclude substituted grants")
+    }),
+    it("exclude other tools", fn() {
+      // Arrange
+      let current = proposal("paid")
+      let check =
+        StandingCheck(
+          Facts(
+            Ok(Some(StandingRule(..rule(), tool: create_tool_ref(max)))),
+            Ok(True),
+          ),
+          load_rule,
+          authorized,
+          matches,
+        )
+
+      // Act
+      let actual = check_grant(current, StandingRuleId(max), check)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(False))
+      |> or_fail_with("Expected to exclude other tools")
+    }),
+    it("check current grantor authority", fn() {
+      // Arrange
+      let current = proposal("paid")
+      let check =
+        StandingCheck(
+          Facts(Ok(Some(rule())), Ok(False)),
+          load_rule,
+          authorized,
+          matches,
+        )
+
+      // Act
+      let actual = check_grant(current, StandingRuleId(max), check)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(False))
+      |> or_fail_with("Expected to check current grantor authority")
+    }),
+    it("preserve storage errors", fn() {
+      // Arrange
+      let current = proposal("paid")
+      let check =
+        StandingCheck(
+          Facts(Error(denied()), Ok(True)),
+          load_rule,
+          authorized,
+          matches,
+        )
+
+      // Act
+      let actual = check_grant(current, StandingRuleId(max), check)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(denied()))
+      |> or_fail_with("Expected to preserve storage errors")
+    }),
+    it("preserve grantor verification errors", fn() {
+      // Arrange
+      let current = proposal("paid")
+      let check =
+        StandingCheck(
+          Facts(Ok(Some(rule())), Error(denied())),
+          load_rule,
+          authorized,
+          matches,
+        )
+
+      // Act
+      let actual = check_grant(current, StandingRuleId(max), check)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(denied()))
+      |> or_fail_with("Expected to preserve grantor verification errors")
+    }),
     it("preserve the displayed version, action and authorized details", fn() {
       // Arrange
       let view = snapshot()
@@ -405,4 +765,108 @@ fn save(
         agent_error_to_dream_error(AgentError(None, None, DecisionNotFound)),
       )
   }
+}
+
+fn receipt() -> ApprovalReceipt {
+  let view = snapshot()
+  ApprovalReceipt(
+    ApprovalRequest(
+      Decision(
+        view.id,
+        view.version,
+        view.organization,
+        view.assigned_to,
+        view.action,
+        Nil,
+      ),
+      "user-88",
+      Some(ThisRun),
+    ),
+    max,
+    Some(ThisRun),
+  )
+}
+
+fn denied() -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(None, None, DecisionNotFound))
+}
+
+fn stale() -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(None, None, DecisionChanged))
+}
+
+fn commit_approval(
+  result: Commit,
+  actor: Principal,
+  request: ApprovalRequest,
+) -> Commit {
+  case #(actor, request) == #(caller(), receipt().request) {
+    True -> result
+    False -> Error(denied())
+  }
+}
+
+fn commit_once(
+  result: Commit,
+  actor: Principal,
+  request: ApprovalRequest,
+) -> Commit {
+  case
+    #(actor, request)
+    == #(caller(), ApprovalRequest(..receipt().request, scope: None))
+  {
+    True -> result
+    False -> Error(denied())
+  }
+}
+
+fn rule() -> StandingRule {
+  StandingRule(
+    StandingRuleId(max),
+    create_tool_ref(nil),
+    "user-88",
+    ArgumentPattern(namespace_dns),
+  )
+}
+
+fn proposal(value: String) -> ToolDecision {
+  ToolDecision(
+    ToolRequest(create_tool_ref(nil), original_call(), string(value)),
+    Effectful,
+    [],
+    Ok(Allow),
+  )
+}
+
+fn load_rule(
+  facts: Facts,
+  id: StandingRuleId,
+  request: ToolRequest,
+) -> Candidate {
+  case #(id, request.call.run_id) == #(rule().id, original_call().run_id) {
+    True -> facts.candidate
+    False -> Error(denied())
+  }
+}
+
+fn authorized(
+  facts: Facts,
+  grant: StandingRule,
+  request: ToolRequest,
+) -> Result(Bool, Error(AgentError)) {
+  case #(grant.grantor, request.tool) == #("user-88", rule().tool) {
+    True -> facts.current
+    False -> Error(denied())
+  }
+}
+
+fn matches(
+  _facts: Facts,
+  pattern: ArgumentPattern,
+  arguments: Json,
+) -> Result(Bool, Error(AgentError)) {
+  Ok(
+    #(pattern, to_string(arguments))
+    == #(rule().pattern, to_string(string("paid"))),
+  )
 }

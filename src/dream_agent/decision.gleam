@@ -2,15 +2,19 @@
 //// The store checks current authority before exposing details. The returned
 //// version is evidence of that view and grants no permission to act.
 
-import dream_access.{type Principal}
+import dream_access.{type Principal, Deny}
+import dream_agent/access.{type ToolRef}
 import dream_agent/action.{type ActionRef, type ActionRevision}
+import dream_agent/authorization.{type ToolDecision}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
+import dream_agent/hook.{type ToolRequest}
 import dream_agent/identity.{type DecisionId}
 import dream_agent/outcome.{DecisionChanged}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
+import gleam/json.{type Json}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 
@@ -86,6 +90,93 @@ pub type AssignmentWriter(connection) {
     connection: connection,
     save: fn(connection, Principal, Reassignment, String) ->
       Result(AssignmentReceipt, Error(AgentError)),
+  )
+}
+
+/// Extent of an explicitly requested standing approval.
+pub type StandingRuleScope {
+  /// Only the originating run.
+  ThisRun
+  /// Runs in the originating session.
+  ThisSession
+  /// Runs in the originating organization.
+  WholeOrganization
+}
+
+/// A reference to the immutable grant event.
+pub type StandingRuleId {
+  /// Resolve inside the authenticated tenant.
+  StandingRuleId(Uuid)
+}
+
+/// A versioned reference to the exact predicate authorized at grant time.
+pub type ArgumentPattern {
+  /// Never infer a wildcard when the predicate is unavailable.
+  ArgumentPattern(Uuid)
+}
+
+/// A reviewed proposal without its private body.
+pub opaque type Approval {
+  Approval(snapshot: Decision(Nil), scope: Option(StandingRuleScope))
+}
+
+/// The authenticated submission, including the originally displayed version.
+pub type ApprovalRequest {
+  /// Derive actor identity from authentication, never from reviewer input.
+  ApprovalRequest(
+    snapshot: Decision(Nil),
+    actor: String,
+    scope: Option(StandingRuleScope),
+  )
+}
+
+/// A durable approval and any resulting standing grant.
+pub type ApprovalReceipt {
+  /// Return the committed event and the scope actually authorized.
+  ApprovalReceipt(
+    request: ApprovalRequest,
+    event: Uuid,
+    granted: Option(StandingRuleScope),
+  )
+}
+
+/// Bind the writer to a trusted connection. Lock the decision and verify the
+/// displayed action, assignment and live reviewer authority. For a standing
+/// request also verify grant authority and derive tool and pattern from the
+/// reviewed revision. Commit refusal history before returning a typed error.
+pub type ApprovalWriter(connection) {
+  /// Read back the record and any grant in the same transaction.
+  ApprovalWriter(
+    connection: connection,
+    save: fn(connection, Principal, ApprovalRequest) ->
+      Result(ApprovalReceipt, Error(AgentError)),
+  )
+}
+
+/// A candidate held under lock for this transaction.
+pub type StandingRule {
+  /// Scope and active status must be verified against the current run.
+  StandingRule(
+    id: StandingRuleId,
+    tool: ToolRef,
+    grantor: String,
+    pattern: ArgumentPattern,
+  )
+}
+
+/// Trusted checks made under the dispatch transaction. Load only live grants
+/// within the actor's organization and run scope. Recheck the grantor's
+/// current authority for this request and resolve the exact pattern version.
+pub type StandingCheck(transaction) {
+  /// Keep the live marker locked through the protected operation.
+  StandingCheck(
+    transaction: transaction,
+    load: fn(transaction, StandingRuleId, ToolRequest) ->
+      Result(Option(StandingRule), Error(AgentError)),
+    authorized: fn(transaction, StandingRule, ToolRequest) ->
+      Result(Bool, Error(AgentError)),
+    matches: fn(transaction, ArgumentPattern, Json) ->
+      Result(Bool, Error(AgentError)),
   )
 }
 
@@ -205,6 +296,170 @@ pub fn save_reassignment(
   validate_receipt(receipt, request)
 }
 
+/// Prepare a one-time approval without retaining the private details.
+///
+/// ### Save a one-time or standing approval <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/approval.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/decision.{
+///   type ApprovalReceipt, type ApprovalWriter, type Decision, ThisRun, approval,
+///   save_approval, set_standing_rule_scope,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn approve_run(
+///   reviewed: Decision(details),
+///   runtime: ApprovalWriter(connection),
+///   lead: Principal,
+/// ) -> Result(ApprovalReceipt, Error(AgentError)) {
+///   approval(reviewed)
+///   |> set_standing_rule_scope(ThisRun)
+///   |> save_approval(runtime, by: lead)
+/// }
+///
+/// pub fn approve_once(
+///   reviewed: Decision(details),
+///   runtime: ApprovalWriter(connection),
+///   lead: Principal,
+/// ) -> Result(ApprovalReceipt, Error(AgentError)) {
+///   approval(reviewed) |> save_approval(runtime, by: lead)
+/// }
+/// ```
+pub fn approval(reviewed: Decision(details)) -> Approval {
+  Approval(
+    Decision(
+      reviewed.id,
+      reviewed.version,
+      reviewed.organization,
+      reviewed.assigned_to,
+      reviewed.action,
+      Nil,
+    ),
+    None,
+  )
+}
+
+/// Request a standing rule. Selecting scope alone grants no permission.
+///
+/// ### Save a one-time or standing approval <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/approval.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/decision.{
+///   type ApprovalReceipt, type ApprovalWriter, type Decision, ThisRun, approval,
+///   save_approval, set_standing_rule_scope,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn approve_run(
+///   reviewed: Decision(details),
+///   runtime: ApprovalWriter(connection),
+///   lead: Principal,
+/// ) -> Result(ApprovalReceipt, Error(AgentError)) {
+///   approval(reviewed)
+///   |> set_standing_rule_scope(ThisRun)
+///   |> save_approval(runtime, by: lead)
+/// }
+///
+/// pub fn approve_once(
+///   reviewed: Decision(details),
+///   runtime: ApprovalWriter(connection),
+///   lead: Principal,
+/// ) -> Result(ApprovalReceipt, Error(AgentError)) {
+///   approval(reviewed) |> save_approval(runtime, by: lead)
+/// }
+/// ```
+pub fn set_standing_rule_scope(
+  proposed: Approval,
+  scope: StandingRuleScope,
+) -> Approval {
+  Approval(..proposed, scope: Some(scope))
+}
+
+/// Save the exact approval. Reconcile uncertain results against history.
+///
+/// ### Save a one-time or standing approval <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/approval.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/decision.{
+///   type ApprovalReceipt, type ApprovalWriter, type Decision, ThisRun, approval,
+///   save_approval, set_standing_rule_scope,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn approve_run(
+///   reviewed: Decision(details),
+///   runtime: ApprovalWriter(connection),
+///   lead: Principal,
+/// ) -> Result(ApprovalReceipt, Error(AgentError)) {
+///   approval(reviewed)
+///   |> set_standing_rule_scope(ThisRun)
+///   |> save_approval(runtime, by: lead)
+/// }
+///
+/// pub fn approve_once(
+///   reviewed: Decision(details),
+///   runtime: ApprovalWriter(connection),
+///   lead: Principal,
+/// ) -> Result(ApprovalReceipt, Error(AgentError)) {
+///   approval(reviewed) |> save_approval(runtime, by: lead)
+/// }
+/// ```
+pub fn save_approval(
+  proposed: Approval,
+  writer: ApprovalWriter(connection),
+  by actor: Principal,
+) -> Result(ApprovalReceipt, Error(AgentError)) {
+  let view = proposed.snapshot
+  use _ <- try(validate_view(view, view.id, actor))
+  use _ <- try(validate_scope(view.action, proposed.scope))
+  let request = ApprovalRequest(view, actor.id, proposed.scope)
+  use receipt <- try(writer.save(writer.connection, actor, request))
+  case #(receipt.request, receipt.granted) == #(request, request.scope) {
+    True -> Ok(receipt)
+    False ->
+      Error(agent_error_to_dream_error(AgentError(None, None, DecisionChanged)))
+  }
+}
+
+/// Test only this grant against the effective tool request. A match cannot
+/// override a denial, discharge other requirements or authorize dispatch.
+///
+/// ### Check a standing grant against current arguments <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/standing_match.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/authorization.{type ToolDecision}
+/// import dream_agent/decision.{
+///   type StandingCheck, type StandingRuleId, match_standing_rule,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn check_grant(
+///   current: ToolDecision,
+///   id: StandingRuleId,
+///   check: StandingCheck(transaction),
+/// ) -> Result(Bool, Error(AgentError)) {
+///   match_standing_rule(current, id, check)
+/// }
+/// ```
+pub fn match_standing_rule(
+  current: ToolDecision,
+  id: StandingRuleId,
+  check: StandingCheck(transaction),
+) -> Result(Bool, Error(AgentError)) {
+  use verdict <- try(current.result)
+  case verdict {
+    Deny(_) -> Ok(False)
+    _ -> match_candidate(current.request, id, check)
+  }
+}
+
 fn validate_receipt(
   receipt: AssignmentReceipt,
   request: Reassignment,
@@ -226,5 +481,50 @@ fn validate_view(
     True -> Ok(Some(view))
     False ->
       Error(agent_error_to_dream_error(AgentError(None, None, DecisionChanged)))
+  }
+}
+
+fn validate_scope(
+  action: Option(ReviewedAction),
+  scope: Option(StandingRuleScope),
+) -> Result(Nil, Error(AgentError)) {
+  case action, scope {
+    None, Some(_) ->
+      Error(agent_error_to_dream_error(AgentError(None, None, DecisionChanged)))
+    _, _ -> Ok(Nil)
+  }
+}
+
+fn match_candidate(
+  request: ToolRequest,
+  id: StandingRuleId,
+  check: StandingCheck(transaction),
+) -> Result(Bool, Error(AgentError)) {
+  use candidate <- try(check.load(check.transaction, id, request))
+  match_identity(candidate, request, id, check)
+}
+
+fn match_identity(
+  candidate: Option(StandingRule),
+  request: ToolRequest,
+  id: StandingRuleId,
+  check: StandingCheck(transaction),
+) -> Result(Bool, Error(AgentError)) {
+  case candidate {
+    Some(rule) if rule.id == id && rule.tool == request.tool ->
+      match_arguments(request, rule, check)
+    _ -> Ok(False)
+  }
+}
+
+fn match_arguments(
+  request: ToolRequest,
+  rule: StandingRule,
+  check: StandingCheck(transaction),
+) -> Result(Bool, Error(AgentError)) {
+  use allowed <- try(check.authorized(check.transaction, rule, request))
+  case allowed {
+    False -> Ok(False)
+    True -> check.matches(check.transaction, rule.pattern, request.arguments)
   }
 }
