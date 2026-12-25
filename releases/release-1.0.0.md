@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Use migration 86 to recognize redelivery before starting ordinary work. Inbound positions remain separate from feed positions.
+
 - Use `stop_failed_agents` while saving branch failures to check an assigned group before the scheduler joins.
 
 - Apply migration 85 for transactional message audit events. Match the new publication and delivery cases in tracing adapters.

@@ -7895,3 +7895,9 @@ Migration 85 writes `message.publication` and `message.delivery` events in the o
 Call `stop_failed_agents` in the trusted runner's save transaction after recording a failed assignment. Use `AllRequired` for `run_required_agents` or `PartialSuccess(policy)` for `run_partial_agents`. Bind the journal loader and stop writer to that same transaction under the tree lock. Match the original group key, input, pins, ordered targets and success rule. The check never schedules work.
 
 For an impossible group, close admission and record sibling cancellation with `agent_stop_required_group` before commit. Roll back the report on uncertainty. On recovery or join, check the committed closure before repeating the write. For a reachable minimum or best effort leave admission open. Recheck admission and authority before each dispatch.
+
+## Process an ordinary input once
+
+After acceptance, use migration 86 and `agent_process_ordered_input` for ordinary inputs. Pass the organization, session, source, source item and intended disposition. Check current authority and readiness under lock. SQL NULL leaves the input pending behind earlier work in the session or its source. A replay returns the original receipt with `replayed=true`. Return the recorded result without applying the operation again.
+
+Apply a fresh selection in the same transaction as its operation. Roll back both on failure. Read processing positions to reconstruct interleaving. Outbound feed positions are independent. Use the dedicated wake path for an answer that resolves a wait.
