@@ -21,7 +21,8 @@ import dream_agent/internal/agent/stages.{
 }
 import dream_agent/message.{
   type AssistantPart, type Message, type ToolResult, AssistantMessage,
-  AssistantText, ToolResultMessage, ToolUse, UserMessage, UserText,
+  AssistantText, Cancelled, OutcomeUnknown, ToolResult, ToolResultMessage,
+  ToolUse, UserMessage, UserText,
 }
 import dream_agent/outcome.{
   type Outcome, type ReplyMismatch, AnswerInvalid, ConfigInvalid,
@@ -131,6 +132,16 @@ pub type ToolBatch {
 pub type ToolBatchResult {
   /// Associate each result with its proposal using its call ID and name.
   ToolBatchResult(results: List(ToolResult))
+}
+
+/// Authorized evidence for one proposal in a cancelled tool batch.
+pub type Interruption {
+  /// Retain the recorded outcome and all permitted result parts.
+  RecordedResult(result: ToolResult)
+  /// The driver has confirmed that the tool never started.
+  NotDispatched(call_id: String, name: String, by: String, reason: String)
+  /// Dispatch may have occurred and no final receipt is available.
+  UnconfirmedEffect(call_id: String, name: String)
 }
 
 /// A named stage to be executed by the driver.
@@ -440,6 +451,37 @@ pub fn create_reply(
   result result: Result(answer, Error(AgentError)),
 ) -> Reply {
   Reply(request.binding, map_result(result, request.encode))
+}
+
+/// Reconstruct the private reply to one interrupted batch. Resolve evidence
+/// against the original actions under current authorization before calling.
+/// Supply one observation per proposal. Missing evidence is not a cancellation.
+/// This does not resume the run, invoke tools or grant authority.
+///
+/// ### Reconstruct a cancelled tool batch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/interrupted_reply.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/turn.{
+///   type Interruption, type Reply, type StepRequest, type ToolBatch,
+///   type ToolBatchResult, create_interrupted_reply,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn interrupted_reply(
+///   request: StepRequest(ToolBatch, ToolBatchResult),
+///   evidence: List(Interruption),
+/// ) -> Result(Reply, Error(AgentError)) {
+///   create_interrupted_reply(request, evidence: evidence)
+/// }
+/// ```
+pub fn create_interrupted_reply(
+  request: StepRequest(ToolBatch, ToolBatchResult),
+  evidence evidence: List(Interruption),
+) -> Result(Reply, Error(AgentError)) {
+  let results = map(evidence, interruption_to_result)
+  use ordered <- try(validate_results(request.work.proposals, results))
+  Ok(create_reply(request, result: Ok(ToolBatchResult(ordered))))
 }
 
 /// Apply one answer to its own pending state. A mismatched reply cannot
@@ -1053,4 +1095,13 @@ fn create_model_work(
     messages,
     definition.output,
   )
+}
+
+fn interruption_to_result(observation: Interruption) -> ToolResult {
+  case observation {
+    RecordedResult(result) -> result
+    NotDispatched(id, name, by, reason) ->
+      ToolResult(id, name, [], Cancelled(by, reason))
+    UnconfirmedEffect(id, name) -> ToolResult(id, name, [], OutcomeUnknown)
+  }
 }

@@ -36,7 +36,7 @@ import dream_test/unit.{describe, it}
 
 import dream_uuid.{max, namespace_dns, namespace_oid, namespace_url, nil, v5}
 import gleam/erlang/process.{
-  type Subject, ProcessDown, kill, monitor, new_selector, new_subject,
+  type Pid, type Subject, ProcessDown, kill, monitor, new_selector, new_subject,
   receive_forever, select_specific_monitor, selector_receive_forever, self, send,
   spawn, spawn_unlinked, subject_owner,
 }
@@ -448,6 +448,21 @@ pub fn tests() -> TestSuite {
         "Expected the operation to preserve a rejected lookup without an invocation",
       )
     }),
+    it(
+      "start no queued write after losing the caller during a journal commit",
+      fn() {
+        // Act
+        let actual = count_after_exit()
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(0)
+        |> or_fail_with(
+          "Expected the next write to stay queued after caller loss",
+        )
+      },
+    ),
     it("stop an active worker when its batch caller exits", fn() {
       // Act
       let actual = stop_owner()
@@ -736,3 +751,34 @@ fn held_reads() {
   send(second, Nil)
   #(receive_forever(result), sort([left, right], compare))
 }
+
+fn count_after_exit() {
+  let blocked = new_subject()
+  let trace = new_subject()
+  let owner =
+    spawn_unlinked(fn() {
+      let settings =
+        Controls(..controls(trace), store: fn(_) {
+          let gate = new_subject()
+          send(blocked, gate)
+          receive_forever(gate)
+          Ok(Nil)
+        })
+      tool_batch(
+        batch([write("a"), write("b")]),
+        settings,
+        Service(trace, None),
+        read_capacity: 1,
+      )
+    })
+  let gate = receive_forever(blocked)
+  let assert Ok(coordinator) = subject_owner(gate)
+  let selector =
+    new_selector() |> select_specific_monitor(monitor(owner), identity)
+  kill(owner)
+  let assert ProcessDown(_, _, _) = selector_receive_forever(selector)
+  count_starts(coordinator, fn() { send(gate, Nil) })
+}
+
+@external(erlang, "dream_agent_batch_fixture", "count_starts")
+fn count_starts(coordinator: Pid, release: fn() -> Nil) -> Int

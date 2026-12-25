@@ -32,9 +32,10 @@ import dream_agent/schema.{
 }
 import dream_agent/turn.{
   type ModelWork, type Plan, type Reply, type State, InvalidOutput, ModelWork,
-  NeedModel, NeedTools, NextTurn, Produced, ToolBatch, ToolBatchResult,
-  ToolProposal, apply_checked_reply, apply_reply, create_checked_turn,
-  create_reply, create_state, get_checked_plan, get_plan, get_request_input,
+  NeedModel, NeedTools, NextTurn, NotDispatched, Produced, RecordedResult,
+  ToolBatch, ToolBatchResult, ToolProposal, UnconfirmedEffect,
+  apply_checked_reply, apply_reply, create_checked_turn, create_reply,
+  create_state, get_checked_plan, get_plan, get_request_input,
 }
 import dream_agent/usage.{Usage}
 import dream_errors.{type Error, Invalid}
@@ -50,6 +51,7 @@ import snippets/check_answer.{check_answer}
 import snippets/echo_tool.{echo_tool}
 import snippets/first_plan.{first_plan}
 import snippets/inspect_work.{inspect_work}
+import snippets/interrupted_reply.{interrupted_reply}
 import snippets/model_answer.{model_answer}
 import snippets/scripted_model.{scripted_model}
 
@@ -1125,6 +1127,100 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "Expected the operation to preserve the identity and data of denied and uncertain proposals",
       )
+    }),
+    it(
+      "restore a receipt and preserve an uncertain effect in proposal order",
+      fn() {
+        // Arrange
+        let state = batch_state()
+        let assert Ok(NeedTools(request)) = get_plan(state)
+        let evidence = [
+          UnconfirmedEffect("b", "greet"),
+          RecordedResult(first_result()),
+        ]
+
+        // Act
+        let assert Ok(reply) = interrupted_reply(request, evidence)
+        let actual = next_work(state, reply).messages
+
+        // Assert
+        actual
+        |> should
+        |> be_equal([
+          UserMessage([UserText("Greet both")]),
+          AssistantMessage(proposals().parts),
+          ToolResultMessage([
+            first_result(),
+            ToolResult("b", "greet", [], OutcomeUnknown),
+          ]),
+        ])
+        |> or_fail_with(
+          "Expected an unconfirmed dispatch to remain uncertain after cancellation",
+        )
+      },
+    ),
+    it(
+      "attribute cancellation only to a proposal known to be undispatched",
+      fn() {
+        // Arrange
+        let state = batch_state()
+        let assert Ok(NeedTools(request)) = get_plan(state)
+        let evidence = [
+          NotDispatched("a", "greet", "lee", "stop"),
+          RecordedResult(second_result()),
+        ]
+
+        // Act
+        let assert Ok(reply) = interrupted_reply(request, evidence)
+        let actual = next_work(state, reply).messages
+
+        // Assert
+        actual
+        |> should
+        |> be_equal([
+          UserMessage([UserText("Greet both")]),
+          AssistantMessage(proposals().parts),
+          ToolResultMessage([
+            ToolResult("a", "greet", [], Cancelled("lee", "stop")),
+            second_result(),
+          ]),
+        ])
+        |> or_fail_with(
+          "Expected the undispatched call to retain its cancellation reason",
+        )
+      },
+    ),
+    it("reject a missing interruption record before preparing a reply", fn() {
+      // Arrange
+      let assert Ok(NeedTools(request)) = get_plan(batch_state())
+
+      // Act
+      let actual = interrupted_reply(request, [RecordedResult(first_result())])
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(InvalidToolResults)))
+      |> or_fail_with(
+        "Expected a missing observation to prevent reconstruction",
+      )
+    }),
+    it("reject interruption evidence from a different tool", fn() {
+      // Arrange
+      let assert Ok(NeedTools(request)) = get_plan(batch_state())
+
+      // Act
+      let actual =
+        interrupted_reply(request, [
+          RecordedResult(first_result()),
+          UnconfirmedEffect("b", "refund"),
+        ])
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(mismatch(InvalidToolResults)))
+      |> or_fail_with("Expected an unrelated tool to prevent reconstruction")
     }),
     it("retain an individual cancellation in a complete batch", fn() {
       // Arrange

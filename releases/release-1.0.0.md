@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Reconstruct an interrupted tool batch with `create_interrupted_reply` while retaining uncertainty about dispatched actions. Check caller liveness before starting another queued tool.
 - Install migration 51 to admit shared cost reservations together and retain reported overshoot across workers.
 - Install migration 50 to claim eligible queued work under a capacity reservation without blocking on another owner.
 - Install migration 49 to release fully parked trees and reclaim them with a committed wake-up.

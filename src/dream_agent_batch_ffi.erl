@@ -15,12 +15,12 @@ run(Jobs, Capacity, Context, Execute, Store, Defer) ->
             {error, Reason}
     end.
 
--record(batch, {owner, token, capacity, context, execute, store, defer}).
+-record(batch, {owner, caller, token, capacity, context, execute, store, defer}).
 
 coordinate(Owner, Token, Jobs, Capacity, Context, Execute, Store, Defer) ->
     process_flag(trap_exit, true),
     Monitor = monitor(process, Owner),
-    Batch = #batch{owner = Monitor, token = Token, capacity = Capacity,
+    Batch = #batch{owner = Monitor, caller = Owner, token = Token, capacity = Capacity,
                    context = Context, execute = Execute, store = Store, defer = Defer},
     Records = advance(Batch, Jobs, 0, #{}, #{}, ready),
     Owner ! {Token, Records}.
@@ -35,6 +35,12 @@ advance(Batch, [{_, Job} | Rest], Index, Active, Done, held) ->
     advance(Batch, Rest, Index + 1, Active, Done#{Index => Record}, held);
 advance(Batch, [{Read, Job} | Rest], Index, Active, Done, ready)
   when map_size(Active) =:= 0; Read, map_size(Active) < Batch#batch.capacity ->
+    %% Store may have blocked while the caller exited. Its DOWN message
+    %% can still be queued when another slot becomes available.
+    case is_process_alive(Batch#batch.caller) of
+        false -> exit(owner_down);
+        true -> ok
+    end,
     Pid = spawn_link(?MODULE, execute,
         [self(), Batch#batch.token, Batch#batch.execute, Job, Batch#batch.context]),
     Mode = case Read of true -> ready; false -> writing end,
