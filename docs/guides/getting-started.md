@@ -7796,3 +7796,24 @@ A busy session or an earlier unprocessed input in the applicable order leaves th
 ## Checking the macOS host
 
 On macOS run `escript scripts/check-seatbelt.escript` for workspace access and `python3 scripts/check-seatbelt-cleanup.py` for socket denial and cancellation. Use an Apple C compiler and its matching SDK. The fixed program checks that it cannot bind a local TCP socket. Its child holds a file lock through the cancellation request. The host verifies termination and reacquires the lock before cleanup. A missing Seatbelt executable fails the check. A host port must independently verify cleanup of its own jobs, including descendants outside the initial process group.
+
+## Working inside a sandbox
+
+Pass a `WorkspaceAccess` function to `create_shell_tool` and `create_file_tools`. Resolve the live sandbox session from the trusted call and services. The session checks the run and organization before authorization. The backend receives a `WorkspaceRequest` with the original call and typed operation. Enforce the exact command, path, link resolution, current authority and business preconditions when applying it. Return only model-safe text. Reconcile uncertain effects before considering another attempt.
+
+Give each isolated helper its own worktree and session. Mount only authorized paths. Keep the original checkout and Git metadata outside the writable area. On macOS run `python3 scripts/check-worktree.py` for a fixed shell check in a disposable repository, including denied writes, cancellation and cleanup. A Git worktree alone offers no access control.
+
+### Bind tools to a sandbox session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workspace_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/sandbox.{
+  type WorkspaceAccess, create_file_tools, create_shell_tool,
+}
+import dream_agent/tool.{type Tool}
+
+pub fn workspace_tools(
+  access: WorkspaceAccess(services),
+) -> List(Tool(services)) {
+  [create_shell_tool(access), ..create_file_tools(access)]
+}
+```

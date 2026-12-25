@@ -16,10 +16,44 @@ import dream_agent/identity.{type RemoteJobId, type RunId}
 import dream_agent/internal/agent/authority.{get_organization}
 import dream_agent/internal/agent/callback.{run_guarded}
 import dream_agent/outcome.{SandboxFailed}
-import dream_errors.{type Error}
+import dream_agent/schema.{type Schema, build_schema, field, string_schema}
+import dream_agent/tool.{
+  type Tool, type ToolCall, type ToolFailure, type ToolOutput, ToolFailure,
+  set_read_only, text_output, tool,
+}
+import dream_errors.{type Error, get_message}
 import gleam/erlang/process.{type Monitor}
 import gleam/option.{None, Some}
 import gleam/result.{map_error, try}
+
+/// A request to the selected backend. Treat every string as untrusted input.
+/// Resolve files inside the granted workspace at the point of access.
+pub type WorkspaceOperation {
+  /// Execute inside the selected sandbox.
+  Shell(command: String)
+  /// Read a permitted text file.
+  ReadFile(path: String)
+  /// Write text to a permitted destination.
+  WriteFile(path: String, content: String)
+  /// Replace matching text under the backend's edit policy.
+  EditFile(path: String, before: String, after: String)
+  /// Find matching names beneath the supplied path.
+  FindFiles(path: String, pattern: String)
+  /// Search permitted file contents beneath the supplied path.
+  SearchFiles(path: String, query: String)
+}
+
+/// Trusted invocation identity travels separately from model arguments.
+pub type WorkspaceRequest {
+  /// Preserve the original action, revision, precondition and attempt.
+  WorkspaceRequest(call: ToolCall, operation: WorkspaceOperation)
+}
+
+/// Resolve the live session for an authorized call. The backend checks
+/// permissions again and returns only text cleared for model consumption.
+pub type WorkspaceAccess(services) =
+  fn(ToolCall, services) ->
+    Result(Session(WorkspaceRequest, String), ToolFailure)
 
 /// The identity established by the authorized run owner.
 pub type Scope {
@@ -479,6 +513,88 @@ pub fn stop_session(
   stop_backend(session.handle) |> map_error(build_error(_, session.scope.run))
 }
 
+/// Build an effectful shell tool. Never fall back to a host shell.
+///
+/// ### Bind tools to a sandbox session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workspace_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/sandbox.{
+///   type WorkspaceAccess, create_file_tools, create_shell_tool,
+/// }
+/// import dream_agent/tool.{type Tool}
+///
+/// pub fn workspace_tools(
+///   access: WorkspaceAccess(services),
+/// ) -> List(Tool(services)) {
+///   [create_shell_tool(access), ..create_file_tools(access)]
+/// }
+/// ```
+pub fn create_shell_tool(access: WorkspaceAccess(services)) -> Tool(services) {
+  create_workspace_tool(
+    access,
+    "shell",
+    "Run a command in the sandbox.",
+    command_schema(),
+  )
+}
+
+/// Build file tools for the same live session. Only read, find and search are reads.
+///
+/// ### Bind tools to a sandbox session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workspace_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/sandbox.{
+///   type WorkspaceAccess, create_file_tools, create_shell_tool,
+/// }
+/// import dream_agent/tool.{type Tool}
+///
+/// pub fn workspace_tools(
+///   access: WorkspaceAccess(services),
+/// ) -> List(Tool(services)) {
+///   [create_shell_tool(access), ..create_file_tools(access)]
+/// }
+/// ```
+pub fn create_file_tools(
+  access: WorkspaceAccess(services),
+) -> List(Tool(services)) {
+  let read =
+    create_workspace_tool(
+      access,
+      "read_file",
+      "Read a text file.",
+      read_schema(),
+    )
+  let write =
+    create_workspace_tool(
+      access,
+      "write_file",
+      "Write a text file.",
+      write_schema(),
+    )
+  let edit =
+    create_workspace_tool(
+      access,
+      "edit_file",
+      "Replace text in a file.",
+      edit_schema(),
+    )
+  let find =
+    create_workspace_tool(
+      access,
+      "find_files",
+      "Find files by name.",
+      find_schema(),
+    )
+  let search =
+    create_workspace_tool(
+      access,
+      "search_files",
+      "Search file contents.",
+      search_schema(),
+    )
+  [set_read_only(read), write, edit, set_read_only(find), set_read_only(search)]
+}
+
 @internal
 pub fn create_monitor(session: Session(operation, output)) -> Monitor {
   monitor_backend(session.handle)
@@ -633,4 +749,65 @@ fn validate_job(
     _, _, False -> Error(RemoteRestrictionsChanged(expected.id))
     _, _, _ -> Ok(Nil)
   }
+}
+
+fn create_workspace_tool(
+  access: WorkspaceAccess(services),
+  name: String,
+  description: String,
+  schema: Schema(WorkspaceOperation),
+) -> Tool(services) {
+  tool(name:, description:, input: schema, run: fn(operation, call, services) {
+    run_workspace(access, operation, call, services)
+  })
+}
+
+fn run_workspace(
+  access: WorkspaceAccess(services),
+  operation: WorkspaceOperation,
+  call: ToolCall,
+  services: services,
+) -> Result(ToolOutput, ToolFailure) {
+  use session <- try(access(call, services))
+  let request =
+    Request(call.run_id, call.actor, WorkspaceRequest(call, operation))
+  case run_operation(session, request) {
+    Ok(output) -> Ok(text_output(output))
+    Error(problem) -> Error(ToolFailure(get_message(problem)))
+  }
+}
+
+fn command_schema() -> Schema(WorkspaceOperation) {
+  use command <- field("command", string_schema(), "Command for the sandbox")
+  build_schema(Shell(command))
+}
+
+fn read_schema() -> Schema(WorkspaceOperation) {
+  use path <- field("path", string_schema(), "Workspace path")
+  build_schema(ReadFile(path))
+}
+
+fn write_schema() -> Schema(WorkspaceOperation) {
+  use path <- field("path", string_schema(), "Workspace path")
+  use content <- field("content", string_schema(), "Text to write")
+  build_schema(WriteFile(path, content))
+}
+
+fn edit_schema() -> Schema(WorkspaceOperation) {
+  use path <- field("path", string_schema(), "Workspace path")
+  use before <- field("before", string_schema(), "Text to replace")
+  use after <- field("after", string_schema(), "Replacement text")
+  build_schema(EditFile(path, before, after))
+}
+
+fn find_schema() -> Schema(WorkspaceOperation) {
+  use path <- field("path", string_schema(), "Workspace path")
+  use pattern <- field("pattern", string_schema(), "File name pattern")
+  build_schema(FindFiles(path, pattern))
+}
+
+fn search_schema() -> Schema(WorkspaceOperation) {
+  use path <- field("path", string_schema(), "Workspace path")
+  use query <- field("query", string_schema(), "Text to find")
+  build_schema(SearchFiles(path, query))
 }

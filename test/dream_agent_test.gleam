@@ -83,6 +83,7 @@ import dream_agent/turn_test
 import dream_agent/usage_test
 import dream_agent/wakeup_test
 import dream_agent/workflow_test
+import dream_agent/workspace_test
 import dream_test/coverage.{json_path, minimum_percent, show_missing}
 import dream_test/reporters/bdd
 import dream_test/runner.{exit_on_failure, results_reporters, run}
@@ -153,6 +154,7 @@ pub fn main() {
     rule_test.tests(),
     runtime_test.tests(),
     sandbox_test.tests(),
+    workspace_test.tests(),
     container_sandbox_test.tests(),
     host_sandbox_test.tests(),
     remote_sandbox_test.tests(),
