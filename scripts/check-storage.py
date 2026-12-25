@@ -2339,6 +2339,11 @@ def check_schema(psql, env, restart):
     check_message_caps(psql, env, support)
     check_subject_resolution(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_delivery_order.sql").read_text())
+    _, discovery = subprocess.check_output(
+        ["gleam", "run", "-m", "wakeup_fixture"], cwd=ROOT, env=env, text=True
+    ).splitlines()
+    recovery = (ROOT / "test/sql/reload_reserved_claim.sql").read_text()
+    execute(support + recovery.replace(":discovery", discovery))
     check_review_feedback(psql, env, support)
     check_feedback_driver(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_review_feedback.sql").read_text())
