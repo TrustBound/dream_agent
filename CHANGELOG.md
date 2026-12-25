@@ -8,6 +8,8 @@
 
 ### Added
 
+- Verify Anthropic cache charges across partial stream updates, including omitted counters and explicit zero.
+
 - Rebuild authorized input with `load_fallback_request` when switching providers, without transferring private provider state.
 - Before publishing, run `make check-registration`. It verifies that the installed Dream Standards rules flag both a self-dependency and an unshared public error for this package. Missing registration fails this separate check. Normal development uses `make check`.
 
