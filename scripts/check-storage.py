@@ -1541,6 +1541,66 @@ def check_message_caps(psql, env, support):
     print("Verified atomic message caps across competing publishers, rollback and reconnect")
 
 
+def check_combined_feed(psql, env, support, restart):
+    connection = support + """
+        SET ROLE fixture_writer;
+        BEGIN;
+        SET LOCAL dream_agent.organization='red';
+    """
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + """
+        INSERT INTO agent_sessions(organization,id,created_by)
+          SELECT 'red',pg_temp.id(n),'lee' FROM unnest(ARRAY[87000,87001,87002]) n;
+        INSERT INTO agent_run_trees(organization,root_run_id,generation) VALUES('red',pg_temp.id(87010),0);
+        SELECT agent_claim_tree('red',pg_temp.id(87010),pg_temp.id(87030),9007199254740993);
+        INSERT INTO agent_runs(organization,id,session_id,agent_ref,agent_name,definition_version,
+          run_version,root_run_id,parent_run_id,depth,agent_path,agent_refs,status,started_by,started_by_roles,
+          limits,mode,driver)
+        SELECT 'red',pg_temp.id(87010+n),pg_temp.id(87000+n),pg_temp.id(87040+n),'worker','v1',
+          pg_temp.id(87050+n),pg_temp.id(87010),CASE WHEN n>0 THEN pg_temp.id(87010) END,
+          CASE WHEN n=0 THEN 0 ELSE 1 END,CASE WHEN n=0 THEN 'root' ELSE 'root/worker' END,
+          CASE WHEN n=0 THEN ARRAY[pg_temp.id(87040)] ELSE ARRAY[pg_temp.id(87040),pg_temp.id(87040+n)] END,
+          'running','lee',ARRAY['member'],'{}','explicit','automatic' FROM unnest(ARRAY[0,1,2]) n;
+        INSERT INTO agent_feeds(organization,id,root_run_id) VALUES ('red',pg_temp.id(87020),pg_temp.id(87010));
+        SELECT agent_start_step('red',pg_temp.id(n),pg_temp.id(87030),1,'notice',NULL,NULL,NULL,'{}')
+          FROM unnest(ARRAY[87011,87012]) n;
+        COMMIT;
+    """)
+    first = """
+        SELECT (agent_finish_step('red',pg_temp.id(87012),pg_temp.id(87030),1,1,NULL,'{}','{}',
+          ARRAY[ROW(pg_temp.id(87020),pg_temp.id(87062),'progress','public',pg_temp.id(87072),
+            pg_temp.id(87082))::agent_feed_fact],'{}')).state='finished';
+    """
+    second = """
+        SELECT agent_flush_journal('{}', ARRAY[ROW('red',pg_temp.id(87011),pg_temp.id(87030),1,1,NULL,
+          '{}','{}',ARRAY[ROW(pg_temp.id(87020),pg_temp.id(87061),'inspect','diagnostic',pg_temp.id(87071),
+            pg_temp.id(87081))::agent_feed_fact],'{}')::agent_batch_finish]);
+        COMMIT;
+    """
+    # Rollback must neither consume a position nor make the result visible.
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + first + "ROLLBACK;")
+    compete_for_work(psql, env, connection, first, second)
+    restart()
+    subprocess.run(psql, env=env, text=True, check=True, input=connection + """
+        SELECT pg_temp.verify((SELECT count(*)=2 AND bool_and(step_sequence=1 AND root_run_id=pg_temp.id(87010))
+          AND array_agg(position ORDER BY position)=ARRAY[1,2]::bigint[]
+          AND array_agg(run_id ORDER BY position)=ARRAY[pg_temp.id(87012),pg_temp.id(87011)]
+          AND array_agg(session_id ORDER BY position)=ARRAY[pg_temp.id(87002),pg_temp.id(87001)]
+          AND array_agg(event_id ORDER BY position)=ARRAY[pg_temp.id(87062),pg_temp.id(87061)]
+          AND array_agg(visibility ORDER BY position)=ARRAY['public','diagnostic']
+          AND array_agg(payload_ref ORDER BY position)=ARRAY[pg_temp.id(87072),pg_temp.id(87071)]
+          AND array_agg(provenance_ref ORDER BY position)=ARRAY[pg_temp.id(87082),pg_temp.id(87081)]
+          FROM agent_feed_entries WHERE feed_id=pg_temp.id(87020)), 'one combined commit order');
+        SELECT pg_temp.verify((SELECT count(*)=1 AND bool_and(event_id=pg_temp.id(87061))
+          FROM agent_feed_entries WHERE feed_id=pg_temp.id(87020) AND position>1),
+          'resume after the first committed event');
+        SET LOCAL dream_agent.organization='blue';
+        SELECT pg_temp.verify(NOT EXISTS(SELECT FROM agent_feed_entries WHERE feed_id=pg_temp.id(87020)),
+          'tenant separation on reconnect');
+        COMMIT;
+    """)
+    print("Verified combined feed positions across competing single and batch child writers")
+
+
 def check_delivery_binding(psql, env, support):
     connection = support + """
         SET ROLE agent_runtime;
@@ -1996,7 +2056,7 @@ def check_control_driver(psql, env, support):
     print("Verified run control across fresh VMs with stale snapshot rejection and durable audit")
 
 
-def check_schema(psql, env):
+def check_schema(psql, env, restart):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
 
@@ -2132,6 +2192,7 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_wait_history.sql").read_text())
     check_delivery_order(psql, env, support)
     check_delivery_binding(psql, env, support)
+    check_combined_feed(psql, env, support, restart)
     check_message_caps(psql, env, support)
     check_subject_resolution(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_delivery_order.sql").read_text())
@@ -2201,8 +2262,12 @@ def main():
         try:
             subprocess.run([*control, "-l", log, "-o", f"-h '' -k {root}", "start"],
                            env=env, check=True)
+            def restart():
+                subprocess.run([*control, "-l", log, "-o", f"-h '' -k {root}", "restart"],
+                               env=env, check=True)
+
             check_schema([tools / "psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1",
-                          "-h", root, "-U", "fixture_owner", "-d", "postgres"], env)
+                          "-h", root, "-U", "fixture_owner", "-d", "postgres"], env, restart)
         except subprocess.CalledProcessError:
             if log.exists():
                 print(log.read_text())

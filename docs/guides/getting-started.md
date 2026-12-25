@@ -7901,3 +7901,9 @@ For an impossible group, close admission and record sibling cancellation with `a
 After acceptance, use migration 86 and `agent_process_ordered_input` for ordinary inputs. Pass the organization, session, source, source item and intended disposition. Check current authority and readiness under lock. SQL NULL leaves the input pending behind earlier work in the session or its source. A replay returns the original receipt with `replayed=true`. Return the recorded result without applying the operation again.
 
 Apply a fresh selection in the same transaction as its operation. Roll back both on failure. Read processing positions to reconstruct interleaving. Outbound feed positions are independent. Use the dedicated wake path for an answer that resolves a wait.
+
+## Resume a combined feed
+
+Use the organization and combined feed ID with the last committed position for replay. Both single and batched finishes allocate under the scoped feed lock. A child step sequence identifies its local origin and can repeat across siblings. Keep the event ID, run, session, local sequence, visibility, payload and provenance references with the committed position. Recheck the current audience and visibility in the reader query.
+
+The storage test rolls back a provisional finish, then makes two siblings with local sequence one contend for the same feed. A single finish commits before a waiting batch. After restarting the private database, resuming beyond the first committed position returns only the second event to an authorized diagnostic reader.

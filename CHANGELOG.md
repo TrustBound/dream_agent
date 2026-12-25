@@ -12,6 +12,8 @@
 
 ### Added
 
+- Verify combined feed order across competing child commits and a restart of the isolated PostgreSQL fixture.
+
 - Select ordinary inputs in shared or per-source order and identify replayed processing receipts.
 
 - Check required and partial sibling cancellation in the branch report transaction with `stop_failed_agents`.
