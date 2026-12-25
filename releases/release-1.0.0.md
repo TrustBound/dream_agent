@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Install migration 47 and update dispatch writers together. Supply the original worker and generation on new dispatches and recheck ownership after child admission.
 - Install migration 46 to complete a run under the current tree claim and roll back stale journal work.
 - Install migration 45 to record acceptance and processing positions independently for each session.
 - Install migration 44 to claim released or expired run trees with a fresh ownership generation.

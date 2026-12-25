@@ -1108,6 +1108,26 @@ def check_completion_race(psql, env, support):
             raise SystemExit("The buffered worker failed to observe ownership transfer")
 
 
+def check_dispatch_race(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+    """
+    first = """
+        BEGIN;
+        UPDATE agent_run_trees SET lease_until=clock_timestamp() WHERE root_run_id=pg_temp.id(37000);
+        SELECT (agent_claim_tree('red',pg_temp.id(37000),pg_temp.id(37003),9007199254740993)).generation=2;
+    """
+    second = """
+        SELECT pg_temp.reject($q$SELECT agent_start_dispatch('red',pg_temp.id(37000),pg_temp.id(37003),1,
+          pg_temp.id(37002),pg_temp.id(37005),pg_temp.id(37006),pg_temp.id(37007),'old-wire')$q$,'55000');
+        SELECT pg_temp.reject($q$SELECT agent_start_helper('red',pg_temp.id(37000),pg_temp.id(37003),1,pg_temp.id(37002),
+          ROW(pg_temp.id(37010),pg_temp.id(37011),pg_temp.id(37012),pg_temp.id(72),'research','v2',
+            'per_source',pg_temp.id(37013))::agent_helper_start)$q$,'55000');
+    """
+    compete_for_work(psql, env, connection, first, second)
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1179,6 +1199,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_input_positions.sql").read_text())
     check_completion_race(psql, env, support)
     execute(support + (ROOT / "test/sql/batch_support.sql").read_text() + (ROOT / "test/sql/reload_complete_run.sql").read_text())
+    check_dispatch_race(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_dispatch_fence.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
