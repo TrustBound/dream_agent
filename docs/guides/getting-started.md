@@ -4650,6 +4650,27 @@ Close the session on disconnect. Pending callers observe `ConnectionLost` throug
 
 ## Discover the MCP protocol
 
+Use `load_sign_in` when your transport returns JSON metadata. Supply the intended binding independently. The resource reader resolves the challenge through trusted services. Only a matching resource that lists the selected issuer can trigger the server reader. The reader receives the selected issuer from your binding. Discovery checks the returned issuer and token endpoint before producing a pending sign-in.
+
+Authorize destinations and redirects in the transport, check media types and validate endpoint safety. Do not send bearer credentials to either metadata reader. Check authorization capabilities and the browser destination before redirecting. Keep transport errors free of private data.
+
+### Discover sign-in metadata through a trusted transport <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_discovery.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/oauth.{
+  type Binding, type Discovery, type Pending, load_sign_in,
+}
+import dream_errors.{type Error}
+
+pub fn discover_sign_in(
+  binding: Binding,
+  discovery: Discovery(services),
+) -> Result(Pending, Error(AgentError)) {
+  load_sign_in(binding, discovery)
+}
+```
+
 Before opening the browser, check the protected resource and authorization server documents against the trusted connection. Validate endpoint safety and metadata syntax separately. Bind the resulting pending value to a private single-use record. Keep state secrets, codes, PKCE verifiers and tokens out of these values and all model messages.
 
 Opening the URL does not complete sign-in. On a successful callback, verify the exact redirect and state, reject duplicate parameters and resolve the current account and connection independently. Pass the decoded issuer unchanged. A present issuer must match exactly. An omitted issuer fails when the authorization server advertised it. Use the checked binding for exchange only after atomically consuming the sign-in record. The adapter must complete PKCE and check the token response.

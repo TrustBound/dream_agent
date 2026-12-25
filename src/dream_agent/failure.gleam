@@ -42,6 +42,10 @@ pub type SandboxFailure {
 
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
+  /// The protected resource metadata transport crashed.
+  ResourceDiscoveryCrashed
+  /// The authorization server metadata transport crashed.
+  ServerDiscoveryCrashed
   /// Invalid authorization response encoding.
   InvalidAuthorizationQuery
   /// Repeated authorization response parameter.

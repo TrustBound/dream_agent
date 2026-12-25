@@ -9,17 +9,22 @@ import dream_agent/failure.{
   AuthorizationIssuerChanged, AuthorizationIssuerMissing,
   AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, InvalidAuthorizationQuery,
-  InvalidAuthorizationResponse, MissingBrowserState,
-  RepeatedAuthorizationParameter, StateConsumptionCrashed,
+  InvalidAuthorizationResponse, InvalidPacket, MissingBrowserState,
+  RepeatedAuthorizationParameter, ResourceDiscoveryCrashed,
+  ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/internal/agent/callback.{run_guarded}
+import dream_agent/internal/mcp/json_rpc.{parse_document}
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
 import gleam/dict.{type Dict, get, has_key, insert, new}
+import gleam/dynamic/decode.{
+  type Decoder, bool, field, list, map, optional_field, run, string, success,
+}
 import gleam/list.{contains, try_fold}
 import gleam/option.{type Option, None, Some}
-import gleam/result.{replace_error, try}
+import gleam/result.{map_error, replace_error, try}
 import gleam/uri.{parse_query}
 
 /// Reference to the adapter's private, single-use sign-in record.
@@ -110,9 +115,82 @@ pub type SignInAdapter(proof, receipt) {
   )
 }
 
+/// Fetch metadata through the harness's trusted transport. Supply approved
+/// endpoints and transport policy through services. Send no user credentials.
+pub type Discovery(services) {
+  /// Resolve the challenge for the requested resource first. Read server
+  /// metadata only for the preselected issuer after checking membership.
+  Discovery(
+    services: services,
+    read_resource: fn(Resource, services) -> Result(String, Error(AgentError)),
+    read_server: fn(Issuer, services) -> Result(String, Error(AgentError)),
+  )
+}
+
+type ResourceDocument {
+  ResourceDocument(resource: Resource, issuers: List(Issuer))
+}
+
+type ServerDocument {
+  ServerDocument(
+    issuer: Issuer,
+    token_endpoint: String,
+    advertisement: Option(Bool),
+  )
+}
+
 type Answer {
   Granted(AuthorizationCode)
   Refused
+}
+
+/// Check both metadata documents against a trusted sign-in binding.
+/// The transport validates URLs, redirects, media types and endpoint policy.
+/// The caller checks authorization capabilities before opening a browser.
+///
+/// ### Discover sign-in metadata through a trusted transport <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_discovery.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/oauth.{
+///   type Binding, type Discovery, type Pending, load_sign_in,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn discover_sign_in(
+///   binding: Binding,
+///   discovery: Discovery(services),
+/// ) -> Result(Pending, Error(AgentError)) {
+///   load_sign_in(binding, discovery)
+/// }
+/// ```
+pub fn load_sign_in(
+  binding: Binding,
+  discovery: Discovery(services),
+) -> Result(Pending, Error(AgentError)) {
+  use resource <- try(load_document(
+    binding,
+    discovery.read_resource,
+    binding.resource,
+    discovery.services,
+    build_resource_document(),
+    ResourceDiscoveryCrashed,
+  ))
+  use _ <- try(validate_resource(binding, resource))
+  use server <- try(load_document(
+    binding,
+    discovery.read_server,
+    binding.issuer,
+    discovery.services,
+    build_server_document(),
+    ServerDiscoveryCrashed,
+  ))
+  validate_server(
+    binding,
+    server.issuer,
+    server.token_endpoint,
+    server.advertisement == Some(True),
+  )
 }
 
 /// Match both documents against the selected connection before redirect.
@@ -146,27 +224,16 @@ pub fn validate_metadata(
   binding: Binding,
   metadata: Metadata,
 ) -> Result(Pending, Error(AgentError)) {
-  use _ <- try(require_match(
-    binding.resource == metadata.resource,
+  use _ <- try(validate_resource(
     binding,
-    AuthorizationResourceChanged,
+    ResourceDocument(metadata.resource, metadata.authorization_servers),
   ))
-  use _ <- try(require_match(
-    contains(metadata.authorization_servers, binding.issuer),
+  validate_server(
     binding,
-    AuthorizationIssuerUnlisted,
-  ))
-  use _ <- try(require_match(
-    binding.issuer == metadata.issuer,
-    binding,
-    AuthorizationIssuerChanged,
-  ))
-  use _ <- try(require_match(
-    binding.token_endpoint == metadata.token_endpoint,
-    binding,
-    AuthorizationBindingChanged,
-  ))
-  Ok(Pending(binding, metadata.advertises_issuer))
+    metadata.issuer,
+    metadata.token_endpoint,
+    metadata.advertises_issuer,
+  )
 }
 
 /// Check the returned issuer and live binding before exchanging the code.
@@ -263,6 +330,79 @@ pub fn handle_callback(
         AuthorizationExchangeCrashed,
       )
   }
+}
+
+fn load_document(
+  binding: Binding,
+  read: fn(target, services) -> Result(String, Error(AgentError)),
+  subject: target,
+  services: services,
+  decoder: Decoder(document),
+  failure: McpFailure,
+) -> Result(document, Error(AgentError)) {
+  // A transport exception may include private headers. Keep the phase only.
+  use result <- try(replace_error(
+    run_guarded(read, subject, services),
+    build_error(binding, failure),
+  ))
+  use body <- try(result)
+  use raw <- try(map_error(parse_document(body), build_error(binding, _)))
+  case run(raw, decoder) {
+    Ok(value) -> Ok(value)
+    Error(errors) -> Error(build_error(binding, InvalidPacket(errors)))
+  }
+}
+
+fn build_resource_document() -> Decoder(ResourceDocument) {
+  use resource <- field("resource", string)
+  use issuers <- field("authorization_servers", list(map(string, Issuer)))
+  success(ResourceDocument(Resource(resource), issuers))
+}
+
+fn build_server_document() -> Decoder(ServerDocument) {
+  use issuer <- field("issuer", string)
+  use endpoint <- field("token_endpoint", string)
+  use advertisement <- optional_field(
+    "authorization_response_iss_parameter_supported",
+    None,
+    map(bool, Some),
+  )
+  success(ServerDocument(Issuer(issuer), endpoint, advertisement))
+}
+
+fn validate_resource(
+  binding: Binding,
+  document: ResourceDocument,
+) -> Result(Nil, Error(AgentError)) {
+  use _ <- try(require_match(
+    binding.resource == document.resource,
+    binding,
+    AuthorizationResourceChanged,
+  ))
+  require_match(
+    contains(document.issuers, binding.issuer),
+    binding,
+    AuthorizationIssuerUnlisted,
+  )
+}
+
+fn validate_server(
+  binding: Binding,
+  issuer: Issuer,
+  endpoint: String,
+  advertised: Bool,
+) -> Result(Pending, Error(AgentError)) {
+  use _ <- try(require_match(
+    binding.issuer == issuer,
+    binding,
+    AuthorizationIssuerChanged,
+  ))
+  use _ <- try(require_match(
+    binding.token_endpoint == endpoint,
+    binding,
+    AuthorizationBindingChanged,
+  ))
+  Ok(Pending(binding, advertised))
 }
 
 fn run_exchange(
