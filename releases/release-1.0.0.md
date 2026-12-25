@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Choose RootOnly or MaxDepth with a checked positive depth. Migration 79 validates stored depth on new runs and updates to limits.
+
 - Choose StopOnFirstRestart or AllowRestarts and NoShutdownGrace or ShutdownGrace explicitly. Enabled counts and durations must be positive.
 
 - Verify Seatbelt socket denial and cancellation of a fixed process group on macOS.

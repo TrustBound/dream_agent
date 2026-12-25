@@ -1,13 +1,13 @@
 //// Resolution is a pure operation. The caller values in these fixtures
 //// exercise precedence and carry no application spending policy.
 
-import checked_capacity.{capacity}
+import checked_capacity.{capacity, depth}
 import dream_agent/config.{
   create_config, create_controls, require_controls, set_budget, set_defaults,
   set_limits, validate_config,
 }
 import dream_agent/error.{AgentError}
-import dream_agent/failure.{InvalidAgentCapacity}
+import dream_agent/failure.{InvalidAgentCapacity, InvalidTreeDepth}
 import dream_agent/limit.{
   CacheReadTokens, CacheWriteTokens, ConvertedCostCap, CostCap, CountExecuting,
   CountUnfinished, HelperBudget, InputTokens, OrganizationBudget, OutputTokens,
@@ -29,9 +29,51 @@ import snippets/agent_counting.{agent_counting}
 import snippets/managed_controls.{managed_controls}
 import snippets/run_budget.{run_budget}
 import snippets/run_shape.{run_shape}
+import snippets/tree_depth.{lead_only, stored_depth}
 
 pub fn tests() -> TestSuite {
   describe("Run controls", [
+    it("refuse zero enabled depth before resolving limits", fn() {
+      // Act
+      let actual = run_shape(depth: 0, agents: 1, turns: 20)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Maximum depth must be positive",
+          AgentError(None, None, ConfigInvalid(InvalidTreeDepth(0))),
+        )),
+      )
+      |> or_fail_with("Expected an explicit positive depth")
+    }),
+    it("refuse negative enabled depth before resolving limits", fn() {
+      // Act
+      let actual = run_shape(depth: -1, agents: 1, turns: 20)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Maximum depth must be positive",
+          AgentError(None, None, ConfigInvalid(InvalidTreeDepth(-1))),
+        )),
+      )
+      |> or_fail_with("Expected an explicit positive depth")
+    }),
+    it("inherit root only and allow an explicit positive override", fn() {
+      // Arrange
+      let defaults = lead_only(create_limits())
+      // Act
+      let inherited = apply_limits(create_limits(), defaults)
+      let changed =
+        apply_limits(set_max_depth(create_limits(), depth(2)), defaults)
+      // Assert
+      #(stored_depth(inherited), stored_depth(changed))
+      |> should
+      |> be_equal(#(0, 2))
+      |> or_fail_with("Expected zero only for the stored lead-only policy")
+    }),
     it("refuse zero tree capacity before resolving limits", fn() {
       // Act
       let actual = run_shape(depth: 2, agents: 0, turns: 20)
@@ -82,7 +124,7 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Shape(3, capacity(10), 50, CountExecuting))
+      |> be_equal(Shape(depth(3), capacity(10), 50, CountExecuting))
       |> or_fail_with(
         "A capacity change must preserve the application counting policy",
       )
@@ -102,7 +144,7 @@ pub fn tests() -> TestSuite {
         // Assert
         actual
         |> should
-        |> be_equal(Shape(3, capacity(10), 50, CountUnfinished))
+        |> be_equal(Shape(depth(3), capacity(10), 50, CountUnfinished))
         |> or_fail_with(
           "A run can override only how the tree counts its members",
         )
@@ -116,7 +158,7 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Shape(3, capacity(20), 50, CountExecuting))
+      |> be_equal(Shape(depth(3), capacity(20), 50, CountExecuting))
       |> or_fail_with(
         "Changing membership does not change the numeric defaults",
       )
@@ -128,7 +170,7 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Shape(3, capacity(20), 50, CountUnfinished))
+      |> be_equal(Shape(depth(3), capacity(20), 50, CountUnfinished))
       |> or_fail_with(
         "Expected the operation to use the shipped shape only where both selections omit a value",
       )
@@ -140,7 +182,7 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Shape(2, capacity(10), 20, CountUnfinished))
+      |> be_equal(Shape(depth(2), capacity(10), 20, CountUnfinished))
       |> or_fail_with(
         "Expected the operation to combine per-run turns with application depth and concurrency",
       )
@@ -149,15 +191,17 @@ pub fn tests() -> TestSuite {
       "resolve depth at the run while keeping application turns and shipped concurrency",
       fn() {
         // Arrange
-        let defaults = create_limits() |> set_max_depth(2) |> set_max_turns(20)
+        let defaults =
+          create_limits() |> set_max_depth(depth(2)) |> set_max_turns(20)
 
         // Act
-        let actual = apply_limits(create_limits() |> set_max_depth(3), defaults)
+        let actual =
+          apply_limits(create_limits() |> set_max_depth(depth(3)), defaults)
 
         // Assert
         actual
         |> should
-        |> be_equal(Shape(3, capacity(20), 20, CountUnfinished))
+        |> be_equal(Shape(depth(3), capacity(20), 20, CountUnfinished))
         |> or_fail_with(
           "Expected the operation to resolve depth at the run while keeping application turns and shipped concurrency",
         )
@@ -167,7 +211,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let defaults =
         create_limits()
-        |> set_max_depth(2)
+        |> set_max_depth(depth(2))
         |> set_max_concurrent_agents(capacity(10))
 
       // Act
@@ -180,7 +224,7 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Shape(2, capacity(20), 50, CountUnfinished))
+      |> be_equal(Shape(depth(2), capacity(20), 50, CountUnfinished))
       |> or_fail_with(
         "Expected the operation to keep application depth while changing only concurrency",
       )
@@ -189,12 +233,12 @@ pub fn tests() -> TestSuite {
       // Arrange
       let defaults =
         create_limits()
-        |> set_max_depth(2)
+        |> set_max_depth(depth(2))
         |> set_max_concurrent_agents(capacity(10))
         |> set_max_turns(20)
       let run =
         create_limits()
-        |> set_max_depth(3)
+        |> set_max_depth(depth(3))
         |> set_max_concurrent_agents(capacity(20))
         |> set_max_turns(50)
 
@@ -204,7 +248,7 @@ pub fn tests() -> TestSuite {
       // Assert
       actual
       |> should
-      |> be_equal(Shape(3, capacity(20), 50, CountUnfinished))
+      |> be_equal(Shape(depth(3), capacity(20), 50, CountUnfinished))
       |> or_fail_with(
         "Expected the operation to override all application fields independently",
       )
@@ -309,7 +353,8 @@ pub fn tests() -> TestSuite {
       // Arrange
       let assert Ok(registry) = validate_config(create_config())
       let run =
-        create_controls() |> set_limits(create_limits() |> set_max_depth(2))
+        create_controls()
+        |> set_limits(create_limits() |> set_max_depth(depth(2)))
 
       // Act
       let actual = require_controls(run, registry, inherited: [])
@@ -360,7 +405,7 @@ pub fn tests() -> TestSuite {
       |> be_equal(
         Ok(
           ResolvedControls(
-            Shape(3, capacity(20), 50, CountUnfinished),
+            Shape(depth(3), capacity(20), 50, CountUnfinished),
             tree,
             [],
           ),
@@ -378,7 +423,7 @@ pub fn tests() -> TestSuite {
       let actual =
         managed_controls(
           tree,
-          defaults: create_limits() |> set_max_depth(2),
+          defaults: create_limits() |> set_max_depth(depth(2)),
           overrides: create_limits() |> set_max_turns(20),
           inherited: [],
         )
@@ -389,7 +434,7 @@ pub fn tests() -> TestSuite {
       |> be_equal(
         Ok(
           ResolvedControls(
-            Shape(2, capacity(20), 20, CountUnfinished),
+            Shape(depth(2), capacity(20), 20, CountUnfinished),
             tree,
             [],
           ),
@@ -425,10 +470,14 @@ pub fn tests() -> TestSuite {
         |> should
         |> be_equal(
           Ok(
-            ResolvedControls(Shape(3, capacity(20), 50, CountUnfinished), tree, [
-              OrganizationBudget(nil, organization),
-              HelperBudget(max, child),
-            ]),
+            ResolvedControls(
+              Shape(depth(3), capacity(20), 50, CountUnfinished),
+              tree,
+              [
+                OrganizationBudget(nil, organization),
+                HelperBudget(max, child),
+              ],
+            ),
           ),
         )
         |> or_fail_with(
@@ -465,7 +514,7 @@ pub fn tests() -> TestSuite {
       |> should
       |> be_equal(
         Ok(ResolvedControls(
-          Shape(3, capacity(10), 50, CountUnfinished),
+          Shape(depth(3), capacity(10), 50, CountUnfinished),
           replacement,
           inherited,
         )),
@@ -492,10 +541,14 @@ pub fn tests() -> TestSuite {
       |> should
       |> be_equal(
         Ok(
-          ResolvedControls(Shape(3, capacity(20), 50, CountUnfinished), tree, [
-            HelperBudget(nil, tree),
-            HelperBudget(max, tree),
-          ]),
+          ResolvedControls(
+            Shape(depth(3), capacity(20), 50, CountUnfinished),
+            tree,
+            [
+              HelperBudget(nil, tree),
+              HelperBudget(max, tree),
+            ],
+          ),
         ),
       )
       |> or_fail_with(

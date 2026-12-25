@@ -1,6 +1,6 @@
 //// Verify the optional team boundary without running a model or a scheduler.
 
-import checked_capacity.{capacity}
+import checked_capacity.{capacity, depth}
 import dream_access.{create_agent_ref}
 import dream_agent/action.{ActionRef, ActionRevision}
 import dream_agent/agent.{
@@ -941,7 +941,7 @@ fn actor() -> Parent {
     )
   let controls =
     ResolvedControls(
-      Shape(3, capacity(20), 10, CountExecuting),
+      Shape(depth(3), capacity(20), 10, CountExecuting),
       create_budget(RequestCap(4)),
       [],
     )

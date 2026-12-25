@@ -1,6 +1,6 @@
 //// Verify stable workflow keys, authorized replay and partial group recovery.
 
-import checked_capacity.{capacity}
+import checked_capacity.{capacity, depth}
 import dream_access.{anyone, create_agent_ref, role}
 import dream_agent/access.{create_tool_ref}
 import dream_agent/action.{ActionRef, ActionRevision, Inconclusive}
@@ -5664,7 +5664,7 @@ fn parent() -> Parent {
     )
   let controls =
     ResolvedControls(
-      Shape(3, capacity(20), 10, CountExecuting),
+      Shape(depth(3), capacity(20), 10, CountExecuting),
       create_budget(RequestCap(4)),
       [],
     )
