@@ -1169,6 +1169,10 @@ To reactivate a fully parked tree, authorize the committed trigger, verify the s
 
 Call `agent_release_tree` with the remaining automatic work. The transaction checks all members for live processes, returns claimed wake-ups to the queue, requires ready work for each runnable automatic member, records the release and clears the lease. Keep manual runs under caller control. Preserve existing waits. If the transaction fails, the ownership and queue changes roll back together.
 
+For existing run targets, install migration 50. Reserve actual capacity in the trusted driver before claiming work. Under current authorization and session eligibility checks construct `agent_work_admission` with this transaction ID, organization, worker, tree, trigger, target, run version, observed generation, reservation reference and eligibility. Hold those checks and the reservation through commit. Never construct admission from a notification or caller input. The database checks the proof and locks the target. The driver enforces its configured capacity and owns reservation accounting.
+
+Call `agent_claim_eligible_work` with the admission and explicit lease duration. A missing reservation, blocked row, ineligible target or mismatched claim returns NULL. Return unused capacity and leave the target discoverable. Recheck when capacity returns. A live owner can claim another trigger without changing its generation. An expired claim can transfer unfinished work. After commit, use the returned generation. Keep a manual target ready for explicit advance. Continue to observe the original caller's return choice independently of the worker that acquired the claim.
+
 A successor needs its own valid tree claim. Under the new generation, verify capacity, permissions and session eligibility before `agent_claim_wakeup`. An empty result means no ready work was taken. Reuse the committed journal, including a completed model result. Reconcile any outstanding effect before dispatch. The driver controls shutdown and scheduling separately.
 
 <a id="plan-recovery-without-dispatch"></a>

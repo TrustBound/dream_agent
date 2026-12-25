@@ -1165,6 +1165,32 @@ def check_park_race(psql, env, support):
     compete_for_work(psql, env, connection, first, second)
 
 
+def check_work_race(psql, env, support):
+    connection = support + """
+        SET ROLE agent_runtime;
+        SET dream_agent.scope='runtime';
+        CREATE FUNCTION pg_temp.claim_work(server integer) RETURNS agent_wakeups LANGUAGE sql AS $$
+          SELECT agent_claim_eligible_work(ROW(pg_current_xact_id(),'red',pg_temp.id(server),
+            pg_temp.id(40000),pg_temp.id(40010),pg_temp.id(40000),pg_temp.id(40002),0,
+            pg_temp.id(server+10),true)::agent_work_admission,9007199254740993)
+        $$;
+    """
+    options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with subprocess.Popen(psql, **options) as holder, subprocess.Popen(psql, **options) as other:
+        try:
+            first = "BEGIN; SELECT (pg_temp.claim_work(40030)).claimed_generation=1;"
+            if read_session(holder, connection + first) != "t":
+                raise SystemExit("The first worker did not acquire the trigger")
+            if read_session(other, connection + "SELECT pg_temp.claim_work(40031) IS NULL;") != "t":
+                raise SystemExit("A locked tree was claimed twice")
+            holder.stdin.write("COMMIT;\n")
+        finally:
+            holder.stdin.close()
+            other.stdin.close()
+        if holder.wait() or other.wait():
+            raise SystemExit("Competing queue admissions failed")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1242,6 +1268,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_session_request.sql").read_text())
     check_park_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_park_tree.sql").read_text())
+    check_work_race(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_eligible_work.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
