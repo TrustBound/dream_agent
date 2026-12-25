@@ -1184,7 +1184,8 @@ def check_work_race(psql, env, support):
             raise SystemExit(f"Expected {expected!r} from claim driver, got {actual!r}")
 
     with subprocess.Popen(command, cwd=ROOT, **options) as full:
-        expect(full, "reserve 40010")
+        expect(full, "target")
+        expect(full, "reserve 40010", "40010")
         expect(full, "full", "full")
         if full.wait():
             raise SystemExit("Capacity exhaustion failed")
@@ -1193,12 +1194,15 @@ def check_work_race(psql, env, support):
             subprocess.Popen(command, cwd=ROOT, **options) as winner, \
             subprocess.Popen(command, cwd=ROOT, **options) as contender:
         try:
-            expect(winner, "reserve 40010")
+            expect(winner, "target")
+            expect(winner, "reserve 40010", "40010")
             expect(winner, "claim 40010 40040", "40040")
-            first = "BEGIN; SELECT (pg_temp.claim_work(40030,40040)).claimed_generation=1;"
-            if read_session(holder, connection + first) != "t":
+            transaction = read_session(holder, connection + "BEGIN; SELECT pg_current_xact_id();")
+            first = "SELECT (pg_temp.claim_work(40030,40040)).claimed_generation=1;"
+            if read_session(holder, first) != "t":
                 raise SystemExit("The first worker did not acquire the trigger")
-            expect(contender, "reserve 40010")
+            expect(contender, "target")
+            expect(contender, "reserve 40010", "40010")
             expect(contender, "claim 40010 40041", "40041")
             if read_session(other, connection + "SELECT pg_temp.claim_work(40031,40041) IS NULL;") != "t":
                 raise SystemExit("A locked tree was claimed twice")
@@ -1213,6 +1217,7 @@ def check_work_race(psql, env, support):
         if holder.wait() or other.wait() or winner.wait() or contender.wait():
             raise SystemExit("Competing queue admissions failed")
     print("Verified claim driver capacity exhaustion, committed transfer and competing release")
+    return transaction
 
 
 def check_budget_race(psql, env, support):
@@ -1383,6 +1388,51 @@ def check_writer_revision(psql, env, support):
     compete_for_work(psql, env, connection, launch, launch + "COMMIT;\n")
 
 
+def check_lost_claim(psql, env, support):
+    options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    scope = support + "SET ROLE agent_runtime; SET dream_agent.scope='runtime';\n"
+    with subprocess.Popen(["gleam", "run", "-m", "claim_fixture"], cwd=ROOT, **options) as driver, \
+            subprocess.Popen(psql, **options) as owner:
+        try:
+            if driver.stdout.readline().strip() != "target" or read_session(driver, "40011") != "reserve 40011":
+                raise SystemExit("Driver did not request the remaining target")
+            if read_session(driver, "40042") != "claim 40011 40042":
+                raise SystemExit("Claim did not preserve the reservation")
+            transaction = read_session(owner, scope + "BEGIN; SELECT pg_current_xact_id();")
+            claim = """
+                SELECT FROM agent_claim_eligible_work(ROW(pg_current_xact_id(),'red',pg_temp.id(40031),
+                  pg_temp.id(40000),pg_temp.id(40011),pg_temp.id(40000),pg_temp.id(40002),2,
+                  pg_temp.id(40042),true)::agent_work_admission,9007199254740993);
+                COMMIT;
+            """
+            owner.stdin.write(claim)
+            owner.stdin.close()
+            if owner.wait():
+                raise SystemExit("Claim transaction failed")
+            # Withhold the commit result. The VM must retain the slot and avoid dispatch.
+            if read_session(driver, "lost") != "unconfirmed 40042":
+                raise SystemExit("Driver reused an uncertain reservation")
+        finally:
+            owner.stdin.close()
+            driver.stdin.close()
+        if driver.wait():
+            raise SystemExit("Unconfirmed claim driver failed")
+    recovered = subprocess.check_output(
+        [*psql, "-v", f"claim_transaction={transaction}"], env=env, text=True,
+        input=scope + """
+            SELECT count(*)=1 AND bool_and(claimed_generation=2 AND observed_generation=2)
+            FROM agent_work_receipts WHERE organization='red' AND worker=pg_temp.id(40031)
+              AND capacity_ref=pg_temp.id(40042) AND checked_in=:'claim_transaction'::xid8
+              AND trigger_id=pg_temp.id(40011) AND target_id=pg_temp.id(40000)
+              AND root_run_id=pg_temp.id(40000) AND run_version=pg_temp.id(40002);
+            SELECT NOT EXISTS(SELECT FROM agent_steps WHERE run_id=pg_temp.id(40000));
+        """,
+    )
+    if recovered.splitlines() != ["t", "t"]:
+        raise SystemExit("Could not recover the exact claim without advancing manual work")
+    print("Verified lost claim acknowledgement in a fresh session without manual advancement")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1460,8 +1510,12 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_session_request.sql").read_text())
     check_park_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_park_tree.sql").read_text())
-    check_work_race(psql, env, support)
+    original_transaction = check_work_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_eligible_work.sql").read_text())
+    subprocess.run([*psql, "-v", f"original_transaction={original_transaction}"],
+                   input=support + (ROOT / "test/sql/reload_work_receipts.sql").read_text(),
+                   text=True, env=env, check=True)
+    check_lost_claim(psql, env, support)
     check_budget_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_remote_wait(psql, env, support)
