@@ -1109,6 +1109,96 @@ def check_input_race(psql, env, support):
                      f"SELECT pg_temp.verify({last}=3,'allocate after the committed predecessor');")
 
 
+def check_driver_ownership(psql, env, support):
+    # Use a separate committed run per operation. First prove it would succeed
+    # before takeover, then pause the public driver after observing its claim.
+    operations = {
+        65000: "agent_flush_journal(ARRAY[ROW('red',pg_temp.id(65000),pg_temp.id(65004),1,"
+               "'user_message',NULL,NULL,pg_temp.id(65005),'{}')::agent_batch_start],'{}')",
+        65100: "agent_start_dispatch('red',pg_temp.id(65100),pg_temp.id(65104),1,pg_temp.id(65102),"
+               "pg_temp.id(65105),pg_temp.id(65106),pg_temp.id(65107),'old-wire')",
+        65200: "agent_start_helper('red',pg_temp.id(65200),pg_temp.id(65204),1,pg_temp.id(65202),"
+               "ROW(pg_temp.id(65210),pg_temp.id(65211),pg_temp.id(65212),pg_temp.id(72),'research',"
+               "'v2','per_source',pg_temp.id(65213))::agent_helper_start)",
+        65300: "agent_complete_run(ROW('red',pg_temp.id(65300),pg_temp.id(65304),1,1,pg_temp.id(65305),"
+               "'{}','{}','{}','{}')::agent_batch_finish,pg_temp.id(65302),pg_temp.id(65306))",
+        65400: "agent_release_tree('red',pg_temp.id(65400),pg_temp.id(65404),1,'{}')",
+    }
+    options = dict(env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    writer = support + "SET ROLE fixture_writer; SET dream_agent.organization='red';"
+    runtime = support + "SET ROLE agent_runtime; SET dream_agent.scope='runtime';"
+    subprocess.run(psql, env=env, text=True, check=True,
+                   input=support + (ROOT / "test/sql/ownership_races.sql").read_text())
+    with subprocess.Popen(["gleam", "run", "-m", "ownership_fixture"], cwd=ROOT, **options) as driver:
+        try:
+            if driver.stdout.readline().strip() != "snapshot":
+                raise SystemExit("Missing ownership snapshot request")
+            for root, operation in operations.items():
+                scope = runtime if root == 65400 else writer
+                subprocess.run(psql, env=env, text=True, check=True,
+                               input=scope + f"BEGIN; SELECT FROM {operation}; ROLLBACK;")
+                view = subprocess.check_output(psql, env=env, text=True, input=writer + f"""
+                    SELECT r.organization,r.id,r.session_id,r.run_version,r.agent_ref,r.definition_version,
+                      r.driver,r.status,t.owner,t.generation
+                    FROM agent_runs r JOIN agent_run_trees t USING(organization,root_run_id)
+                    WHERE r.id=pg_temp.id({root}) AND r.started_by='lee';
+                """).strip()
+                fields = view.split("|")
+                exact = "|".join(fields[i] for i in (0, 1, 3, 8, 9))
+                if read_session(driver, view) != exact:
+                    raise SystemExit("The public driver changed the observed claim or run version")
+                with subprocess.Popen(psql, **options) as old, subprocess.Popen(psql, **options) as new:
+                    try:
+                        pid = int(read_session(old, scope + "SELECT pg_backend_pid();"))
+                        transfer = writer + f"""
+                            BEGIN;
+                            UPDATE agent_run_trees SET lease_until=clock_timestamp()
+                              WHERE root_run_id=pg_temp.id({root});
+                            SELECT (agent_claim_tree('red',pg_temp.id({root}),pg_temp.id({root+8}),
+                              9007199254740993)).generation=2;
+                        """
+                        if read_session(new, transfer) != "t":
+                            raise SystemExit("Tree takeover failed")
+                        old.stdin.write(f"""
+                            DO $attempt$ BEGIN PERFORM {operation};
+                              RAISE EXCEPTION 'Stale operation applied';
+                            EXCEPTION WHEN SQLSTATE '55000' THEN
+                              PERFORM set_config('fixture.refusal',SQLSTATE,false);
+                            END $attempt$;
+                            SELECT current_setting('fixture.refusal');
+                        """)
+                        old.stdin.close()
+                        wait_for_blocked_session(new, old, pid)
+                        new.stdin.write("COMMIT;\n")
+                    finally:
+                        new.stdin.close()
+                    refusal = old.stdout.readline().strip()
+                    if new.wait() or old.wait() or refusal != "55000":
+                        raise SystemExit("Expected an actual stale-owner refusal")
+                if read_session(driver, refusal) != "snapshot":
+                    raise SystemExit("The public driver did not preserve ownership loss")
+                inspect = writer + f"""
+                    SELECT pg_temp.verify((agent_renew_tree('red',pg_temp.id({root}),pg_temp.id({root+8}),
+                      2,9007199254740993)).generation=2,'renewal preserves the replacement generation');
+                    SELECT pg_temp.verify((SELECT status='running' AND run_version=pg_temp.id({root+2})
+                      FROM agent_runs WHERE id=pg_temp.id({root}))
+                      AND NOT EXISTS(SELECT FROM agent_steps WHERE run_id=pg_temp.id({root})
+                        AND NOT (kind='run_finished' AND state='started'))
+                      AND NOT EXISTS(SELECT FROM agent_tool_dispatches WHERE run_id=pg_temp.id({root}))
+                      AND NOT EXISTS(SELECT FROM agent_runs WHERE parent_run_id=pg_temp.id({root}))
+                      AND NOT EXISTS(SELECT FROM agent_tree_releases WHERE root_run_id=pg_temp.id({root})),
+                      'stale writes leave no effects');
+                """
+                subprocess.run(psql, env=env, text=True, check=True, input=inspect)
+            if read_session(driver, "finished") != "complete":
+                raise SystemExit("Missing final ownership receipt")
+        finally:
+            driver.stdin.close()
+        if driver.wait():
+            raise SystemExit("Public step driver failed")
+    print("Verified takeover through run_next_step for journal, dispatch, child, completion and release")
+
+
 def check_completion_race(psql, env, support):
     connection = support + (ROOT / "test/sql/batch_support.sql").read_text() + """
         SET ROLE fixture_writer;
@@ -1781,6 +1871,7 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_claim_tree.sql").read_text())
     check_input_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_input_positions.sql").read_text())
+    check_driver_ownership(psql, env, support)
     check_completion_race(psql, env, support)
     execute(support + (ROOT / "test/sql/batch_support.sql").read_text() + (ROOT / "test/sql/reload_complete_run.sql").read_text())
     check_dispatch_race(psql, env, support)

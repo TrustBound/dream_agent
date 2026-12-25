@@ -291,6 +291,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## Testing
 
+- Verify journal, dispatch, helper creation, finalization and release through the public step driver while another server takes ownership.
+
 - Verify both PostgreSQL lock orders when withdrawal races with use of a standing approval.
 
 - Exercise lease renewal with a parked lead and a warm child during drain. Verify rollback, recovery and per-run crash accounting.
