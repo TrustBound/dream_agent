@@ -4817,6 +4817,25 @@ pub fn prepare_exchange(
 }
 ```
 
+After checking the token endpoint, HTTP success status and JSON media type, decode the private body with `parse_token_response`. A body containing an OAuth error or duplicate member cannot produce a grant. This helper reads standard fields, preserves omitted values and leaves extension handling with the adapter. Keep the body and result inside the trusted exchange callback.
+
+Before sealing anything, verify the token type and binding, resolve actual scopes using the original request when appropriate, and validate the reported lifetime under the provider contract. An absent lifetime gives no expiry guarantee. Store only under the authenticated organization, account, client, issuer, resource and granted scopes. Return a safe receipt after storage commits.
+
+### Decode a private token endpoint success <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_token_response.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/oauth.{type TokenResponse, parse_token_response}
+import dream_errors.{type Error}
+
+pub fn decode_grant(
+  body: String,
+  server: String,
+) -> Result(TokenResponse, Error(AgentError)) {
+  parse_token_response(body, server:)
+}
+```
+
 Inside the state consumer, load the original binding, browser session reference and secret from authenticated storage under lock. Pass these to `validate_browser_state` with the current binding, independently authenticated session and decoded state from the callback. Never take the expected secret or browser identity from the redirect. The application generates and protects its unpredictable state secret. Keep the entire `StoredState` private.
 
 The helper compares the exact state bytes using OTP for equal-size inputs. It cannot commit consumption. Recheck live authority and consume in the same transaction before returning proof to the code exchange.

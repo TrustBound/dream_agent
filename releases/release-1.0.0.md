@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Decode private OAuth token responses with `parse_token_response`.
+
 - Build OAuth authorization fields with an S256 PKCE challenge using `build_authorization_fields`.
 
 - Prepare bound public-client OAuth forms with `build_token_request`.
