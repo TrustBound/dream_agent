@@ -31,11 +31,12 @@ import dream_agent/schema.{
   string_schema,
 }
 import dream_agent/turn.{
-  type ModelWork, type Plan, type Reply, type State, InvalidOutput, ModelWork,
-  NeedModel, NeedTools, NextTurn, NotDispatched, Produced, RecordedResult,
-  ToolBatch, ToolBatchResult, ToolProposal, UnconfirmedEffect,
-  apply_checked_reply, apply_reply, create_checked_turn, create_reply,
-  create_state, get_checked_plan, get_plan, get_request_input,
+  type ModelWork, type Plan, type Reply, type State, AllowCorrections,
+  InvalidOutput, ModelWork, NeedModel, NeedTools, NextTurn, NoCorrections,
+  NotDispatched, Produced, RecordedResult, ToolBatch, ToolBatchResult,
+  ToolProposal, UnconfirmedEffect, apply_checked_reply, apply_reply,
+  create_checked_turn, create_reply, create_state, get_checked_plan, get_plan,
+  get_request_input,
 }
 import dream_agent/usage.{Usage}
 import dream_errors.{type Error, Invalid}
@@ -472,7 +473,10 @@ pub fn tests() -> TestSuite {
 
       // Act
       let assert Error(Invalid(_, cause)) =
-        create_checked_turn(state, corrections: -1, feedback: private_hint)
+        create_checked_turn(
+          state,
+          corrections: AllowCorrections(-1, private_hint),
+        )
 
       // Assert
       cause.reason
@@ -480,11 +484,28 @@ pub fn tests() -> TestSuite {
       |> be_equal(ConfigInvalid(InvalidCorrectionCount(-1)))
       |> or_fail_with("Expected a typed configuration error")
     }),
-    it("stop on the first malformed draft with zero corrections", fn() {
+    it("reject zero enabled corrections before planning a call", fn() {
+      // Arrange
+      let state = totals_state()
+
+      // Act
+      let assert Error(Invalid(_, cause)) =
+        create_checked_turn(
+          state,
+          corrections: AllowCorrections(0, private_hint),
+        )
+
+      // Assert
+      cause.reason
+      |> should
+      |> be_equal(ConfigInvalid(InvalidCorrectionCount(0)))
+      |> or_fail_with("Expected a typed configuration error")
+    }),
+    it("stop on the first malformed draft with corrections disabled", fn() {
       // Arrange
       let state = totals_state()
       let assert Ok(turn) =
-        create_checked_turn(state, corrections: 0, feedback: private_hint)
+        create_checked_turn(state, corrections: NoCorrections)
       let assert Ok(NeedModel(request)) = get_checked_plan(turn)
       let assert Error(Invalid(_, AgentError(_, _, AnswerInvalid(expected)))) =
         parse_output(structured_example(), "{")
@@ -507,7 +528,7 @@ pub fn tests() -> TestSuite {
 
         // Act
         let assert Ok(NextTurn(next)) =
-          check_answer(state, 1, private_hint, missing_amount)
+          check_answer(state, AllowCorrections(1, private_hint), missing_amount)
         let assert Ok(NeedModel(request)) = get_checked_plan(next)
 
         // Assert
@@ -523,7 +544,11 @@ pub fn tests() -> TestSuite {
     it("produce a checked value on the last permitted correction", fn() {
       // Arrange
       let assert Ok(NextTurn(next)) =
-        check_answer(totals_state(), 1, private_hint, missing_amount)
+        check_answer(
+          totals_state(),
+          AllowCorrections(1, private_hint),
+          missing_amount,
+        )
       let assert Ok(NeedModel(request)) = get_checked_plan(next)
       let reply =
         model_answer(request, text_answer("{\"items\":[{\"amount\":42}]}"))
@@ -544,18 +569,25 @@ pub fn tests() -> TestSuite {
       fn() {
         // Arrange
         let assert Ok(NextTurn(next)) =
-          check_answer(totals_state(), 1, private_hint, missing_amount)
-        let assert Ok(plan) = get_checked_plan(next)
+          check_answer(
+            totals_state(),
+            AllowCorrections(2, private_hint),
+            missing_amount,
+          )
+        let assert Ok(first) = get_checked_plan(next)
+        let assert Ok(NextTurn(last)) =
+          apply_checked_reply(next, missing_amount(first))
+        let assert Ok(plan) = get_checked_plan(last)
 
         // Act
         let assert Ok(InvalidOutput(outcome, _)) =
-          apply_checked_reply(next, missing_amount(plan))
+          apply_checked_reply(last, missing_amount(plan))
 
         // Assert
         outcome
         |> should
-        |> be_equal(OutputInvalid(2))
-        |> or_fail_with("Expected one initial answer and one correction")
+        |> be_equal(OutputInvalid(3))
+        |> or_fail_with("Expected one initial answer and two corrections")
       },
     ),
     it("preserve a feedback refusal without sending a draft", fn() {
@@ -563,8 +595,7 @@ pub fn tests() -> TestSuite {
       let assert Ok(turn) =
         create_checked_turn(
           totals_state(),
-          corrections: 1,
-          feedback: private_hint,
+          corrections: AllowCorrections(1, private_hint),
         )
       let assert Ok(NeedModel(request)) = get_checked_plan(turn)
 
@@ -585,8 +616,7 @@ pub fn tests() -> TestSuite {
         let assert Ok(turn) =
           create_checked_turn(
             totals_state(),
-            corrections: 1,
-            feedback: private_hint,
+            corrections: AllowCorrections(1, private_hint),
           )
         let assert Ok(NeedModel(request)) = get_checked_plan(turn)
         let assert Error(problem) =
