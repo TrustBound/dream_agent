@@ -4667,6 +4667,38 @@ pub fn read_challenges(
 }
 ```
 
+Call `get_resource_locations` inside the resource reader with the selected challenge or `None`. An advertised location takes precedence, even when malformed. Reject unsafe locations in the transport. Without an advertisement, look for metadata at the resource path and then the root. Inside the server reader, use `get_issuer_locations` to construct OAuth and OpenID discovery candidates for the selected issuer. These helpers perform no requests and grant no network access. Enforce HTTPS and destination policy before every fetch.
+
+### Locate protected resource metadata <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_resource_locations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/oauth.{type Challenge, type Resource, get_resource_locations}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn resource_locations(
+  resource: Resource,
+  challenge: Option(Challenge),
+) -> Result(List(String), Error(AgentError)) {
+  get_resource_locations(resource, challenge, server: "catalog")
+}
+```
+
+### Locate metadata for a selected issuer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_issuer_locations.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/oauth.{type Issuer, get_issuer_locations}
+import dream_errors.{type Error}
+
+pub fn issuer_locations(
+  issuer: Issuer,
+) -> Result(List(String), Error(AgentError)) {
+  get_issuer_locations(issuer, server: "catalog")
+}
+```
+
 Use `load_sign_in` when your transport returns JSON metadata. Supply the intended binding independently. The resource reader resolves the challenge through trusted services. Only a matching resource that lists the selected issuer can trigger the server reader. The reader receives the selected issuer from your binding. Discovery checks the returned issuer and token endpoint before producing a pending sign-in.
 
 Authorize destinations and redirects in the transport, check media types and validate endpoint safety. Do not send bearer credentials to either metadata reader. Check authorization capabilities and the browser destination before redirecting. Keep transport errors free of private data.

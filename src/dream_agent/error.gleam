@@ -14,21 +14,22 @@ import dream_agent/failure.{
   InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidChallenge,
   InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
   InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
-  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
+  InvalidIssuerLocation, InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
-  InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
-  InvalidTokenThreshold, MissingBrowserState, MissingExecution,
-  MissingRemoteReply, OperationDenied, OperationFailed, Overloaded,
-  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
-  RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure, RemoteFailure,
-  RemoteJobChanged, RemoteProtocolFailure, RemoteRestrictionsChanged,
-  RemoteScopeChanged, RemoteSetupFailed, RepeatedAuthorizationParameter,
-  RepeatedChallengeParameter, RepeatedMember, ResourceDiscoveryCrashed,
-  ReusedRequest, SandboxInterrupted, SandboxMismatch, ScriptExhausted,
-  ScriptStopped, ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed,
-  StateMismatch, TaskChanged, TimestampInUse, UnexpectedRemoteReply,
-  UnexpectedRequest, UnfinishedLine, UnmatchedResponse, WorkflowChanged,
-  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
+  InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
+  InvalidTokenMeasurement, InvalidTokenThreshold, MissingBrowserState,
+  MissingExecution, MissingRemoteReply, OperationDenied, OperationFailed,
+  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
+  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
+  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
+  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
+  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
+  ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
+  ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed, SourceNotRead,
+  StateConsumptionCrashed, StateMismatch, TaskChanged, TimestampInUse,
+  UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine, UnmatchedResponse,
+  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -143,6 +144,10 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid HTTP authentication challenge", error)
     McpFailed(_, RepeatedChallengeParameter) ->
       Invalid("Repeated HTTP authentication parameter", error)
+    McpFailed(_, InvalidResourceLocation) ->
+      Invalid("Invalid resource discovery location", error)
+    McpFailed(_, InvalidIssuerLocation) ->
+      Invalid("Invalid issuer discovery location", error)
     McpFailed(_, MissingBrowserState) ->
       Invalid("Missing authorization state", error)
     McpFailed(_, InvalidAuthorizationResponse) ->
