@@ -42,6 +42,20 @@ pub type SandboxFailure {
 
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
+  /// Invalid authorization response encoding.
+  InvalidAuthorizationQuery
+  /// Repeated authorization response parameter.
+  RepeatedAuthorizationParameter
+  /// Missing authorization state.
+  MissingBrowserState
+  /// Expected an authorization code or an error.
+  InvalidAuthorizationResponse
+  /// Authorization server refused sign-in.
+  AuthorizationRefused
+  /// Sign-in state consumption crashed.
+  StateConsumptionCrashed
+  /// Authorization exchange crashed.
+  AuthorizationExchangeCrashed
   /// Protected resource metadata names a different resource.
   AuthorizationResourceChanged
   /// The selected issuer is absent from the resource metadata.

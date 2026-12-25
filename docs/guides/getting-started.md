@@ -4679,6 +4679,29 @@ pub fn check_return(
 }
 ```
 
+For a query response, call `handle_callback` at the registered redirect with the authenticated session's pending sign-in, current connection and raw query without the leading question mark. Never log the URL. The helper decodes once, rejects duplicates and validates the issuer even for a denial. A malformed response never reaches the state store. An authenticated denial consumes state without exchanging a code.
+
+The trusted adapter must atomically verify the browser secret against the authenticated session and exact sign-in, then consume it once. Return a private proof to the exchange operation. Complete PKCE there, store the verified tokens and return a safe receipt. Keep callback errors free of secret values. If a commit or exchange is uncertain, reconcile by sign-in reference before further action.
+
+### Handle a browser return privately <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_return.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/oauth.{
+  type Binding, type Pending, type SignInAdapter, handle_callback,
+}
+import dream_errors.{type Error}
+
+pub fn finish_sign_in(
+  pending: Pending,
+  adapter: SignInAdapter(proof, receipt),
+  connection: Binding,
+  query: String,
+) -> Result(receipt, Error(AgentError)) {
+  handle_callback(pending, adapter, current: connection, query:)
+}
+```
+
 Install migration 58 for credential storage. Give a dedicated trusted adapter select, insert and delete on `agent_mcp_credentials` under a role subject to row security. Authenticate the account and authorize the connection before calling `agent_use_mcp_principal` with its organization and account inside each transaction. Keep this role and its SQL separate from the runtime and model tools.
 
 After validating the OAuth callback and token response, bind the grant to its verified issuer, intended resource, client ID, organization, account and granted scopes. Use `agent_mcp_scopes` for the case-sensitive scope set. Seal the token bundle with your application's authenticated encryption before insertion. Authenticate the entire binding and credential UUID as associated data and keep keys outside the database. Supply only sealed bytes to SQL. Keep secrets out of model input, events and logs.
