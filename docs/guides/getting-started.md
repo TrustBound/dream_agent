@@ -7725,3 +7725,7 @@ pub fn check_reports(
 ```
 
 Use `run_agent_reports` when the harness needs every assigned outcome. Keep a distinct journal key for each group and keep reports private. A recorded failure remains in position while unfinished siblings run. A substituted result, missing evidence or revoked access fails the operation. Use `run_required_agents` when a failure must stop the group.
+
+### Verify container teardown
+
+Inspect the original container and every mounted workspace after closing the job. The recorded engine fixture keeps this inventory outside the command worker. Cancellation and disconnection exercise successful cleanup. A refused close leaves the fixture resources outstanding for reconciliation. Run corresponding checks against the enforcing engine in your deployment before trusting the backend.
