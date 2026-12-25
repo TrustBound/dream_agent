@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Keep the original accepted version to observe the caller’s selected transition after takeover.
+
 - Reconcile both reservation and ownership before reclaiming an interrupted wake.
 
 - Recover the selected speaker and pending inputs from storage even when the server restarts.

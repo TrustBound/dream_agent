@@ -7961,3 +7961,7 @@ After a handoff, reload the session’s active agent and stored order. For examp
 After reconnect, run the listener scan in a fresh transaction. A live claim remains with the current worker. An expired claim may become visible even when its slot is still reserved. Use the original reservation and work receipt to reconcile the worker. Confirm the resource is free before calling `agent_release_slot`. Preserve uncertain external effects for reconciliation.
 
 On capacity return, scan again. Recheck current eligibility and reserve a fresh identity for the same trigger and target. A successful takeover advances ownership and preserves the earlier receipt. A manual target remains ready until its caller advances it.
+
+## Observe a pause followed by completion
+
+Pass the accepted run version and the caller’s choice to `agent_observe_run` on each authorized read. Suppose one server commits a pause and another resumes and completes the run before the caller receives a hint. From the original version, `OnPauseOrFinish` returns the pause and `OnFinish` returns the successful finish. The same choices apply on the original server and after reconnect. Recheck access separately before loading output.

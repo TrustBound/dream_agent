@@ -2331,6 +2331,8 @@ def check_schema(psql, env, restart):
     check_budget_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_remote_wait(psql, env, support)
+    execute(support + (ROOT / "test/sql/finish_after_pause.sql").read_text())
+    execute(support + (ROOT / "test/sql/observe_completion.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_wait_history.sql").read_text())
     check_delivery_order(psql, env, support)
     check_delivery_binding(psql, env, support)
