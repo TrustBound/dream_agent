@@ -10,6 +10,8 @@
 
 ### Added
 
+- Register optional workflows with the existing agent registry and recover pinned callbacks.
+
 - Settle verified late charges once across cancellation and takeover in migration 60.
 
 - Signal the prior worker version after acknowledged cancellation through `run_control`.

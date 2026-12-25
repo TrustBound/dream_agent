@@ -6,26 +6,33 @@
 import dream_access.{type Matcher}
 import dream_agent/access.{type ToolRef}
 import dream_agent/action.{type BusinessPrecondition}
-import dream_agent/agent.{type AgentBinding, get_agent_ref}
+import dream_agent/agent.{
+  type Agent, type AgentBinding, create_workflow_agent, get_agent, get_agent_ref,
+  get_path, validate_content,
+}
 import dream_agent/config.{
   type Definition, type Pin, type Registry, type StoredInput, type StoredOutput,
-  Pin, StoredInput, deserialize_output, require_contract, require_definition,
-  serialize_input,
+  Pin, StoredInput, deserialize_input, deserialize_output, require_contract,
+  require_definition, serialize_input,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/execution.{type InputKey, InputKey, InputSource}
+import dream_agent/execution.{type InputKey, type Run, InputKey, InputSource}
 import dream_agent/failure.{
   type WorkflowFailure, WorkflowChanged, WorkflowIncomplete,
   WorkflowResultMissing, WorkflowUnavailable,
 }
+import dream_agent/guardrail.{InputText, OutputText}
 import dream_agent/identity.{type DecisionId, type RunId, type SessionId, RunId}
-import dream_agent/internal/agent/stages.{type Routing, Destination}
+import dream_agent/internal/agent/contract.{create_contract}
+import dream_agent/internal/agent/stages.{type Routing, Destination, Script}
+import dream_agent/internal/provider/problem.{create_error}
 
 import dream_agent/message.{type ToolResult}
 import dream_agent/outcome.{
-  type Wait, WaitingForDecision, WaitingForTimer, WorkflowFailed,
+  type Wait, DefinitionUnavailable, RunChanged, Running, WaitingForDecision,
+  WaitingForTimer, WorkflowFailed,
 }
 import dream_agent/question.{
   type Answer, type Question, FormQuestion, build_question_request,
@@ -670,6 +677,104 @@ pub fn run_stage(
     True -> work.advance(result.body)
     False -> Error(workflow_error(step, WorkflowChanged(step.key)))
   }
+}
+
+/// Create a text workflow for ordinary agent registration. The callback
+/// belongs to this local definition. Persist its version and input only.
+///
+/// ### Run a workflow under its registered version <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_workflow.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AgentRef}
+/// import dream_agent/agent.{type AgentBinding, create_binding}
+/// import dream_agent/config.{type Definition, type StoredInput}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{type Workflow, run_workflow, workflow}
+/// import dream_errors.{type Error}
+///
+/// pub fn run_report(
+///   flow: Workflow(services),
+///   input: StoredInput,
+///   binding: AgentBinding(services, String, String),
+///   definition: Definition(String, String),
+/// ) -> Result(String, Error(AgentError)) {
+///   run_workflow(flow, input:, agent: binding, definition:, run: report)
+/// }
+///
+/// pub fn register_report(
+///   reference: AgentRef,
+/// ) -> AgentBinding(services, String, String) {
+///   workflow(name: "report", run: report)
+///   |> create_binding(reference:)
+/// }
+///
+/// fn report(_flow: Workflow(services), topic: String) {
+///   Ok("Report for " <> topic)
+/// }
+/// ```
+pub fn workflow(
+  name name: String,
+  run run: fn(Workflow(services), String) -> Result(String, Error(AgentError)),
+) -> Agent(services, String, String) {
+  create_workflow_agent(name, create_contract(run, Nil))
+}
+
+/// On first execution and recovery supply the same callback used for
+/// registration. Check its identity and both codecs before reading input.
+/// The harness supplies the authorized running parent. Fence child work
+/// and completion in the journal against its live claim and budget.
+///
+/// ### Run a workflow under its registered version <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_workflow.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AgentRef}
+/// import dream_agent/agent.{type AgentBinding, create_binding}
+/// import dream_agent/config.{type Definition, type StoredInput}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{type Workflow, run_workflow, workflow}
+/// import dream_errors.{type Error}
+///
+/// pub fn run_report(
+///   flow: Workflow(services),
+///   input: StoredInput,
+///   binding: AgentBinding(services, String, String),
+///   definition: Definition(String, String),
+/// ) -> Result(String, Error(AgentError)) {
+///   run_workflow(flow, input:, agent: binding, definition:, run: report)
+/// }
+///
+/// pub fn register_report(
+///   reference: AgentRef,
+/// ) -> AgentBinding(services, String, String) {
+///   workflow(name: "report", run: report)
+///   |> create_binding(reference:)
+/// }
+///
+/// fn report(_flow: Workflow(services), topic: String) {
+///   Ok("Report for " <> topic)
+/// }
+/// ```
+pub fn run_workflow(
+  flow: Workflow(services),
+  input input: StoredInput,
+  agent binding: AgentBinding(services, String, String),
+  definition definition: Definition(String, String),
+  run run: fn(Workflow(services), String) -> Result(String, Error(AgentError)),
+) -> Result(String, Error(AgentError)) {
+  let parent = flow.parent.run
+  let agent = get_agent(binding)
+  use Nil <- try(require_workflow_parent(parent, input))
+  use Nil <- try(require_callback(get_path(agent), create_contract(run, Nil)))
+  use text <- try(deserialize_input(
+    input,
+    flow.registry,
+    of: binding,
+    definition:,
+  ))
+  use Nil <- try(validate_content(agent, InputText(text)))
+  use result <- try(run(flow, text))
+  use Nil <- try(validate_content(agent, OutputText(result)))
+  Ok(result)
 }
 
 /// Execute one named child or recover its committed output.
@@ -1742,5 +1847,22 @@ fn validate_new_writer(
   {
     False, False -> Ok(Nil)
     _, _ -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn require_workflow_parent(parent: Run, input: StoredInput) {
+  case parent.status, parent.pin == input.pin {
+    Running, True -> Ok(Nil)
+    _, _ ->
+      Error(
+        agent_error_to_dream_error(AgentError(Some(parent.id), None, RunChanged)),
+      )
+  }
+}
+
+fn require_callback(path, contract) {
+  case path {
+    Script(expected) if expected == contract -> Ok(Nil)
+    _ -> Error(create_error(DefinitionUnavailable))
   }
 }

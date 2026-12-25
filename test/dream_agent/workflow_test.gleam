@@ -10,8 +10,8 @@ import dream_agent/agent.{
 import dream_agent/config.{
   type Branch, type Config, type Definition, type Pin, type Registry,
   type StoredOutput, Branch, Codec, Definition, Pin, StoredInput, StoredOutput,
-  add_agent, add_provider, add_stage, create_config, restore_state,
-  validate_config,
+  add_agent, add_historical_agent, add_provider, add_stage, create_config,
+  find_active_pin, restore_state, validate_config,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
@@ -34,10 +34,10 @@ import dream_agent/limit.{
 import dream_agent/message.{type ToolResult, ResultText, Succeeded, ToolResult}
 import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
-  Automatic, ConfigInvalid, DefinitionUnavailable, GuardrailRejected,
-  IncompatibleAnswer, InvalidStepReply, OwnershipLost, Running,
-  StoredOutputInvalid, WaitingForDecision, WaitingForTimer, WorkflowFailed,
-  WrongStep,
+  Automatic, Cancelled, ConfigInvalid, DefinitionUnavailable,
+  Finished as Terminal, GuardrailRejected, IncompatibleAnswer, InvalidStepReply,
+  OwnershipLost, RunChanged, Running, StoredOutputInvalid, WaitingForDecision,
+  WaitingForTimer, WorkflowFailed, WrongStep,
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/question.{
@@ -69,7 +69,7 @@ import dream_agent/workflow.{
   Reviewing, Revising, Revision, Routed, Runner, Single, Snapshot, Stage,
   Started, StepDone, StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot,
   TimerDue, TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, Writer,
-  run_review_step, run_step,
+  run_review_step, run_step, run_workflow, workflow,
 }
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -97,6 +97,7 @@ import snippets/advance_stage.{advance_stage}
 import snippets/draw_agent.{draw_agent}
 import snippets/order_form.{order_form}
 import snippets/registered.{text_definition}
+import snippets/registered_workflow.{register_report, run_report}
 import snippets/research_reports.{research_reports}
 import snippets/review_delivery.{review_delivery}
 import snippets/review_history.{review_history}
@@ -135,6 +136,331 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it("run a registered workflow without a model provider", fn() {
+      // Arrange
+      let pin = parent().run.pin
+      let report = register_report(pin.agent)
+      let codec = text_definition(pin.version)
+      let assert Ok(registry) =
+        create_config()
+        |> add_agent(report, definition: codec)
+        |> validate_config
+      let flow = Workflow(..ready(), registry:)
+
+      // Act
+      let actual =
+        run_report(flow, StoredInput(pin, encode("tea")), report, codec)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("Report for tea"))
+      |> or_fail_with(
+        "Expected to run a registered workflow without a model provider",
+      )
+    }),
+    it("recover the historical callback after an active workflow upgrade", fn() {
+      // Arrange
+      let pin = parent().run.pin
+      let report = register_report(pin.agent)
+      let codec = text_definition(pin.version)
+      let latest = DefinitionVersion("writer-v2")
+      let newer =
+        workflow(name: "report", run: unexpected_workflow)
+        |> create_binding(reference: pin.agent)
+      let assert Ok(registry) =
+        create_config()
+        |> add_historical_agent(report, definition: codec)
+        |> add_agent(newer, definition: text_definition(latest))
+        |> validate_config
+      let flow = Workflow(..ready(), registry:)
+
+      // Act
+      let actual = #(
+        find_active_pin(pin.agent, registry),
+        run_report(flow, StoredInput(pin, encode("tea")), report, codec),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(Pin(pin.agent, latest)), Ok("Report for tea")))
+      |> or_fail_with(
+        "Expected to recover the historical callback after an active workflow upgrade",
+      )
+    }),
+    it("withhold execution for a cancelled workflow", fn() {
+      // Arrange
+      let pin = parent().run.pin
+      let report = register_report(pin.agent)
+      let codec = text_definition(pin.version)
+      let assert Ok(registry) =
+        create_config()
+        |> add_agent(report, definition: codec)
+        |> validate_config
+      let flow = Workflow(..ready(), registry:)
+      let run =
+        Run(..flow.parent.run, status: Terminal(Cancelled("lee", "pause")))
+      let flow = Workflow(..flow, parent: Parent(..flow.parent, run: run))
+      // Act
+      let actual =
+        run_report(flow, StoredInput(pin, encode("tea")), report, codec)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            Some(parent().run.id),
+            None,
+            RunChanged,
+          )),
+        ),
+      )
+      |> or_fail_with("Expected to withhold execution for a cancelled workflow")
+    }),
+    it("reject a different pinned input before decoding", fn() {
+      // Arrange
+      let pin = parent().run.pin
+      let report = register_report(pin.agent)
+      let codec = text_definition(pin.version)
+      let assert Ok(registry) =
+        create_config()
+        |> add_agent(report, definition: codec)
+        |> validate_config
+      let flow = Workflow(..ready(), registry:)
+
+      // Act
+      let actual =
+        run_report(flow, StoredInput(child_pin(), "invalid"), report, codec)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            Some(parent().run.id),
+            None,
+            RunChanged,
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected to reject a different pinned input before decoding",
+      )
+    }),
+    it("reject a substituted workflow callback before execution", fn() {
+      // Arrange
+      let pin = parent().run.pin
+      let report = register_report(pin.agent)
+      let codec = text_definition(pin.version)
+      let assert Ok(registry) =
+        create_config()
+        |> add_agent(report, definition: codec)
+        |> validate_config
+      let flow = Workflow(..ready(), registry:)
+
+      // Act
+      let actual =
+        run_workflow(
+          flow,
+          input: StoredInput(pin, encode("tea")),
+          agent: report,
+          definition: codec,
+          run: unexpected_workflow,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            None,
+            DefinitionUnavailable,
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected to reject a substituted workflow callback before execution",
+      )
+    }),
+    it("reject different workflow codecs under the same pin", fn() {
+      // Arrange
+      let pin = parent().run.pin
+      let report = register_report(pin.agent)
+      let codec = text_definition(pin.version)
+      let assert Ok(registry) =
+        create_config()
+        |> add_agent(report, definition: codec)
+        |> validate_config
+      let flow = Workflow(..ready(), registry:)
+      let wrong =
+        Definition(
+          ..codec,
+          output: Codec(fn(_) { string("other") }, codec.output.decode),
+        )
+      // Act
+      let actual =
+        run_report(flow, StoredInput(pin, encode("tea")), report, wrong)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            None,
+            DefinitionUnavailable,
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected to reject different workflow codecs under the same pin",
+      )
+    }),
+    it("honor the registered workflow input guardrail", fn() {
+      // Arrange
+      let pin = parent().run.pin
+      let report =
+        workflow(name: "guarded", run: checked_workflow)
+        |> add_guardrail(
+          input_guardrail(name: "check", check: fn(_) { Trip("private") }),
+        )
+        |> create_binding(reference: pin.agent)
+      let codec = text_definition(pin.version)
+      let assert Ok(registry) =
+        create_config()
+        |> add_agent(report, definition: codec)
+        |> validate_config
+      let flow = Workflow(..ready(), registry:)
+      // Act
+      let actual =
+        run_workflow(
+          flow,
+          input: StoredInput(pin, encode("tea")),
+          agent: report,
+          definition: codec,
+          run: checked_workflow,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            Some("guarded"),
+            GuardrailRejected("check", "private"),
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected to honor the registered workflow input guardrail",
+      )
+    }),
+    it("honor the registered workflow output guardrail", fn() {
+      // Arrange
+      let pin = parent().run.pin
+      let report =
+        workflow(name: "guarded", run: checked_workflow)
+        |> add_guardrail(
+          output_guardrail(name: "check", check: fn(_) { Trip("private") }),
+        )
+        |> create_binding(reference: pin.agent)
+      let codec = text_definition(pin.version)
+      let assert Ok(registry) =
+        create_config()
+        |> add_agent(report, definition: codec)
+        |> validate_config
+      let flow = Workflow(..ready(), registry:)
+      // Act
+      let actual =
+        run_workflow(
+          flow,
+          input: StoredInput(pin, encode("tea")),
+          agent: report,
+          definition: codec,
+          run: checked_workflow,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            Some("guarded"),
+            GuardrailRejected("check", "private"),
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected to honor the registered workflow output guardrail",
+      )
+    }),
+    it(
+      "pass the current tree claim and inherited budget to the registered workflow",
+      fn() {
+        // Arrange
+        let pin = parent().run.pin
+        let report =
+          workflow(name: "checked", run: checked_workflow)
+          |> create_binding(reference: pin.agent)
+        let codec = text_definition(pin.version)
+        let assert Ok(registry) =
+          create_config()
+          |> add_agent(report, definition: codec)
+          |> validate_config
+        let flow = Workflow(..ready(), registry:)
+        // Act
+        let actual =
+          run_workflow(
+            flow,
+            input: StoredInput(pin, encode("tea")),
+            agent: report,
+            definition: codec,
+            run: checked_workflow,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok("tea"))
+        |> or_fail_with(
+          "Expected to pass the current tree claim and inherited budget to the registered workflow",
+        )
+      },
+    ),
+    it("execute a journaled child through the registered workflow", fn() {
+      // Arrange
+      let pin = parent().run.pin
+      let report =
+        workflow(name: "lead", run: review_workflow)
+        |> create_binding(reference: pin.agent)
+      let codec = text_definition(pin.version)
+      let assert Ok(registry) =
+        create_config()
+        |> add_provider(adapter())
+        |> add_agent(binding(), definition: definition())
+        |> add_agent(report, definition: codec)
+        |> validate_config
+      let flow = Workflow(..ready(), registry:)
+      // Act
+      let actual =
+        run_workflow(
+          flow,
+          input: StoredInput(pin, encode("draft")),
+          agent: report,
+          definition: codec,
+          run: review_workflow,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok("answer"))
+      |> or_fail_with(
+        "Expected to execute a journaled child through the registered workflow",
+      )
+    }),
+
     it("admit one timer and read its original absolute deadline", fn() {
       // Arrange
       let events = new_subject()
@@ -4490,4 +4816,26 @@ fn revision_plan() -> Plan {
   Plan(step("writer/round-2"), child_pin(), [
     #(Revising(receipt), encode(record.round.verdict)),
   ])
+}
+
+fn review_workflow(
+  flow: Workflow(String),
+  text: String,
+) -> Result(String, Error(AgentError)) {
+  run_review(flow, binding(), definition(), text)
+}
+
+fn unexpected_workflow(
+  _flow: Workflow(String),
+  _text: String,
+) -> Result(String, Error(AgentError)) {
+  panic as "Unexpected workflow selection"
+}
+
+fn checked_workflow(
+  flow: Workflow(String),
+  text: String,
+) -> Result(String, Error(AgentError)) {
+  let assert True = flow.parent == parent()
+  Ok(text)
 }

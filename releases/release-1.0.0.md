@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Register optional workflows with the existing agent registry and recover pinned callbacks.
+
 - Settle verified late charges once across cancellation and takeover in migration 60.
 
 - Signal the prior worker version after acknowledged cancellation through `run_control`.

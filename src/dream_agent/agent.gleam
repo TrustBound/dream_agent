@@ -14,7 +14,7 @@ import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/diagram.{structure_to_mermaid}
 import dream_agent/internal/agent/stages.{
   type Child, type Path, type Structure, FromModel, Initial, Invalid, Linked,
-  ModelOnly, Sequence, Structure, add_child, apply_codec, get_targets,
+  ModelOnly, Script, Sequence, Structure, add_child, apply_codec, get_targets,
 }
 import dream_agent/outcome.{
   type Reason, AmbiguousAgent, ConfigInvalid, GuardrailCrashed,
@@ -787,6 +787,16 @@ fn get_destination_structure(route: Route) -> Structure {
   route.structure
 }
 
+/// Retain the local callback for equality only. Never decode or invoke
+/// the heterogeneous registration value.
+@internal
+pub fn create_workflow_agent(
+  name: String,
+  contract: LocalContract,
+) -> Agent(services, String, String) {
+  Agent(..agent(name:), path: Script(contract))
+}
+
 /// Share the local plan with the registry and pure transition driver.
 @internal
 pub fn get_path(agent: Agent(services, input, output)) -> Path(input, output) {
@@ -827,7 +837,7 @@ fn build_model_path(
 ) -> Path(next_input, next_output) {
   case path {
     Initial(_) | ModelOnly -> ModelOnly
-    Linked(..) | Invalid -> Invalid
+    Linked(..) | Script(_) | Invalid -> Invalid
   }
 }
 

@@ -5238,6 +5238,41 @@ Read the original definition through the source pin, even after a deployment. Re
 
 Build a `Workflow` from an authorized parent, registry, journal loader, runner and scheduler. The harness selects the workflow and admits work under the current tree claim, limits, permissions and budget. Keep code between steps deterministic. Include the iteration in the key when repeating a step.
 
+Pass a workflow to `create_binding` and register it with `add_agent` and its versioned text codecs. Select the active pin at submission. For recovery keep the original definition available via `add_historical_agent`. Use `run_workflow` with the authorized running parent and the same local function used for registration. The registry compares the local function and codecs before decoding the stored input. A new VM rebuilds these from trusted code. Persist only the pin and authorized input.
+
+The harness provides current ownership and inherited controls through the parent. Check them again at every child admission and journal commit. Use journaled steps for effects because recovery re-enters the workflow function. A model agent continues through its existing turn driver.
+
+### Run a workflow under its registered version <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/registered_workflow.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AgentRef}
+import dream_agent/agent.{type AgentBinding, create_binding}
+import dream_agent/config.{type Definition, type StoredInput}
+import dream_agent/error.{type AgentError}
+import dream_agent/workflow.{type Workflow, run_workflow, workflow}
+import dream_errors.{type Error}
+
+pub fn run_report(
+  flow: Workflow(services),
+  input: StoredInput,
+  binding: AgentBinding(services, String, String),
+  definition: Definition(String, String),
+) -> Result(String, Error(AgentError)) {
+  run_workflow(flow, input:, agent: binding, definition:, run: report)
+}
+
+pub fn register_report(
+  reference: AgentRef,
+) -> AgentBinding(services, String, String) {
+  workflow(name: "report", run: report)
+  |> create_binding(reference:)
+}
+
+fn report(_flow: Workflow(services), topic: String) {
+  Ok("Report for " <> topic)
+}
+```
+
 ### Reuse a named workflow result <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_review.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
