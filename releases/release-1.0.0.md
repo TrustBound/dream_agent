@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Load MCP sign-in metadata through trusted resource and authorization server readers with `dream_agent/oauth.load_sign_in`.
+
 - Verify a single MCP code exchange when independent workers handle the same browser return.
 
 - Install migration 59 for atomic sign-in consumption and replay refusal across servers.

@@ -6,13 +6,15 @@ import dream_agent/failure.{
   AuthorizationIssuerChanged, AuthorizationIssuerMissing,
   AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, ConnectionLost, InvalidAuthorizationQuery,
-  InvalidAuthorizationResponse, MissingBrowserState,
-  RepeatedAuthorizationParameter, StateConsumptionCrashed,
+  InvalidAuthorizationResponse, InvalidDocument, InvalidPacket,
+  MissingBrowserState, RepeatedAuthorizationParameter, RepeatedMember,
+  ResourceDiscoveryCrashed, ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/oauth.{
-  type AuthorizationCode, type Binding, type BrowserState, type Metadata,
-  AuthorizationCode, Binding, BrowserState, Callback, ClientId, Issuer, Metadata,
-  Resource, SignInAdapter, SignInId,
+  type AuthorizationCode, type Binding, type BrowserState, type Issuer,
+  type Metadata, type Resource, AuthorizationCode, Binding, BrowserState,
+  Callback, ClientId, Discovery, Issuer, Metadata, Resource, SignInAdapter,
+  SignInId,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Failed, Invalid}
@@ -20,12 +22,16 @@ import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{namespace_url, nil}
+import gleam/dynamic/decode.{DecodeError}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import snippets/oauth_binding.{check_discovery, check_return}
+import snippets/oauth_discovery.{discover_sign_in}
 import snippets/oauth_return.{finish_sign_in}
 
 type Event {
+  ReadResource(Resource)
+  ReadServer(Issuer)
   Checked(Binding, BrowserState)
   Sent(Binding, String, AuthorizationCode)
   End
@@ -41,6 +47,411 @@ type Behavior {
 
 pub fn tests() -> TestSuite {
   describe("MCP sign-in", [
+    it(
+      "read only the selected listed issuer after the protected resource",
+      fn() {
+        // Arrange
+        let original = binding()
+        let resource =
+          "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":[\"https://other.test\",\"https://auth.test\"],\"extra\":42}"
+        let server =
+          "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/token\",\"authorization_response_iss_parameter_supported\":true}"
+        // Act
+        let actual = discover(resource, server, Some(original.issuer))
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Ok(original), [
+            ReadResource(original.resource),
+            ReadServer(original.issuer),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected to read only the selected listed issuer after the protected resource",
+        )
+      },
+    ),
+    it("require a returned issuer after discovery advertised it", fn() {
+      // Arrange
+      let original = binding()
+      let resource =
+        "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":[\"https://other.test\",\"https://auth.test\"],\"extra\":42}"
+      let server =
+        "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/token\",\"authorization_response_iss_parameter_supported\":true}"
+      // Act
+      let actual = discover(resource, server, None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "The advertised authorization issuer is missing",
+            AgentError(
+              None,
+              None,
+              McpFailed("catalog", AuthorizationIssuerMissing),
+            ),
+          )),
+          [ReadResource(original.resource), ReadServer(original.issuer)],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to require a returned issuer after discovery advertised it",
+      )
+    }),
+    it(
+      "accept an absent issuer when the metadata omits the advertisement",
+      fn() {
+        // Arrange
+        let original = binding()
+        let resource =
+          "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":[\"https://other.test\",\"https://auth.test\"],\"extra\":42}"
+        let server =
+          "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/token\"}"
+        // Act
+        let actual = discover(resource, server, None)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Ok(original), [
+            ReadResource(original.resource),
+            ReadServer(original.issuer),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected to accept an absent issuer when the metadata omits the advertisement",
+        )
+      },
+    ),
+    it("check an issuer even when support was explicitly false", fn() {
+      // Arrange
+      let original = binding()
+      let resource =
+        "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":[\"https://other.test\",\"https://auth.test\"],\"extra\":42}"
+      let server =
+        "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/token\",\"authorization_response_iss_parameter_supported\":false}"
+      // Act
+      let actual =
+        discover(resource, server, Some(Issuer("https://other.test")))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "The authorization issuer changed",
+            AgentError(
+              None,
+              None,
+              McpFailed("catalog", AuthorizationIssuerChanged),
+            ),
+          )),
+          [ReadResource(original.resource), ReadServer(original.issuer)],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to check an issuer even when support was explicitly false",
+      )
+    }),
+    it("stop before issuer discovery on resource substitution", fn() {
+      // Arrange
+      let original = binding()
+      let resource =
+        "{\"resource\":\"https://tools.test/other\",\"authorization_servers\":[\"https://other.test\",\"https://auth.test\"],\"extra\":42}"
+      let server =
+        "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/token\",\"authorization_response_iss_parameter_supported\":true}"
+      // Act
+      let actual = discover(resource, server, Some(original.issuer))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Protected resource metadata names a different resource",
+            AgentError(
+              None,
+              None,
+              McpFailed("catalog", AuthorizationResourceChanged),
+            ),
+          )),
+          [ReadResource(original.resource)],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to stop before issuer discovery on resource substitution",
+      )
+    }),
+    it("never visit an unlisted issuer", fn() {
+      // Arrange
+      let original = binding()
+      let resource =
+        "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":[\"https://other.test\",\"https://third.test\"],\"extra\":42}"
+      let server =
+        "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/token\",\"authorization_response_iss_parameter_supported\":true}"
+      // Act
+      let actual = discover(resource, server, Some(original.issuer))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "The selected issuer is absent from the resource metadata",
+            AgentError(
+              None,
+              None,
+              McpFailed("catalog", AuthorizationIssuerUnlisted),
+            ),
+          )),
+          [ReadResource(original.resource)],
+        ),
+      )
+      |> or_fail_with("Expected to never visit an unlisted issuer")
+    }),
+    it("reject a substituted issuer document", fn() {
+      // Arrange
+      let original = binding()
+      let resource =
+        "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":[\"https://other.test\",\"https://auth.test\"],\"extra\":42}"
+      let server =
+        "{\"issuer\":\"https://other.test\",\"token_endpoint\":\"https://other.test/token\",\"authorization_response_iss_parameter_supported\":true}"
+      // Act
+      let actual = discover(resource, server, Some(original.issuer))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "The authorization issuer changed",
+            AgentError(
+              None,
+              None,
+              McpFailed("catalog", AuthorizationIssuerChanged),
+            ),
+          )),
+          [ReadResource(original.resource), ReadServer(original.issuer)],
+        ),
+      )
+      |> or_fail_with("Expected to reject a substituted issuer document")
+    }),
+    it("reject a changed token endpoint after discovery", fn() {
+      // Arrange
+      let original = binding()
+      let resource =
+        "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":[\"https://other.test\",\"https://auth.test\"],\"extra\":42}"
+      let server =
+        "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/other\",\"authorization_response_iss_parameter_supported\":true}"
+      // Act
+      let actual = discover(resource, server, Some(original.issuer))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "The sign-in binding changed",
+            AgentError(
+              None,
+              None,
+              McpFailed("catalog", AuthorizationBindingChanged),
+            ),
+          )),
+          [ReadResource(original.resource), ReadServer(original.issuer)],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to reject a changed token endpoint after discovery",
+      )
+    }),
+    it("reject a malformed resource", fn() {
+      // Arrange
+      let original = binding()
+      let resource = "{"
+      let server =
+        "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/token\",\"authorization_response_iss_parameter_supported\":true}"
+      // Act
+      let actual = discover(resource, server, Some(original.issuer))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Invalid MCP message",
+            AgentError(None, None, McpFailed("catalog", InvalidDocument)),
+          )),
+          [ReadResource(original.resource)],
+        ),
+      )
+      |> or_fail_with("Expected to reject a malformed resource")
+    }),
+    it("reject a repeated escaped issuer", fn() {
+      // Arrange
+      let original = binding()
+      let resource =
+        "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":[\"https://other.test\",\"https://auth.test\"],\"extra\":42}"
+      let server =
+        "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/token\",\"authorization_response_iss_parameter_supported\":true,\"\\u0069ssuer\":\"https://other.test\"}"
+      // Act
+      let actual = discover(resource, server, Some(original.issuer))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Invalid MCP message",
+            AgentError(None, None, McpFailed("catalog", RepeatedMember)),
+          )),
+          [ReadResource(original.resource), ReadServer(original.issuer)],
+        ),
+      )
+      |> or_fail_with("Expected to reject a repeated escaped issuer")
+    }),
+    it("reject a non-list issuer declaration", fn() {
+      // Arrange
+      let original = binding()
+      let resource =
+        "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":\"wrong\",\"extra\":42}"
+      let server =
+        "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/token\",\"authorization_response_iss_parameter_supported\":true}"
+      // Act
+      let actual = discover(resource, server, Some(original.issuer))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Invalid MCP message",
+            AgentError(
+              None,
+              None,
+              McpFailed(
+                "catalog",
+                InvalidPacket([
+                  DecodeError("List", "String", ["authorization_servers"]),
+                ]),
+              ),
+            ),
+          )),
+          [ReadResource(original.resource)],
+        ),
+      )
+      |> or_fail_with("Expected to reject a non-list issuer declaration")
+    }),
+    it("reject a string in place of the issuer flag", fn() {
+      // Arrange
+      let original = binding()
+      let resource =
+        "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":[\"https://other.test\",\"https://auth.test\"],\"extra\":42}"
+      let server =
+        "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/token\",\"authorization_response_iss_parameter_supported\":\"true\"}"
+      // Act
+      let actual = discover(resource, server, Some(original.issuer))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Invalid(
+            "Invalid MCP message",
+            AgentError(
+              None,
+              None,
+              McpFailed(
+                "catalog",
+                InvalidPacket([
+                  DecodeError("Bool", "String", [
+                    "authorization_response_iss_parameter_supported",
+                  ]),
+                ]),
+              ),
+            ),
+          )),
+          [ReadResource(original.resource), ReadServer(original.issuer)],
+        ),
+      )
+      |> or_fail_with("Expected to reject a string in place of the issuer flag")
+    }),
+    it("redact a crashing resource reader", fn() {
+      // Arrange
+      let original = binding()
+      let resource = "crash"
+      let server =
+        "{\"issuer\":\"https://auth.test\",\"token_endpoint\":\"https://auth.test/token\",\"authorization_response_iss_parameter_supported\":true}"
+      // Act
+      let actual = discover(resource, server, Some(original.issuer))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Failed(
+            "Protected resource discovery crashed",
+            AgentError(
+              None,
+              None,
+              McpFailed("catalog", ResourceDiscoveryCrashed),
+            ),
+          )),
+          [ReadResource(original.resource)],
+        ),
+      )
+      |> or_fail_with("Expected to redact a crashing resource reader")
+    }),
+    it("redact a crashing server reader", fn() {
+      // Arrange
+      let original = binding()
+      let resource =
+        "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":[\"https://other.test\",\"https://auth.test\"],\"extra\":42}"
+      let server = "crash"
+      // Act
+      let actual = discover(resource, server, Some(original.issuer))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Failed(
+            "Authorization server discovery crashed",
+            AgentError(None, None, McpFailed("catalog", ServerDiscoveryCrashed)),
+          )),
+          [ReadResource(original.resource), ReadServer(original.issuer)],
+        ),
+      )
+      |> or_fail_with("Expected to redact a crashing server reader")
+    }),
+    it("preserve a returned metadata transport failure", fn() {
+      // Arrange
+      let original = binding()
+      let resource =
+        "{\"resource\":\"https://tools.test/item\",\"authorization_servers\":[\"https://other.test\",\"https://auth.test\"],\"extra\":42}"
+      let server = "unavailable"
+      // Act
+      let actual = discover(resource, server, Some(original.issuer))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Error(Failed(
+            "lost",
+            AgentError(None, None, McpFailed("catalog", ConnectionLost)),
+          )),
+          [ReadResource(original.resource), ReadServer(original.issuer)],
+        ),
+      )
+      |> or_fail_with(
+        "Expected to preserve a returned metadata transport failure",
+      )
+    }),
+
     it(
       "decode state and code exactly once and exchange only after consumption",
       fn() {
@@ -1028,5 +1439,40 @@ fn get_exchange(behavior: Behavior) {
         AgentError(None, None, McpFailed("catalog", ConnectionLost)),
       ))
     _ -> Ok("stored")
+  }
+}
+
+fn discover(resource: String, server: String, reply: Option(Issuer)) {
+  let events = new_subject()
+  let original = binding()
+  let transport =
+    Discovery(
+      events,
+      fn(target, log) {
+        send(log, ReadResource(target))
+        read_document(resource)
+      },
+      fn(target, log) {
+        send(log, ReadServer(target))
+        read_document(server)
+      },
+    )
+  let result = case discover_sign_in(original, transport) {
+    Ok(pending) -> check_return(pending, Callback(original, reply))
+    Error(problem) -> Error(problem)
+  }
+  send(events, End)
+  #(result, load_events(events))
+}
+
+fn read_document(document: String) {
+  case document {
+    "crash" -> panic as "private transport data"
+    "unavailable" ->
+      Error(Failed(
+        "lost",
+        AgentError(None, None, McpFailed("catalog", ConnectionLost)),
+      ))
+    _ -> Ok(document)
   }
 }

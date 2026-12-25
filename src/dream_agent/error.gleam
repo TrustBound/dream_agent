@@ -20,12 +20,12 @@ import dream_agent/failure.{
   RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
   RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
   RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
-  RepeatedAuthorizationParameter, RepeatedMember, ReusedRequest,
-  SandboxInterrupted, SandboxMismatch, ScriptExhausted, ScriptStopped,
-  SourceNotRead, StateConsumptionCrashed, StateMismatch, TaskChanged,
-  TimestampInUse, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
-  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
-  WorkflowUnavailable, WrongResponse,
+  RepeatedAuthorizationParameter, RepeatedMember, ResourceDiscoveryCrashed,
+  ReusedRequest, SandboxInterrupted, SandboxMismatch, ScriptExhausted,
+  ScriptStopped, ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed,
+  StateMismatch, TaskChanged, TimestampInUse, UnexpectedRemoteReply,
+  UnexpectedRequest, UnfinishedLine, UnmatchedResponse, WorkflowChanged,
+  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -142,6 +142,10 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Failed("Sign-in state consumption crashed", error)
     McpFailed(_, AuthorizationExchangeCrashed) ->
       Failed("Authorization exchange crashed", error)
+    McpFailed(_, ResourceDiscoveryCrashed) ->
+      Failed("Protected resource discovery crashed", error)
+    McpFailed(_, ServerDiscoveryCrashed) ->
+      Failed("Authorization server discovery crashed", error)
     McpFailed(_, AuthorizationResourceChanged) ->
       Invalid("Protected resource metadata names a different resource", error)
     McpFailed(_, AuthorizationIssuerUnlisted) ->
