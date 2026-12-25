@@ -14,9 +14,9 @@ import dream_agent/error.{type AgentError, format_error}
 import dream_agent/execution.{type Run}
 import dream_agent/failure.{
   type IsolationFault, InvalidRegistryShutdown, InvalidRestartCount,
-  InvalidRestartPeriod,
+  InvalidRestartPeriod, InvalidWarmDuration,
 }
-import dream_agent/identity.{type RunId}
+import dream_agent/identity.{type RunId, type RunVersion}
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/migration.{validate_schema}
 import dream_agent/outcome.{
@@ -25,6 +25,7 @@ import dream_agent/outcome.{
 }
 import dream_agent/protection.{type Secrets, remove_secrets}
 import dream_agent/provider.{type Model, Model}
+import dream_agent/subagent.{type TreeClaim}
 import dream_agent/trace.{type Trace, ModelCall, ToolExecution, run_span}
 import dream_errors.{type Error, get_cause}
 import dream_uuid.{type Uuid}
@@ -42,6 +43,7 @@ import gleam/list.{fold, map, max as maximum}
 import gleam/option.{type Option, None, Some, from_result}
 import gleam/set.{type Set, contains, insert, new as empty_set}
 
+import gleam/order.{Lt}
 import gleam/otp/actor.{
   type StartError, type Started, InitExited, InitFailed, Started,
 }
@@ -53,7 +55,9 @@ import gleam/otp/supervision.{
   Supervisor, Worker,
 }
 import gleam/result.{flatten, map_error, try}
-import gleam/time/duration.{type Duration, compare}
+import gleam/time/duration.{
+  type Duration, compare, subtract, to_seconds_and_nanoseconds,
+}
 import gleam/time/timestamp.{type Timestamp, difference, system_time}
 
 /// Restart intensity for the runtime supervisor. This never retries a call.
@@ -66,6 +70,36 @@ pub type RestartPolicy {
 pub type RegistryShutdown {
   /// Independent of the deadline for draining a run.
   RegistryShutdown(milliseconds: Int)
+}
+
+/// Policy for a worker after its waiting state is durable.
+pub type IdlePolicy {
+  /// Commit a clean park without starting a warm timer.
+  ParkImmediately
+  /// Retain the worker for a positive duration chosen by the harness.
+  KeepWarmFor(duration: Duration)
+}
+
+/// A committed wait and its exact process registration under a tree claim.
+pub type WaitingWorker {
+  /// Use the version at the start of the wait, not the latest run version.
+  WaitingWorker(
+    organization: String,
+    run: RunId,
+    version: RunVersion,
+    claim: TreeClaim,
+    instance: Uuid,
+  )
+}
+
+/// An instruction to the trusted driver. It grants no permission.
+pub type IdleAction {
+  /// The timer belongs to a different process, claim or wait.
+  IgnoreTimer
+  /// Keep the process registered and schedule the remaining interval.
+  StayWarm(remaining: Duration)
+  /// Flush the journal and commit the fenced park before exiting.
+  ParkWorker(worker: WaitingWorker)
 }
 
 /// The trusted adapter runs the database probe with the effective role
@@ -88,6 +122,7 @@ pub type RuntimeConfig(services) {
     run_isolation_probe: fn(services) -> Result(Isolation, Error(AgentError)),
     restart: RestartPolicy,
     registry_shutdown: RegistryShutdown,
+    idle: IdlePolicy,
   )
 }
 
@@ -109,6 +144,7 @@ pub opaque type Runtime(services) {
     registry: Registry(services),
     scope: Name(Nil),
     group: Reference,
+    idle: IdlePolicy,
   )
 }
 
@@ -250,8 +286,8 @@ type Startup(services) =
 /// import dream_agent/config.{type Config, type Registry}
 /// import dream_agent/error.{type AgentError}
 /// import dream_agent/runtime.{
-///   type Isolation, type RegistryShutdown, type RestartPolicy, RuntimeConfig,
-///   validate_runtime,
+///   type IdlePolicy, type Isolation, type RegistryShutdown, type RestartPolicy,
+///   RuntimeConfig, validate_runtime,
 /// }
 /// import dream_errors.{type Error}
 ///
@@ -262,6 +298,7 @@ type Startup(services) =
 ///   run_isolation_probe: fn(services) -> Result(Isolation, Error(AgentError)),
 ///   restart: RestartPolicy,
 ///   registry_shutdown: RegistryShutdown,
+///   idle: IdlePolicy,
 /// ) -> Result(Registry(services), Error(AgentError)) {
 ///   RuntimeConfig(
 ///     agents:,
@@ -270,6 +307,7 @@ type Startup(services) =
 ///     run_isolation_probe:,
 ///     restart:,
 ///     registry_shutdown:,
+///     idle:,
 ///   )
 ///   |> validate_runtime
 /// }
@@ -392,8 +430,59 @@ pub fn find_runtime(
   name: RuntimeName(services),
 ) -> Result(Runtime(services), Error(AgentError)) {
   case get_local_members(name.scope, name.group) {
-    [root] -> Ok(Runtime(root, name.registry, name.scope, name.group))
+    [root] ->
+      Ok(Runtime(root, name.registry, name.scope, name.group, name.config.idle))
     _ -> Error(create_error(RuntimeNotFound))
+  }
+}
+
+/// Read the harness policy for committed waits on this runtime.
+/// Recheck the run version and ownership before parking any worker.
+///
+/// ### Read the worker idle policy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/idle_policy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/runtime.{type IdlePolicy, type Runtime, get_idle_policy}
+///
+/// pub fn idle_policy(runtime: Runtime(services)) -> IdlePolicy {
+///   get_idle_policy(runtime)
+/// }
+/// ```
+pub fn get_idle_policy(runtime: Runtime(services)) -> IdlePolicy {
+  runtime.idle
+}
+
+/// Decide at wait entry and on timer delivery. Supply monotonic elapsed
+/// time since this wait began and an authorized observation of the current
+/// waiting process. Use None after resume. Always fence the actual write.
+///
+/// ### Check a waiting worker before parking <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/parking.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/runtime.{
+///   type IdleAction, type Runtime, type WaitingWorker, get_idle_action,
+/// }
+/// import gleam/option.{type Option}
+/// import gleam/time/duration.{type Duration}
+///
+/// pub fn parking(
+///   runtime: Runtime(services),
+///   original: WaitingWorker,
+///   current: Option(WaitingWorker),
+///   elapsed: Duration,
+/// ) -> IdleAction {
+///   get_idle_action(runtime, waiting: original, current:, elapsed:)
+/// }
+/// ```
+pub fn get_idle_action(
+  runtime: Runtime(services),
+  waiting original: WaitingWorker,
+  current current: Option(WaitingWorker),
+  elapsed elapsed: Duration,
+) -> IdleAction {
+  case current == Some(original) {
+    False -> IgnoreTimer
+    True -> get_parking_action(runtime.idle, original, elapsed)
   }
 }
 
@@ -909,6 +998,7 @@ fn validate_settings(
 ) -> Result(Registry(services), Error(AgentError)) {
   use _ <- try(validate_restart(config.restart))
   use _ <- try(validate_shutdown(config.registry_shutdown))
+  use Nil <- try(validate_idle(config.idle))
   validate_config(config.agents)
 }
 
@@ -921,6 +1011,25 @@ fn validate_installation(
   case isolation {
     Isolated -> Ok(Nil)
     Unsafe(fault) -> Error(create_error(IsolationFailed(fault)))
+  }
+}
+
+fn validate_idle(policy: IdlePolicy) -> Result(Nil, Error(AgentError)) {
+  case policy {
+    ParkImmediately -> Ok(Nil)
+    KeepWarmFor(duration) -> validate_warm_duration(duration)
+  }
+}
+
+fn validate_warm_duration(
+  duration: Duration,
+) -> Result(Nil, Error(AgentError)) {
+  // Duration comparison uses magnitude. Inspect the signed components
+  // without truncating fractional seconds.
+  let #(seconds, nanos) = to_seconds_and_nanoseconds(duration)
+  case seconds * 1_000_000_000 + nanos > 0 {
+    True -> Ok(Nil)
+    False -> Error(create_error(ConfigInvalid(InvalidWarmDuration(duration))))
   }
 }
 
@@ -972,7 +1081,7 @@ fn start_parent(
 fn start_owned(name: RuntimeName(services)) -> Startup(services) {
   use _ <- try(validate_installation(name.config))
   use root <- try(start_tree(name) |> map_error(handle_start_failure))
-  Ok(Runtime(root.pid, name.registry, name.scope, name.group))
+  Ok(Runtime(root.pid, name.registry, name.scope, name.group, name.config.idle))
 }
 
 fn start_hosted(
@@ -1067,5 +1176,27 @@ fn describe_activity(doing: TracedActivity, secrets: Secrets) {
       RunningTool(name, call_id),
       ToolExecution(remove_secrets(name, secrets)),
     )
+  }
+}
+
+fn get_parking_action(
+  policy: IdlePolicy,
+  worker: WaitingWorker,
+  elapsed: Duration,
+) -> IdleAction {
+  case policy {
+    ParkImmediately -> ParkWorker(worker)
+    KeepWarmFor(duration) -> get_warm_action(duration, worker, elapsed)
+  }
+}
+
+fn get_warm_action(
+  duration: Duration,
+  worker: WaitingWorker,
+  elapsed: Duration,
+) -> IdleAction {
+  case compare(elapsed, duration) {
+    Lt -> StayWarm(subtract(duration, elapsed))
+    _ -> ParkWorker(worker)
   }
 }

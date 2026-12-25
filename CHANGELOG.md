@@ -12,6 +12,8 @@
 
 ### Added
 
+- Supply an explicit worker idle policy. Park immediately or retain a waiting worker for a positive duration. Discard stale timers after a resume or takeover.
+
 - Check the exact live owner grant through `run_stand_in` before applying a managed operation.
 - Preserve the original review requirements and their audit sources when a stand-in calls another helper.
 

@@ -1036,14 +1036,47 @@ The invoker function writes a synthetic session, verifies that its own organizat
 
 Map the database result `isolated` to `Isolated`, `hidden` to `Unsafe(HiddenProbe)`, `exposed` to `Unsafe(ExposedProbe)` and `inactive` to `Unsafe(InactivePolicy)`. Preserve database errors, missing results or decoding failures as typed errors. Never reuse an earlier success. A failure prevents registration and preserves its cause. Stop callers of the probe before rolling back migration 27.
 
+Supply `idle` explicitly in every `RuntimeConfig`. Choose `ParkImmediately` or `KeepWarmFor(duration)`. The duration must be positive. Zero and negative durations return `InvalidWarmDuration` before the runtime checks storage or isolation. Use the committed wait and original worker identity to schedule parking. An old wake timer must not park a resumed run or a different wait. Flush required journal entries and commit the park before discarding local state. Keep renewing the tree lease while another worker remains active or warm.
+
+### Read the worker idle policy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/idle_policy.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/runtime.{type IdlePolicy, type Runtime, get_idle_policy}
+
+pub fn idle_policy(runtime: Runtime(services)) -> IdlePolicy {
+  get_idle_policy(runtime)
+}
+```
+
+Call `get_idle_action` after the wait commits and on timer delivery. Measure elapsed time from the original wait with a monotonic clock. For `StayWarm`, schedule the remaining duration. Discard `IgnoreTimer` without touching the worker. For `ParkWorker`, pass the original identity to `agent_park_process` under current authorization. A timer result is never evidence that a worker still owns the tree.
+
+### Check a waiting worker before parking <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/parking.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/runtime.{
+  type IdleAction, type Runtime, type WaitingWorker, get_idle_action,
+}
+import gleam/option.{type Option}
+import gleam/time/duration.{type Duration}
+
+pub fn parking(
+  runtime: Runtime(services),
+  original: WaitingWorker,
+  current: Option(WaitingWorker),
+  elapsed: Duration,
+) -> IdleAction {
+  get_idle_action(runtime, waiting: original, current:, elapsed:)
+}
+```
+
 ### Validate managed startup before starting processes <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/runtime_preflight.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
 import dream_agent/config.{type Config, type Registry}
 import dream_agent/error.{type AgentError}
 import dream_agent/runtime.{
-  type Isolation, type RegistryShutdown, type RestartPolicy, RuntimeConfig,
-  validate_runtime,
+  type IdlePolicy, type Isolation, type RegistryShutdown, type RestartPolicy,
+  RuntimeConfig, validate_runtime,
 }
 import dream_errors.{type Error}
 
@@ -1054,6 +1087,7 @@ pub fn runtime_preflight(
   run_isolation_probe: fn(services) -> Result(Isolation, Error(AgentError)),
   restart: RestartPolicy,
   registry_shutdown: RegistryShutdown,
+  idle: IdlePolicy,
 ) -> Result(Registry(services), Error(AgentError)) {
   RuntimeConfig(
     agents:,
@@ -1062,6 +1096,7 @@ pub fn runtime_preflight(
     run_isolation_probe:,
     restart:,
     registry_shutdown:,
+    idle:,
   )
   |> validate_runtime
 }
