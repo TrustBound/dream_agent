@@ -10,11 +10,12 @@ import dream_agent/failure.{
   CredentialConnectionChanged, CredentialLoadCrashed, CredentialSendCrashed,
   DestinationNotWritten, DiscoveryConflict, DuplicateAgentName,
   DuplicateProvider, DuplicateReviewSchedule, ExposedProbe, FolderNotRead,
-  FutureMigration, HiddenProbe, InactivePolicy, InterfaceUnavailable,
-  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidChallenge,
-  InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
-  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
-  InvalidIssuerLocation, InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
+  FutureMigration, GrantBindingChanged, GrantScopesChanged, HiddenProbe,
+  InactivePolicy, InterfaceUnavailable, InvalidAuthorizationQuery,
+  InvalidAuthorizationResponse, InvalidChallenge, InvalidCopyCommand,
+  InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
+  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidIssuerLocation,
+  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
   InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
   InvalidTokenMeasurement, InvalidTokenResponse, InvalidTokenThreshold,
@@ -150,6 +151,10 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid issuer discovery location", error)
     McpFailed(_, InvalidTokenResponse) ->
       Invalid("Invalid OAuth token response", error)
+    McpFailed(_, GrantBindingChanged) ->
+      Invalid("OAuth grant binding changed", error)
+    McpFailed(_, GrantScopesChanged) ->
+      Invalid("OAuth grant scopes changed", error)
     McpFailed(_, MissingBrowserState) ->
       Invalid("Missing authorization state", error)
     McpFailed(_, InvalidAuthorizationResponse) ->

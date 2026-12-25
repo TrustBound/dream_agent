@@ -4836,6 +4836,29 @@ pub fn decode_grant(
 }
 ```
 
+Resolve the actual grant independently before calling `validate_credential_binding`. Use the authenticated exchange binding and a proposed credential with the verified scopes. If the server reports a scope, compare the full case-sensitive set. A changed grant needs a storage binding that reflects the actual authority and passes application policy. If scope is omitted, resolve it from the original request or other authoritative evidence before calling. Never assume the server granted an unknown scope.
+
+This consistency check cannot authenticate a token, determine its lifetime, verify a newly assigned credential identifier or authorize storage. The trusted adapter must perform those checks separately.
+
+### Check a grant before sealing the credential <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_grant.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/oauth.{
+  type Binding, type CredentialBinding, type TokenResponse,
+  validate_credential_binding,
+}
+import dream_errors.{type Error}
+
+pub fn check_grant(
+  grant: CredentialBinding,
+  current: Binding,
+  response: TokenResponse,
+) -> Result(Nil, Error(AgentError)) {
+  validate_credential_binding(grant, current:, response:)
+}
+```
+
 Inside the state consumer, load the original binding, browser session reference and secret from authenticated storage under lock. Pass these to `validate_browser_state` with the current binding, independently authenticated session and decoded state from the callback. Never take the expected secret or browser identity from the redirect. The application generates and protects its unpredictable state secret. Keep the entire `StoredState` private.
 
 The helper compares the exact state bytes using OTP for equal-size inputs. It cannot commit consumption. Recheck live authority and consume in the same transaction before returning proof to the code exchange.
