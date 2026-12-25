@@ -7412,3 +7412,9 @@ Apply migration 69 before reopening reads or starting workers. Keep the restored
 In the same scoped read that checks reader access, require `agent_content_available` for every private reference. This checks the body and all recorded sources. Withhold material with incomplete provenance. Invalidate affected external caches, indexes and provider state before serving. A confirmed removal maps to `Removed` for an authorized reader. For a required input use `MissingBody` so recovery reports `ContentRemoved`. An unexplained absence needs investigation.
 
 Compare each run with its independent ordered step history using `agent_check_restored_history`. Reconcile any gap before resuming. Keep known effects finished even when their receipt bodies were removed. Only call `agent_prune_checkpoint` for a disposable checkpoint derived directly from that run's journal after verifying reconstruction without it. The command rechecks the journal and source links in the deletion transaction. Retain the checkpoint on failure.
+
+## Record a destination observation
+
+Apply migration 70. The trusted adapter verifies the destination and maps its source and observation identifiers to stable references. Reuse the original observation time and private references on replay. Write the fact and any receipt through the scoped content store. Call `agent_save_action_evidence` in the same transaction. Supply an attempt only when the correlation is known.
+
+The same observation returns its first evidence reference even when another run discovers it. A conflicting fact, receipt, action, revision or observation time fails. Distinct sources can use the same local identifier. Removal leaves the evidence and its original attribution intact. Check current reader permissions and all sources before resolving private content. The evaluator decides how the evidence affects the goal.
