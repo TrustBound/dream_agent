@@ -1,10 +1,11 @@
 //// Read authorized skill content from any harness without granting system access.
 
+import dream_agent/access.{type ToolBinding, type ToolRef, get_skill_tools}
 import dream_agent/error.{type AgentError}
 import dream_agent/failure.{
   type ConfigFault, MissingFrontmatter, MissingSkillDescription,
-  MissingSkillName, NonTextSkillDescription, NonTextSkillName,
-  UnclosedFrontmatter,
+  MissingSkillDocument, MissingSkillName, NonTextSkillDescription,
+  NonTextSkillName, NonTextSkillTools, UnclosedFrontmatter,
 }
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/outcome.{ConfigInvalid}
@@ -14,12 +15,14 @@ import dream_agent/tool.{
   set_read_only, text_output, tool,
 }
 import dream_errors.{type Error}
-import gleam/dict.{type Dict, get}
+import gleam/dict.{type Dict, delete, from_list, get, to_list}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{run, string}
-import gleam/list.{reverse, try_map}
+import gleam/list.{filter, reverse, try_map}
+import gleam/option.{type Option, None, Some}
 import gleam/result.{replace_error, try}
-import gleam/string.{concat, split_once, trim_end}
+import gleam/set
+import gleam/string.{concat, is_empty, split, split_once, trim_end}
 
 /// Untrusted parts of a skill source before YAML validation or publication.
 pub type SkillDocument {
@@ -47,6 +50,13 @@ pub type SkillSource {
   SkillSource(origin: String, document: String, resources: Dict(String, String))
 }
 
+/// One authorized directory in a stable snapshot. Map each relative name
+/// to a file handle. The handles need not be filesystem paths.
+pub type SkillFolder(file) {
+  /// Include the root SKILL.md and only resources approved for text access.
+  SkillFolder(origin: String, files: Dict(String, file))
+}
+
 /// Bind folder enumeration and YAML decoding to a trusted adapter.
 pub type SkillLoader(snapshot) {
   /// Authorize and resolve the entire source snapshot before returning it.
@@ -71,6 +81,82 @@ pub type SkillEntry {
 
 type Resource {
   Resource(name: String, path: String)
+}
+
+/// Assemble skill sources from approved folders in the order supplied.
+/// Resolve the exact root SKILL.md and each resource through the same
+/// snapshot. The adapter checks access and version on every read.
+///
+/// ### Read approved folders with snapshot handles <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_folders.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/skill.{
+///   type SkillEntry, type SkillFolder, create_skill_loader, load_skills,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/dict.{type Dict}
+/// import gleam/dynamic.{type Dynamic}
+///
+/// pub fn read_folders(
+///   root: String,
+///   snapshot: snapshot,
+///   folders: fn(snapshot, String) ->
+///     Result(List(SkillFolder(file)), Error(AgentError)),
+///   read: fn(snapshot, file) -> Result(String, Error(AgentError)),
+///   decode: fn(String) -> Result(Dict(String, Dynamic), Error(AgentError)),
+/// ) -> Result(List(SkillEntry), Error(AgentError)) {
+///   let loader = create_skill_loader(snapshot, folders:, read:, decode:)
+///   load_skills(folder: root, using: loader)
+/// }
+/// ```
+pub fn create_skill_loader(
+  snapshot: snapshot,
+  folders folders: fn(snapshot, String) ->
+    Result(List(SkillFolder(file)), Error(AgentError)),
+  read read: fn(snapshot, file) -> Result(String, Error(AgentError)),
+  decode decode: fn(String) -> Result(Dict(String, Dynamic), Error(AgentError)),
+) -> SkillLoader(snapshot) {
+  // The stored reader keeps the folder and file adapters together.
+  SkillLoader(
+    snapshot,
+    fn(view, root) { load_sources(view, root, folders, read) },
+    decode,
+  )
+}
+
+/// Resolve the experimental, space-separated allowed-tools field against
+/// the trusted registry for the reviewed entry. A missing declaration
+/// returns None. An empty declaration selects no tools. Preserve the
+/// current handlers and recheck permissions and arguments on dispatch.
+/// Reject any declaration whose full meaning the resolver cannot enforce.
+///
+/// ### Narrow tools with a trusted resolver <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/declared_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/access.{type ToolBinding, type ToolRef}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/skill.{type SkillEntry, find_skill_tools}
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn declared_tools(
+///   entry: SkillEntry,
+///   offered: List(ToolBinding(services)),
+///   resolve: fn(SkillEntry, String) -> Result(ToolRef, Error(AgentError)),
+/// ) -> Result(Option(List(ToolBinding(services))), Error(AgentError)) {
+///   find_skill_tools(entry, offered, resolve:)
+/// }
+/// ```
+pub fn find_skill_tools(
+  entry: SkillEntry,
+  offered: List(ToolBinding(services)),
+  resolve resolve: fn(SkillEntry, String) -> Result(ToolRef, Error(AgentError)),
+) -> Result(Option(List(ToolBinding(services))), Error(AgentError)) {
+  case get(entry.fields, "allowed-tools") {
+    Error(Nil) -> Ok(None)
+    Ok(value) -> parse_declarations(value, entry, offered, resolve)
+  }
 }
 
 /// Read the authorized folder once and validate every returned document.
@@ -203,6 +289,60 @@ pub fn create_skill_tools(
       },
     )
   [set_read_only(body), set_read_only(resource)]
+}
+
+fn load_sources(
+  snapshot: snapshot,
+  root: String,
+  folders: fn(snapshot, String) ->
+    Result(List(SkillFolder(file)), Error(AgentError)),
+  read: fn(snapshot, file) -> Result(String, Error(AgentError)),
+) -> Result(List(SkillSource), Error(AgentError)) {
+  use candidates <- try(folders(snapshot, root))
+  try_map(candidates, load_source(_, snapshot, read))
+}
+
+fn load_source(
+  folder: SkillFolder(file),
+  snapshot: snapshot,
+  read: fn(snapshot, file) -> Result(String, Error(AgentError)),
+) -> Result(SkillSource, Error(AgentError)) {
+  use handle <- try(replace_error(
+    get(folder.files, "SKILL.md"),
+    create_error(ConfigInvalid(MissingSkillDocument)),
+  ))
+  use document <- try(read(snapshot, handle))
+  let resources = delete(folder.files, "SKILL.md") |> to_list
+  use files <- try(try_map(resources, load_resource(_, snapshot, read)))
+  Ok(SkillSource(folder.origin, document, from_list(files)))
+}
+
+fn load_resource(
+  resource: #(String, file),
+  snapshot: snapshot,
+  read: fn(snapshot, file) -> Result(String, Error(AgentError)),
+) -> Result(#(String, String), Error(AgentError)) {
+  use text <- try(read(snapshot, resource.1))
+  Ok(#(resource.0, text))
+}
+
+fn parse_declarations(
+  value: Dynamic,
+  entry: SkillEntry,
+  offered: List(ToolBinding(services)),
+  resolve: fn(SkillEntry, String) -> Result(ToolRef, Error(AgentError)),
+) -> Result(Option(List(ToolBinding(services))), Error(AgentError)) {
+  use text <- try(replace_error(
+    run(value, string),
+    create_error(ConfigInvalid(NonTextSkillTools)),
+  ))
+  let declarations = split(text, " ") |> filter(has_text)
+  use references <- try(try_map(declarations, resolve(entry, _)))
+  Ok(Some(get_skill_tools(offered, allowed: set.from_list(references))))
+}
+
+fn has_text(text: String) -> Bool {
+  !is_empty(text)
 }
 
 fn parse_entry(

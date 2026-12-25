@@ -23,10 +23,11 @@ import dream_agent/failure.{
   InvalidTokenMeasurement, InvalidTokenResponse, InvalidTokenThreshold,
   InvalidTreeDepth, InvalidWarmDuration, MissingBrowserState, MissingExecution,
   MissingFrontmatter, MissingRemoteReply, MissingSkillDescription,
-  MissingSkillName, NonTextSkillDescription, NonTextSkillName, OperationDenied,
-  OperationFailed, Overloaded, PackageNotFound, PostFailed, PostInterrupted,
-  ProviderMismatch, RejectedPost, RemoteAttemptChanged, RemoteDisconnected,
-  RemoteEventFailure, RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
+  MissingSkillDocument, MissingSkillName, NonTextSkillDescription,
+  NonTextSkillName, NonTextSkillTools, OperationDenied, OperationFailed,
+  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
+  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
+  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
   RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
   RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
   ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
@@ -228,6 +229,9 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Missing skill frontmatter", error)
     ConfigInvalid(UnclosedFrontmatter) ->
       Invalid("Unclosed skill frontmatter", error)
+    ConfigInvalid(MissingSkillDocument) -> Invalid("Missing SKILL.md", error)
+    ConfigInvalid(NonTextSkillTools) ->
+      Invalid("Skill allowed-tools must be text", error)
     ConfigInvalid(MissingSkillName) -> Invalid("Missing skill name", error)
     ConfigInvalid(NonTextSkillName) -> Invalid("Skill name must be text", error)
     ConfigInvalid(MissingSkillDescription) ->

@@ -7999,3 +7999,11 @@ After startup or reconnect, call `runtime.restore_schedules(name, clock)` with t
 On a timer signal, pass the original tick to `runtime.handle_schedule_tick(tick, name, clock)`. Both calls locate the live runtime and use the services bound at boot. A stopped runtime returns `RuntimeNotFound`. A signal for an absent plan returns `UnknownSchedule`. Ambiguous registrations return `DuplicateSchedule` for that name before the clock reads or writes it. A restarted supervisor can recover the same occurrence under the original name.
 
 Keep the clock private to the host. The live registration check cannot protect a write from a concurrent shutdown or a competing node. Verify the occurrence and current permissions under lock at commit. The host provides timer delivery and plans the next occurrence.
+
+## Assemble skill folders and check tool declarations
+
+Pass `create_skill_loader` an authorized snapshot, a folder listing, a file reader and a YAML decoder. Each `SkillFolder` carries its origin and a map from exact relative names to handles. Include the root `SKILL.md` and only resources cleared for text access. Use the returned loader with `load_skills`. A missing root document or a denied read fails the collection. Nested files called `SKILL.md` stay resources. The reader checks access and the snapshot on every read. Local, bundled and remote stores can supply different handle types.
+
+After review, pass an entry and the current offer to `find_skill_tools`. The optional `allowed-tools` field uses the space-separated form in the Agent Skills specification. A missing field returns `None`. An empty declaration returns `Some([])`. A non-text value or resolver failure returns an error. The trusted resolver receives the entry and each complete declaration. Check the original version and reject any syntax or scope the handler cannot enforce. Never strip a qualifier to make a broader tool match.
+
+Only current bindings whose stable references were selected can appear in the result. Preserve the original handler order. The harness still checks authority for each call, including its arguments and revision. No skill content executes while loading.
