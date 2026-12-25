@@ -2,7 +2,7 @@ CREATE FUNCTION pg_temp.route(original_model text, destination integer, step_num
 RETURNS agent_fallback_target LANGUAGE sql AS $$
   SELECT ROW('red',pg_temp.id(45000),pg_temp.id(45002),step_number,
     ROW(pg_temp.id(45010),'source',original_model)::agent_billable_dispatch,
-    ROW(pg_temp.id(destination),'replacement','writer')::agent_billable_dispatch,
+    ROW(pg_temp.id(destination),'dream_mock','orders')::agent_billable_dispatch,
     pg_temp.id(45020),pg_temp.id(45021))::agent_fallback_target
 $$;
 CREATE FUNCTION pg_temp.grant_route(target agent_fallback_target, permitted boolean)
