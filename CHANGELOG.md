@@ -12,6 +12,8 @@
 
 ### Added
 
+- Store planned organization ticks and commit each authorized publication once across competing workers with migration 65.
+
 - Resolve active subscriptions by topic version or producer. Prepare named deliveries with the registered input codec.
 
 - Create a stand-in actor per run. Record owner consent and withdrawal through a trusted writer. Check the committed change against the authenticated owner, agent reference, grant ID and requested expiry.
