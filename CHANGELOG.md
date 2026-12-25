@@ -12,6 +12,8 @@
 
 ### Added
 
+- Bind shell and file tools to the authorized run session and preserve the original invocation through dispatch.
+
 - Choose RootOnly or MaxDepth with a checked positive depth. Migration 79 validates stored depth on new runs and updates to limits.
 
 - Choose StopOnFirstRestart or AllowRestarts and NoShutdownGrace or ShutdownGrace explicitly. Enabled counts and durations must be positive.
