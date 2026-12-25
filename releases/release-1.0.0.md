@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Use the event-driven agents guide for tested topic, subscription, subject routing and recovery examples.
+
 - Apply migration 87 to enqueue ordinary ready starts even when no listener is connected. Topic starts keep their existing delivery wake.
 
 - Resume combined feeds by the original organization, feed ID and committed position across child runs and restarts.
