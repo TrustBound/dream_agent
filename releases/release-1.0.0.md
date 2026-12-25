@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Create a stand-in actor per run. Record owner consent and withdrawal through a trusted writer. Check the committed change against the authenticated owner, agent reference, grant ID and requested expiry.
+
 - Read authorized message events with `load_message` and `load_messages`. Preserve the accepted event when its private body is removed.
 
 - Save named publications with an explicit fixed or sliding window. Migration 64 preserves original acceptance and orders deliveries once for a duplicate key.

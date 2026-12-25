@@ -7190,3 +7190,57 @@ pub fn read_events(
   load_messages(channel, store, by: reader)
 }
 ```
+
+Bind the trusted writer to one stable grant identifier. Verify the current owner, agent registration and exact change before calling `agent_apply_stand_in` from migration 39. Return only the change recorded in the transaction. Reconcile an uncertain write from audit evidence before resubmitting. Keep the key for later withdrawal. A key alone never authorizes use. Lock the live grant with `agent_require_stand_in` inside `run_stand_in` on every protected operation, including after a restart.
+
+### Record owner consent and its withdrawal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stand_in_records.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/authorization.{type StandInKey}
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{
+  type StandInWriter, save_stand_in_grant, save_stand_in_withdrawal,
+}
+import dream_errors.{type Error}
+import gleam/time/timestamp.{type Timestamp}
+
+pub fn grant_consent(
+  binding: AgentBinding(services, input, output),
+  writer: StandInWriter(connection),
+  owner: Principal,
+  expiry: Timestamp,
+) -> Result(StandInKey, Error(AgentError)) {
+  save_stand_in_grant(binding, writer, by: owner, until: expiry)
+}
+
+pub fn withdraw_consent(
+  grant: StandInKey,
+  writer: StandInWriter(connection),
+  owner: Principal,
+) -> Result(Nil, Error(AgentError)) {
+  save_stand_in_withdrawal(grant, writer, by: owner)
+}
+```
+
+### Identify a delegate for one run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stand_in_actor.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Actor, type Principal}
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/authorization.{type StandInKey}
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{create_stand_in_actor}
+import dream_errors.{type Error}
+
+pub fn identify_delegate(
+  binding: AgentBinding(services, input, output),
+  owner: Principal,
+  key: StandInKey,
+) -> Result(Actor, Error(AgentError)) {
+  create_stand_in_actor(binding, owner, key)
+}
+```
+
+Pass the authenticated owner on each run. The actor carries identity only. Check live consent with `run_stand_in` in the same transaction as the operation.

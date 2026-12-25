@@ -10,6 +10,7 @@ import dream_access.{
 import dream_agent/access.{type Operation, Dispatch, ReadConversation, ReadRuns}
 import dream_agent/access_test.{operations}
 import dream_agent/action.{ActionRef, ActionRevision}
+import dream_agent/agent.{agent, create_binding}
 import dream_agent/authorization.{
   type ManagedAuthority, type ManagedResult, type ManagedStore, type StandInKey,
   AccessDenied, Applied, Current, Inactive, ManagedStore, ReviewRequired,
@@ -18,6 +19,10 @@ import dream_agent/authorization.{
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/identity.{SessionId}
 import dream_agent/outcome.{OwnershipLost}
+import dream_agent/runtime.{
+  IssueStandIn, StandInWriter, WithdrawStandIn, create_stand_in_actor,
+  save_stand_in_grant, save_stand_in_withdrawal,
+}
 import dream_errors.{type Error, Conflict}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
@@ -26,6 +31,8 @@ import dream_uuid.{max, namespace_url, nil}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/list.{fold, map, reverse}
 import gleam/option.{type Option, None, Some}
+import gleam/time/duration.{seconds}
+import gleam/time/timestamp.{add as advance, system_time}
 import snippets/managed_dispatch.{save_dispatch}
 import snippets/stand_in_dispatch.{act_for_owner}
 
@@ -49,6 +56,50 @@ type Store =
 
 pub fn tests() -> TestSuite {
   describe("Current authority for managed operations", [
+    it("refuse a previously authorized actor after saving the withdrawal", fn() {
+      // Arrange
+      let binding =
+        create_binding(
+          agent(name: "delegate"),
+          reference: create_agent_ref(nil),
+        )
+      let changes = new_subject()
+      let writer =
+        StandInWriter(changes, GrantId("case"), fn(events, person, change) {
+          let assert True = person == member()
+          send(events, change)
+          Ok(change)
+        })
+      let assert Ok(key) =
+        save_stand_in_grant(
+          binding,
+          writer,
+          by: member(),
+          until: advance(system_time(), seconds(1)),
+        )
+      let assert Ok(actor) = create_stand_in_actor(binding, member(), key)
+      let store = create_store(Current(actor, "red", None, delegated_policy()))
+      let assert IssueStandIn(saved, _) = receive_forever(changes)
+      let assert #(Ok(Applied(_)), _) = grant_trace(store, Ok(Some(saved)))
+
+      // Act
+      let assert Ok(Nil) = save_stand_in_withdrawal(key, writer, by: member())
+      let assert WithdrawStandIn(removed) = receive_forever(changes)
+      let live = case saved == removed {
+        True -> None
+        False -> Some(saved)
+      }
+      let actual = grant_trace(store, Ok(live))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(refused_grant())
+      |> or_fail_with(
+        "Expected a withdrawn grant to deny the original actor and record the refusal",
+      )
+    }),
+
     it(
       "lock the original grant before recording and applying the operation",
       fn() {

@@ -1,11 +1,15 @@
 //// Start and locate isolated, supervised runtimes on this node. Neither
 //// standalone agent steps nor user-defined control loops need these policies.
 
-import dream_access.{type AgentRef, type AuditRecord, type Principal}
+import dream_access.{
+  type Actor, type AgentRef, type AuditRecord, type GrantId, type Principal,
+  Actor, StandingInFor,
+}
 import dream_agent/access.{type Operation, Operate}
+import dream_agent/agent.{type AgentBinding, get_agent_ref}
 import dream_agent/authorization.{
-  type ManagedAuthority, type ManagedResult, Inactive, ManagedStore,
-  run_authorized,
+  type ManagedAuthority, type ManagedResult, type StandInKey, Inactive,
+  ManagedStore, StandInKey, run_authorized,
 }
 import dream_agent/config.{
   type Config, type Registry, get_secrets, validate_config,
@@ -21,7 +25,8 @@ import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/migration.{validate_schema}
 import dream_agent/outcome.{
   type Wait, ConfigInvalid, Finished, IsolationFailed, ProviderTurn, RunFinished,
-  RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed, WaitingForTask,
+  RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed, StandInChanged,
+  WaitingForTask,
 }
 import dream_agent/protection.{type Secrets, remove_secrets}
 import dream_agent/provider.{type Model, Model}
@@ -305,6 +310,155 @@ type Snapshot =
 
 type Startup(services) =
   Result(Runtime(services), Error(AgentError))
+
+/// The exact consent record. Role snapshots cannot be used as authority.
+pub type StandInChange {
+  /// The authenticated owner authorizes only this agent and expiry.
+  IssueStandIn(key: StandInKey, expires_at: Timestamp)
+  /// Keep the issued record when recording a withdrawal.
+  WithdrawStandIn(key: StandInKey)
+}
+
+/// A trusted writer for one stable grant identity.
+pub type StandInWriter(connection) {
+  /// Authenticate the owner and check the live binding in the transaction.
+  /// Return the actual committed change from storage, never a request echo.
+  StandInWriter(
+    connection: connection,
+    grant: GrantId,
+    save: fn(connection, Principal, StandInChange) ->
+      Result(StandInChange, Error(AgentError)),
+  )
+}
+
+/// Record consent for this managed agent. Use the result only as a lookup
+/// key. Each protected action still requires live consent and permission.
+///
+/// ### Record owner consent and its withdrawal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stand_in_records.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/authorization.{type StandInKey}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/runtime.{
+///   type StandInWriter, save_stand_in_grant, save_stand_in_withdrawal,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn grant_consent(
+///   binding: AgentBinding(services, input, output),
+///   writer: StandInWriter(connection),
+///   owner: Principal,
+///   expiry: Timestamp,
+/// ) -> Result(StandInKey, Error(AgentError)) {
+///   save_stand_in_grant(binding, writer, by: owner, until: expiry)
+/// }
+///
+/// pub fn withdraw_consent(
+///   grant: StandInKey,
+///   writer: StandInWriter(connection),
+///   owner: Principal,
+/// ) -> Result(Nil, Error(AgentError)) {
+///   save_stand_in_withdrawal(grant, writer, by: owner)
+/// }
+/// ```
+pub fn save_stand_in_grant(
+  binding: AgentBinding(services, input, output),
+  writer: StandInWriter(connection),
+  by owner: Principal,
+  until expiry: Timestamp,
+) -> Result(StandInKey, Error(AgentError)) {
+  let key =
+    StandInKey(
+      owner.organization,
+      writer.grant,
+      owner.id,
+      get_agent_ref(binding),
+    )
+  use _ <- try(save_consent(writer, owner, IssueStandIn(key, expiry)))
+  Ok(key)
+}
+
+/// Identify the owner for this run without modifying the agent definition.
+/// Supply the authenticated principal. This check does not prove consent.
+/// Call run_stand_in to lock the live grant before each protected operation.
+///
+/// ### Identify a delegate for one run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stand_in_actor.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Actor, type Principal}
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/authorization.{type StandInKey}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/runtime.{create_stand_in_actor}
+/// import dream_errors.{type Error}
+///
+/// pub fn identify_delegate(
+///   binding: AgentBinding(services, input, output),
+///   owner: Principal,
+///   key: StandInKey,
+/// ) -> Result(Actor, Error(AgentError)) {
+///   create_stand_in_actor(binding, owner, key)
+/// }
+/// ```
+pub fn create_stand_in_actor(
+  binding: AgentBinding(services, input, output),
+  owner: Principal,
+  key: StandInKey,
+) -> Result(Actor, Error(AgentError)) {
+  let agent = get_agent_ref(binding)
+  case key == StandInKey(owner.organization, key.grant, owner.id, agent) {
+    True -> Ok(Actor(StandingInFor(owner, key.grant), [agent]))
+    False -> Error(create_error(StandInChanged))
+  }
+}
+
+/// Withdraw only this owner's exact grant. Unrelated grants remain usable.
+///
+/// ### Record owner consent and its withdrawal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/stand_in_records.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/authorization.{type StandInKey}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/runtime.{
+///   type StandInWriter, save_stand_in_grant, save_stand_in_withdrawal,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn grant_consent(
+///   binding: AgentBinding(services, input, output),
+///   writer: StandInWriter(connection),
+///   owner: Principal,
+///   expiry: Timestamp,
+/// ) -> Result(StandInKey, Error(AgentError)) {
+///   save_stand_in_grant(binding, writer, by: owner, until: expiry)
+/// }
+///
+/// pub fn withdraw_consent(
+///   grant: StandInKey,
+///   writer: StandInWriter(connection),
+///   owner: Principal,
+/// ) -> Result(Nil, Error(AgentError)) {
+///   save_stand_in_withdrawal(grant, writer, by: owner)
+/// }
+/// ```
+pub fn save_stand_in_withdrawal(
+  grant: StandInKey,
+  writer: StandInWriter(connection),
+  by owner: Principal,
+) -> Result(Nil, Error(AgentError)) {
+  let expected =
+    StandInKey(owner.organization, writer.grant, owner.id, grant.agent)
+  case grant == expected {
+    False -> Error(create_error(StandInChanged))
+    True -> save_consent(writer, owner, WithdrawStandIn(grant))
+  }
+}
 
 /// Preflight the supervisor settings and agent registrations before reading
 /// the schema and exercising tenant isolation. Recheck on each runtime
@@ -1349,3 +1503,15 @@ fn handle_wake(
 
 @external(erlang, "dream_agent_idle_ffi", "hibernate")
 fn run_hibernation(continuation: fn() -> Nil) -> Nil
+
+fn save_consent(
+  writer: StandInWriter(connection),
+  owner: Principal,
+  change: StandInChange,
+) -> Result(Nil, Error(AgentError)) {
+  use recorded <- try(writer.save(writer.connection, owner, change))
+  case recorded == change {
+    True -> Ok(Nil)
+    False -> Error(create_error(StandInChanged))
+  }
+}
