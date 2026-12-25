@@ -12,6 +12,8 @@
 
 ### Added
 
+- Correlate message spans and durable audit events by publication and delivery ID without capturing bodies.
+
 - Link a checked completion topic and its terminal feed entry through one protected transaction.
 
 - Consume a claimed delivery wake with the exact subscriber transition under current tree ownership.
