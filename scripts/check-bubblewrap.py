@@ -1,6 +1,9 @@
 """Probe Linux workspace isolation with a fixed, statically linked fixture."""
 
 import fcntl
+import json
+import os
+import select
 from pathlib import Path
 import subprocess
 import sys
@@ -33,19 +36,34 @@ def check_workspace(root):
     ]
     for expected in (0, 17):
         # The failing run must prove it reached the same checks as the first.
-        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        with tempfile.TemporaryFile() as info, tempfile.TemporaryFile() as errors:
+            descriptor = info.fileno()
+            arguments = [command[0], "--info-fd", str(descriptor), *command[1:], str(expected)]
             with subprocess.Popen(
-                command + [str(expected)], env={}, stdin=subprocess.PIPE,
-                stdout=output, stderr=errors,
+                arguments, env={}, stdin=subprocess.PIPE, pass_fds=(descriptor,),
+                stdout=subprocess.PIPE, stderr=errors,
             ) as job:
-                status = job.wait()
-                output.seek(0)
+                if job.stdout.readline() != b"ready\n":
+                    errors.seek(0)
+                    raise RuntimeError(f"Workspace probe could not start: {errors.read()!r}")
+                info.seek(0)
+                # The launcher may return the command status while the kernel
+                # is still tearing down its PID namespace. Observe both exits.
+                child = os.pidfd_open(json.load(info)["child-pid"])
+                try:
+                    job.stdin.write(b"!")
+                    job.stdin.flush()
+                    status = job.wait()
+                    poller = select.poll()
+                    poller.register(child, select.POLLIN)
+                    poller.poll()
+                finally:
+                    os.close(child)
                 errors.seek(0)
                 report = errors.read()
-                if status != expected or output.read() != b"checked\n" or report:
+                if status != expected or job.stdout.read() != b"checked\n" or report:
                     raise RuntimeError(f"Workspace probe exited with {status}: {report!r}")
-                # Keep the control pipe open. A surviving child still owns
-                # the file even if its workspace can be unlinked.
+                # Keep stdin open so a surviving child still owns the file.
                 with (writable / "result").open() as result:
                     fcntl.flock(result, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if (writable / "result").read_text() != "fixture":

@@ -72,6 +72,11 @@ int main(int argc, char **argv) {
     denied("writes/other/input", "r", ENOENT);
     denied("writes/other/blocked", "w", ENOENT);
     check_interfaces();
+    /* Let the host acquire a stable namespace-init handle before exit. */
+    puts("ready");
+    fflush(stdout);
+    char go;
+    assert(read(STDIN_FILENO, &go, 1) == 1 && go == '!');
     if (atoi(argv[2]) != 0) {
         start_holder();
     }
