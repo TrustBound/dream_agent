@@ -1258,6 +1258,19 @@ def check_remote_wait(psql, env, support):
     subprocess.run(psql, input=connection + finish, env=env, text=True, check=True)
 
 
+def check_delivery_order(psql, env, support):
+    connection = support + """
+        SET ROLE fixture_writer;
+        BEGIN;
+        SET LOCAL dream_agent.organization='red';
+    """
+    bind = """
+        UPDATE agent_deliveries SET session_id=pg_temp.id(43001)
+          WHERE organization='red' AND id=pg_temp.id(43013) AND session_id IS NULL;
+    """
+    compete_for_work(psql, env, connection, bind + "SELECT true;", bind + "COMMIT;\n")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1341,6 +1354,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_remote_wait(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_wait_history.sql").read_text())
+    check_delivery_order(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_delivery_order.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)
