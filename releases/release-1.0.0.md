@@ -84,6 +84,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 - Install migration 61 to recover an exact work receipt after a lost acknowledgement.
 
+- Reject outdated MCP tool lists received after a list-change notification. Preserve the outcome of calls already dispatched.
+
 - Stop active batch workers that trap linked exits when the coordinator detects caller loss.
 
 - Use `run_revision_step` to recover a writer draft from admitted feedback. Handle the new `Revising` position in workflow adapters.

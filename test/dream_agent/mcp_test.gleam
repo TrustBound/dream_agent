@@ -10,8 +10,8 @@ import dream_agent/failure.{
   DiscoveryConflict, InvalidDocument, InvalidEnvelope, InvalidEvent,
   InvalidHttpResponse, InvalidPacket, OperationDenied, PostFailed,
   PostInterrupted, RejectedPost, RemoteFailure, RepeatedMember,
-  ResponseUnreadable, ReusedRequest, StreamBroken, UnmatchedResponse,
-  WrongResponse,
+  ResponseUnreadable, ReusedRequest, StreamBroken, ToolListChanged,
+  UnmatchedResponse, WrongResponse,
 }
 import dream_agent/identity.{type RpcId, IntegerId, RunId, TextId}
 import dream_agent/limit.{Reservation}
@@ -595,6 +595,165 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "Expected the negotiated client to keep a modern method off a legacy connection",
       )
+    }),
+    it("discard a list returned after the catalog changes", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let pending = discover_tools(revision, IntegerId(8), new())
+      let _sent = receive_forever(wire)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+        )
+      // Act
+      let assert Ok(Matched(IntegerId(8))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"tools\":[]}}",
+        )
+      let actual = load_answer(pending)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+      )
+      |> or_fail_with("Expected the old list to be discarded")
+    }),
+    it("discard a list invalidated while the HTTP post is running", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let pending = discover_tools(revision, IntegerId(8), new())
+      let outgoing = receive_forever(wire)
+      let http =
+        HttpTransport(
+          fn(_) {
+            let assert Ok(_) =
+              accept_document(
+                transport,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+              )
+            Ok(
+              HttpResponse(200, "application/json", [
+                Ok(<<
+                  "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"tools\":[]}}":utf8,
+                >>),
+              ]),
+            )
+          },
+          load_chunk,
+          fn(_) { Nil },
+        )
+      // Act
+      let actual = #(send_request(outgoing, http), load_answer(pending))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+        Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+      ))
+      |> or_fail_with(
+        "Expected the post and its caller to reject the stale list",
+      )
+    }),
+    it("retain an already dispatched call across a list change", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let assert Ok(pending) = invoke_tool(revision, build_checked_tool())
+      let _sent = receive_forever(wire)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+        )
+      // Act
+      let assert Ok(Matched(IntegerId(8))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}",
+        )
+      let actual = load_answer(pending)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(new()))
+      |> or_fail_with(
+        "Expected the original tool result to survive catalog invalidation",
+      )
+    }),
+    it("preserve a remote error for an invalidated list", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let pending = discover_tools(revision, IntegerId(8), new())
+      let _sent = receive_forever(wire)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+        )
+      // Act
+      let assert Ok(Matched(IntegerId(8))) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"error\":{\"code\":-32001,\"message\":\"detail\"}}",
+        )
+      let actual = load_answer(pending)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "MCP server returned an error",
+          cause(RemoteFailure(Some(IntegerId(8)), -32_001, "detail", None)),
+        )),
+      )
+      |> or_fail_with("Expected the original remote error")
+    }),
+    it("keep a fresh list while a stale response arrives out of order", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(old) = read_revision(session)
+      let earlier = discover_tools(old, IntegerId(8), new())
+      let _old = receive_forever(wire)
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+        )
+      let assert Ok(fresh) = read_revision(session)
+      let later = discover_tools(fresh, IntegerId(9), new())
+      let _fresh = receive_forever(wire)
+      // Act
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{}}",
+        )
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}",
+        )
+      let actual = #(load_answer(later), load_answer(earlier))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Ok(new()),
+        Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+      ))
+      |> or_fail_with("Expected each reply to use its own catalog revision")
     }),
     it("invalidate prepared tools on a list change", fn() {
       // Arrange

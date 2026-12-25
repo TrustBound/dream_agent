@@ -11,7 +11,8 @@ import dream_agent/failure.{
   CredentialConnectionChanged, CredentialLoadCrashed, CredentialSendCrashed,
   DiscoveryConflict, InvalidDocument, InvalidEnvelope, InvalidEvent,
   InvalidHttpResponse, InvalidPacket, PostFailed, PostInterrupted, RejectedPost,
-  RemoteFailure, ReusedRequest, UnfinishedLine, UnmatchedResponse, WrongResponse,
+  RemoteFailure, ReusedRequest, ToolListChanged, UnfinishedLine,
+  UnmatchedResponse, WrongResponse,
 }
 import dream_agent/identity.{type RpcId, type RunId}
 import dream_agent/internal/agent/authority.{get_organization}
@@ -334,8 +335,12 @@ type Observation {
   Observation(answer: RawAnswer, evidence: Evidence)
 }
 
+type Recipient {
+  Recipient(caller: Subject(Answer), listing: Option(Reference))
+}
+
 type Exchange {
-  Exchange(watch: Monitor, caller: Subject(Answer), id: RpcId, discover: Bool)
+  Exchange(watch: Monitor, recipient: Recipient, id: RpcId, discover: Bool)
 }
 
 /// A command and argument vector bound to the selected sandbox.
@@ -465,7 +470,7 @@ type State {
     owner: Monitor,
     posts: Dict(Monitor, #(RpcId, Subject(Answer))),
     outbound: Subject(Outbound),
-    requests: Dict(RpcId, Option(Subject(Answer))),
+    requests: Dict(RpcId, Option(Recipient)),
     protocol: Protocol,
     client: Option(Discovery),
     stamp: Reference,
@@ -2017,6 +2022,25 @@ fn match_version(versions: List(String), version: String) -> Protocol {
   }
 }
 
+fn get_listing_stamp(call: Call, state: State) -> Option(Reference) {
+  case call.method, state.protocol {
+    "tools/list", Modern(..) -> Some(state.stamp)
+    _, _ -> None
+  }
+}
+
+fn get_current_answer(
+  state: State,
+  recipient: Recipient,
+  answer: RawAnswer,
+) -> Answer {
+  case recipient.listing, answer {
+    Some(stamp), Ok(_) if stamp != state.stamp ->
+      Error(build_error(ToolListChanged, state.session.server))
+    _, _ -> map_error(answer, build_error(_, state.session.server))
+  }
+}
+
 fn handle_start(state: State, call: Call, reply: Subject(Answer)) -> State {
   case has_key(state.requests, call.id) {
     True -> {
@@ -2027,7 +2051,8 @@ fn handle_start(state: State, call: Call, reply: Subject(Answer)) -> State {
       state
     }
     False -> {
-      let requests = insert(state.requests, call.id, Some(reply))
+      let recipient = Recipient(reply, get_listing_stamp(call, state))
+      let requests = insert(state.requests, call.id, Some(recipient))
       send(
         state.outbound,
         Outbound(state.session, call.id, serialize_call(call), True),
@@ -2074,10 +2099,10 @@ fn route_response(
   answer: RawAnswer,
 ) -> #(State, Result(Incoming, Error(AgentError))) {
   case get(state.requests, id) {
-    Ok(Some(caller)) -> {
+    Ok(Some(recipient)) -> {
       let protocol =
         handle_handshake(state, id, Observation(answer, SharedWire))
-      send(caller, map_error(answer, build_error(_, state.session.server)))
+      send(recipient.caller, get_current_answer(state, recipient, answer))
       #(
         State(..state, protocol:, requests: insert(state.requests, id, None)),
         Ok(Matched(id)),
@@ -2101,13 +2126,16 @@ fn handle_claim(
   reply: Subject(Result(Exchange, Error(AgentError))),
 ) -> State {
   case get(state.requests, id) {
-    Ok(Some(caller)) -> {
+    Ok(Some(recipient)) -> {
       let watch = monitor(worker)
-      send(reply, Ok(Exchange(watch, caller, id, is_probe(state.protocol, id))))
+      send(
+        reply,
+        Ok(Exchange(watch, recipient, id, is_probe(state.protocol, id))),
+      )
       State(
         ..state,
         requests: insert(state.requests, id, None),
-        posts: insert(state.posts, watch, #(id, caller)),
+        posts: insert(state.posts, watch, #(id, recipient.caller)),
       )
     }
     Ok(None) | Error(Nil) -> {
@@ -2127,10 +2155,9 @@ fn handle_finish(
   reply: Subject(Result(Nil, Error(AgentError))),
 ) -> State {
   let protocol = handle_handshake(state, claim.id, observation)
-  let answer =
-    map_error(observation.answer, build_error(_, state.session.server))
+  let answer = get_current_answer(state, claim.recipient, observation.answer)
   demonitor_process(claim.watch)
-  send(claim.caller, answer)
+  send(claim.recipient.caller, answer)
   send(reply, case answer {
     Ok(_) -> Ok(Nil)
     Error(reason) -> Error(reason)

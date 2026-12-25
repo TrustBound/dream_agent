@@ -28,8 +28,8 @@ import dream_agent/failure.{
   ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
   ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed, SourceNotRead,
   StateConsumptionCrashed, StateMismatch, TaskChanged, TimestampInUse,
-  UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine, UnmatchedResponse,
-  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  ToolListChanged, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
+  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
   WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
@@ -199,6 +199,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid MCP HTTP response", error)
     McpFailed(_, InvalidEvent(_)) -> Invalid("Invalid MCP event stream", error)
     McpFailed(_, ConnectionLost) -> Unavailable("MCP connection closed", error)
+    McpFailed(_, ToolListChanged) -> Conflict("MCP tool list changed", error)
     McpFailed(_, DiscoveryConflict) ->
       Conflict("MCP discovery already started", error)
     McpFailed(_, ReusedRequest(_)) -> Conflict("MCP request ID reused", error)
