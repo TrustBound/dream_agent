@@ -12,6 +12,8 @@
 
 ### Added
 
+- Test the recovery of a reserved wake after a lost reply and a database restart.
+
 - Verify pending session order after a handoff, answer and database restart.
 
 - Fence manual advancement with both the current claim and the caller’s run version.

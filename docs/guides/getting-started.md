@@ -7955,3 +7955,9 @@ An initial manual start consumes its own start wake. A decision wake closes the 
 Keep answer wakes bound to the waiting run and step. A committed answer may resume that run while ordinary starts remain pending at their original acceptance positions. Do not send the answer to the next queued request.
 
 After a handoff, reload the session’s active agent and stored order. For example, if one source owns positions 1 and 3 while another has already processed position 2 under per-source ordering, position 3 still waits for position 1. Redelivery of the first input returns its original acceptance. Processing history records 2, 1, 3 independently of the outbound feed.
+
+## Recover an interrupted reservation
+
+After reconnect, run the listener scan in a fresh transaction. A live claim remains with the current worker. An expired claim may become visible even when its slot is still reserved. Use the original reservation and work receipt to reconcile the worker. Confirm the resource is free before calling `agent_release_slot`. Preserve uncertain external effects for reconciliation.
+
+On capacity return, scan again. Recheck current eligibility and reserve a fresh identity for the same trigger and target. A successful takeover advances ownership and preserves the earlier receipt. A manual target remains ready until its caller advances it.

@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Reconcile both reservation and ownership before reclaiming an interrupted wake.
+
 - Recover the selected speaker and pending inputs from storage even when the server restarts.
 
 - Use migration 90 to guard the trusted manual step transaction.
