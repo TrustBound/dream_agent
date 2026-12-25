@@ -4723,6 +4723,30 @@ pub fn finish_sign_in(
 }
 ```
 
+Inside the state consumer, load the original binding, browser session reference and secret from authenticated storage under lock. Pass these to `validate_browser_state` with the current binding, independently authenticated session and decoded state from the callback. Never take the expected secret or browser identity from the redirect. The application generates and protects its unpredictable state secret. Keep the entire `StoredState` private.
+
+The helper compares the exact state bytes using OTP for equal-size inputs. It cannot commit consumption. Recheck live authority and consume in the same transaction before returning proof to the code exchange.
+
+### Verify a return against the original browser session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/browser_state.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/oauth.{
+  type Binding, type BrowserSessionId, type BrowserState, type StoredState,
+  validate_browser_state,
+}
+import dream_errors.{type Error}
+
+pub fn check_browser(
+  stored: StoredState,
+  current: Binding,
+  session: BrowserSessionId,
+  returned: BrowserState,
+) -> Result(Nil, Error(AgentError)) {
+  validate_browser_state(stored, current:, session:, returned:)
+}
+```
+
 Migration 59 provides `agent_mcp_sign_ins` for the state consumer. Grant the trusted credential role select and insert. Restrict updates to the `consumed_in` column. Register the sign-in ID with its authenticated organization, account, browser session, immutable binding reference and sealed payload reference before redirect. These identifiers carry no authority. Keep secrets in application-controlled storage.
 
 In the callback transaction call `agent_use_mcp_principal`, lock the matching record, verify its sealed payload, browser secret, live binding and current policy, then call `agent_consume_mcp_state` with a transaction-bound check. Return the proof to the exchange step only after commit. On an uncertain commit, read the receipt by sign-in ID in a new scoped transaction. A receipt records consumption without proving that exchange took place.

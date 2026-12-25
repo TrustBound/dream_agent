@@ -42,6 +42,10 @@ pub type SandboxFailure {
 
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
+  /// The authenticated browser session changed.
+  BrowserSessionChanged
+  /// The returned browser state does not match.
+  BrowserStateChanged
   /// Credential transport belongs to another connection.
   CredentialConnectionChanged
   /// Stored credential binding changed.

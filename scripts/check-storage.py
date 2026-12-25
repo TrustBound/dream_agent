@@ -1486,12 +1486,27 @@ def check_browser_workers(psql, env, support):
     identifier = subprocess.check_output(
         psql, env=env, text=True, input=support + "SELECT pg_temp.id(47000);"
     ).strip()
+    browser = subprocess.check_output(
+        psql, env=env, text=True, input=support + """
+            BEGIN;
+            SET LOCAL ROLE fixture_credentials;
+            DO $$ BEGIN PERFORM agent_use_mcp_principal('red','lee'); END $$;
+            SELECT browser_session FROM agent_mcp_sign_ins WHERE sign_in_id=pg_temp.id(47000);
+            COMMIT;
+        """
+    ).strip()
     command = ["gleam", "run", "-m", "sign_in_fixture"]
 
     def ready(worker):
         if worker.stdout.readline().strip() != "sign-in":
             raise SystemExit("Sign-in worker did not request the selected transaction")
-        if read_session(worker, identifier) != f"consume {identifier} red lee":
+        if read_session(worker, identifier) != "browser":
+            raise SystemExit("Worker did not request the stored browser binding")
+        if read_session(worker, browser) != "session":
+            raise SystemExit("Worker did not resolve the authenticated browser")
+        if read_session(worker, browser) != "session":
+            raise SystemExit("Invalid state reached consumption or exchange")
+        if read_session(worker, browser) != f"consume {identifier} red lee":
             raise SystemExit("Unexpected sign-in binding or exchange before consumption")
 
     with subprocess.Popen(command, cwd=ROOT, **options) as holder:
@@ -1515,6 +1530,7 @@ def check_browser_workers(psql, env, support):
             holder.stdin.close()
         if holder.wait():
             raise SystemExit("Committed sign-in worker failed")
+    print("Verified invalid browser state leaves the sign-in pending in both VMs")
     print("Verified a single code exchange across competing browser returns in independent VMs")
 
 

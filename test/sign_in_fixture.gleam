@@ -2,16 +2,19 @@
 //// No real credentials or network requests are involved.
 
 import dream_agent/error.{AgentError}
-import dream_agent/failure.{AuthorizationBindingChanged}
+import dream_agent/failure.{AuthorizationBindingChanged, BrowserStateChanged}
 import dream_agent/oauth.{
-  type Binding, AuthorizationCode, Binding, BrowserState, ClientId, Issuer,
-  Metadata, Resource, SignInAdapter, SignInId,
+  type Binding, type StoredState, AuthorizationCode, Binding, BrowserSessionId,
+  BrowserState, ClientId, Issuer, Metadata, Resource, SignInAdapter, SignInId,
+  StoredState,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Invalid}
 import dream_uuid.{from_string, to_string}
 import gleam/io.{println}
 import gleam/option.{None}
+import gleam/result.{try}
+import snippets/browser_state.{check_browser}
 import snippets/oauth_binding.{check_discovery}
 import snippets/oauth_return.{finish_sign_in}
 
@@ -34,7 +37,20 @@ pub fn main() -> Nil {
   let metadata =
     Metadata(resource, [issuer], issuer, binding.token_endpoint, True)
   let assert Ok(pending) = check_discovery(binding, metadata)
-  let adapter = SignInAdapter(consume, send_code)
+  let assert Ok(browser) = from_string(exchange("browser"))
+  let stored =
+    StoredState(binding, BrowserSessionId(browser), BrowserState("test+state"))
+  let adapter =
+    SignInAdapter(
+      fn(current, state) { consume(stored, current, state) },
+      send_code,
+    )
+  let invalid =
+    "iss=https%3A%2F%2Fauth.test&code=test%2Bcode&state=test%2Bother"
+  let assert Error(Invalid(
+    _,
+    AgentError(_, _, McpFailed(_, BrowserStateChanged)),
+  )) = finish_sign_in(pending, adapter, binding, invalid)
   let query = "iss=https%3A%2F%2Fauth.test&code=test%2Bcode&state=test%2Bstate"
   case finish_sign_in(pending, adapter, binding, query) {
     Ok(receipt) -> println(receipt)
@@ -45,8 +61,9 @@ pub fn main() -> Nil {
   }
 }
 
-fn consume(binding: Binding, state) {
-  let assert BrowserState("test+state") = state
+fn consume(stored: StoredState, binding: Binding, state) {
+  let assert Ok(browser) = from_string(exchange("session"))
+  use _ <- try(check_browser(stored, binding, BrowserSessionId(browser), state))
   let SignInId(id) = binding.sign_in
   let outcome =
     exchange(
