@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Check MCP sign-in metadata and callback bindings with `dream_agent/oauth` before code exchange.
+
 - Install migration 57 for atomic model switch and budget admission. Grant trusted writers select and insert on `agent_model_switches` and authorized recovery readers select.
 
 - Add migration 58 for sealed MCP credentials. Match the organization, account, issuer, resource, client and complete granted scope set when loading a selected credential.

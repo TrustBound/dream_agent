@@ -40,6 +40,7 @@ import dream_agent/migration_test
 import dream_agent/mock_model_test
 import dream_agent/mode_test
 import dream_agent/money_test
+import dream_agent/oauth_test
 import dream_agent/offline_test
 import dream_agent/openai_state_test
 import dream_agent/openai_stream_test
@@ -125,6 +126,7 @@ pub fn main() {
     managed_test.tests(),
     a2a_test.tests(),
     mcp_test.tests(),
+    oauth_test.tests(),
     stdio_test.tests(),
     message_test.tests(),
     mode_test.tests(),
