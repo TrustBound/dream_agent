@@ -7489,3 +7489,9 @@ pub fn evaluate(
 ```
 
 An unavailable policy, failed check or stale authority version cannot approve an action. Keep the wait open. Recheck the authoritative version atomically at save and dispatch. Verify that the evidence supports the required disposition and exact revision before writing anything.
+
+## Dispatch a reviewed action
+
+After migration 74, the trusted writer locks the current worker, decision and applicable authority sources. Check the effective proposal against the approved details, live permissions, review requirements, budget and any delegation. Bind the verdict and its evidence reference to the exact `agent_approved_dispatch` and transaction. Call `agent_start_approved_attempt` in that transaction. Treat every failure as no admission. Never accept the authority proof from an incoming request.
+
+Dispatch only after commit. Supply the stable action reference for duplicate protection and the business precondition separately. The integration must apply the write conditionally at the destination. Report rejection when the destination has changed since review. A matching generation or prior approval says nothing about the current business version.

@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Recheck current authority and the reviewed details at dispatch in migration 74. Leave the conditional business write to the integration.
+
 - Register application review policies by identity and version. Check the current authority version and organization before interpreting evidence.
 
 - Require an explicit revision policy for changed action details in migration 73.
