@@ -12,6 +12,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 - Install migration 57 for atomic model switch and budget admission. Grant trusted writers select and insert on `agent_model_switches` and authorized recovery readers select.
 
+- Document and test recovery when a worker loses ownership before receiving confirmation of fallback admission.
+
 - Dispatch an explicitly selected fallback through `run_fallback_attempt` with fresh history, provider admission and settlement.
 
 - Install migration 56 for durable claim receipts. Grant trusted writers insert and authorized readers select on `agent_work_receipts` in the migration transaction.

@@ -1433,6 +1433,29 @@ def check_lost_claim(psql, env, support):
     print("Verified lost claim acknowledgement in a fresh session without manual advancement")
 
 
+def check_fallback_takeover(psql, env, support, execute):
+    options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    destination = subprocess.check_output(
+        psql, env=env, text=True, input=support + "SELECT pg_temp.id(45011);"
+    ).strip()
+    with subprocess.Popen(["gleam", "run", "-m", "fallback_fixture"], cwd=ROOT, **options) as driver:
+        try:
+            if driver.stdout.readline().strip() != "destination":
+                raise SystemExit("Expected fallback attempt selection")
+            if read_session(driver, destination) != f"admit {destination} dream_mock orders":
+                raise SystemExit("Unexpected fallback attempt, provider or model")
+            check_fallback_race(psql, env, support)
+            # Withhold the winner's acknowledgement until another owner recovers it.
+            execute(support + (ROOT / "test/sql/reload_model_switches.sql").read_text())
+            if read_session(driver, "takeover") != f"unreconciled {destination}":
+                raise SystemExit("Stale fallback worker lost the attempt or sent the request")
+        finally:
+            driver.stdin.close()
+        if driver.wait():
+            raise SystemExit("Fallback driver failed")
+    print("Verified lost fallback acknowledgement across takeover without a provider send")
+
+
 def check_fallback_race(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -1532,8 +1555,7 @@ def check_schema(psql, env):
                    text=True, env=env, check=True)
     check_lost_claim(psql, env, support)
     switches = support + (ROOT / "test/sql/model_switch_support.sql").read_text()
-    check_fallback_race(psql, env, switches)
-    execute(switches + (ROOT / "test/sql/reload_model_switches.sql").read_text())
+    check_fallback_takeover(psql, env, switches, execute)
     check_budget_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_remote_wait(psql, env, support)

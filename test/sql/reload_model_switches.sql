@@ -15,7 +15,7 @@ SELECT agent_use_organization('red');
 SELECT pg_temp.verify((SELECT count(*)=1 FROM agent_model_switches WHERE organization='red'
   AND run_id=pg_temp.id(45000) AND session_id=pg_temp.id(45001) AND sequence=1 AND run_version=pg_temp.id(45002)
   AND original_attempt=pg_temp.id(45010) AND original_provider='source' AND original_model='initial'
-  AND destination_attempt=pg_temp.id(45011) AND destination_provider='replacement' AND destination_model='writer'
+  AND destination_attempt=pg_temp.id(45011) AND destination_provider='dream_mock' AND destination_model='orders'
   AND owner_id=pg_temp.id(3031) AND generation=1 AND authority_ref=pg_temp.id(45022)
   AND request_ref=pg_temp.id(45021) AND failure_ref=pg_temp.id(45020)),'recover the exact original route on takeover');
 SELECT pg_temp.verify((SELECT attempts=ARRAY[pg_temp.id(45010),pg_temp.id(45011)]
