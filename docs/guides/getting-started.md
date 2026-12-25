@@ -3227,6 +3227,37 @@ pub fn durable_model(
 }
 ```
 
+For interruptible work, call `run_model_task` in the driver with a fresh private subject owned by the controlling harness. The subject receives a `ModelTask` handle for that invocation. Keep it with the run and version it belongs to. The loader, provider and journal callbacks execute in a separate BEAM process. Acquire process-bound resources there.
+
+Commit cancellation under current authority before calling `stop_model_task`. The stop request is asynchronous. The driver observes interruption after worker exit. Completion can win the race, so fence all admission and settlement writes against the current run version. A local interruption leaves the durable run status unchanged. A started remote request may still be billable. Consult the original journal before resuming, retain receipts and reconcile unresolved dispatches.
+
+### Interrupt a local model worker <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/model_task.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/driver.{
+  type ModelEntry, type ModelKey, type ModelProgress, type ModelScope,
+  type ModelTask, type RequestSettings, run_model_task, stop_model_task,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/turn.{type State}
+import dream_errors.{type Error}
+import gleam/erlang/process.{type Subject}
+
+pub fn drive_task(
+  state: State(services, output),
+  load: fn(ModelKey) -> Result(ModelEntry(turn, budget), Error(AgentError)),
+  started: Subject(ModelTask),
+  scope scope: ModelScope,
+  settings settings: RequestSettings,
+) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+  run_model_task(state, load, started, scope:, settings:)
+}
+
+pub fn interrupt_task(task: ModelTask) -> Nil {
+  stop_model_task(task)
+}
+```
+
 <a id="deliver-run-events"></a>
 
 ## Guard inputs and replies

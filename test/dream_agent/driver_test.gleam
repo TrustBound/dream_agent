@@ -13,13 +13,13 @@ import dream_agent/identity.{DefinitionVersion, RunId}
 import dream_agent/mock_model.{Closed, Exchange, Received, create_tool_reply}
 import dream_agent/outcome.{
   BudgetNotSet, ContentRemoved, IncompatibleAnswer, InvalidStepReply,
-  ModelStepMismatch, ModelStepUnavailable, OwnershipLost, ProviderFailed,
-  RunChanged,
+  ModelStepMismatch, ModelStepUnavailable, ModelTaskFailed, ModelTaskInterrupted,
+  OwnershipLost, ProviderFailed, RunChanged,
 }
 import dream_agent/provider.{
   type AttemptOutcome, Admission, BudgetRefused, ConsultBackoff, HighEffort,
   ModelAttempt, ModelFailed, ModelReceipt, ModelReceived, ModelRequest,
-  ModelResponse, PausedByProvider, ProviderState,
+  ModelResponse, PausedByProvider, ProviderState, create_settings, provider,
 }
 import dream_agent/replay.{AgentDefinition}
 import dream_agent/turn.{NeedModel, NeedTools, Produced, StepPosition, get_plan}
@@ -29,7 +29,12 @@ import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 
 import dream_uuid.{nil}
-import gleam/erlang/process.{new_subject, receive_forever, send}
+import gleam/erlang/process.{
+  type Pid, type Subject, ProcessDown, is_alive, kill, monitor, named_subject,
+  new_name, new_selector, new_subject, receive_forever, select_specific_monitor,
+  selector_receive_forever, self, send, spawn_unlinked, trap_exits,
+}
+import gleam/function.{identity}
 import gleam/json.{int}
 import gleam/option.{None, Some}
 import model_step_support.{
@@ -39,6 +44,7 @@ import snippets/adapter.{capabilities}
 import snippets/belongs_to_request.{belongs_to_request}
 import snippets/durable_model.{durable_model}
 import snippets/finish_fixture.{finish_fixture}
+import snippets/model_task.{drive_task, interrupt_task}
 import snippets/scenario.{scenario}
 import snippets/step_position.{step_position}
 
@@ -47,6 +53,159 @@ type Progress =
 
 pub fn tests() -> TestSuite {
   describe("Durable model step", [
+    it("advance a committed model step in an interruptible worker", fn() {
+      // Arrange
+      let started = new_subject()
+      // Act
+      let actual =
+        advanced_plan(drive_task(
+          initial(),
+          fn(_) { Ok(recorded()) },
+          started,
+          scope: key().scope,
+          settings: settings(),
+        ))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(attempt_id(), Ok(Produced(42))))
+      |> or_fail_with("Expected to advance the recorded response in the worker")
+    }),
+    it("return the original journal refusal through the worker", fn() {
+      // Arrange
+      let started = new_subject()
+      // Act
+      let actual =
+        drive_task(
+          initial(),
+          denied,
+          started,
+          scope: key().scope,
+          settings: settings(),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with("Expected to retain the journal refusal")
+    }),
+    it("redact a crashing model task without exposing private inputs", fn() {
+      // Arrange
+      let started = new_subject()
+      // Act
+      let actual =
+        drive_task(
+          initial(),
+          crash_loader,
+          started,
+          scope: key().scope,
+          settings: settings(),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ModelTaskFailed)))
+      |> or_fail_with("Expected a safe model task failure")
+    }),
+    it("withhold execution when the private task receiver is unavailable", fn() {
+      // Arrange
+      let started = named_subject(new_name("missing_model_task"))
+      // Act
+      let actual =
+        drive_task(
+          initial(),
+          denied,
+          started,
+          scope: key().scope,
+          settings: settings(),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ModelTaskFailed)))
+      |> or_fail_with(
+        "Expected a missing receiver to prevent the journal lookup",
+      )
+    }),
+    it(
+      "interrupt an exit trapping provider and observe its death before returning",
+      fn() {
+        // Arrange
+        let #(_, task, worker, finished) = blocked_task()
+        // Act
+        let actual = stop_provider(task, worker, finished)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(Error(problem(ModelTaskInterrupted)), False))
+        |> or_fail_with(
+          "Expected a stopped provider before the interruption result",
+        )
+      },
+    ),
+    it("stop an exit trapping model worker when its caller disappears", fn() {
+      // Arrange
+      let #(owner, _, worker, _) = blocked_task()
+      // Act
+      let actual = lose_owner(owner, worker)
+      // Assert
+      actual
+      |> should
+      |> be_equal(False)
+      |> or_fail_with("Expected caller loss to stop the provider")
+    }),
+    it(
+      "keep a replacement step independent of the original stop capability",
+      fn() {
+        // Arrange
+        let #(_, old, _, first) = blocked_task()
+        interrupt_task(old)
+        let assert Error(_) = receive_forever(first)
+        let #(_, next, worker, second) = blocked_task()
+        // Act
+        let actual = stop_replacement(old, next, worker, second)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(True, Error(problem(ModelTaskInterrupted))))
+        |> or_fail_with(
+          "Expected each stop capability to address its original task",
+        )
+      },
+    ),
+    it("reconcile a started attempt after interruption during settlement", fn() {
+      // Arrange
+      let started = new_subject()
+      let settling = new_subject()
+      let finished = new_subject()
+      let _owner =
+        spawn_unlinked(fn() {
+          let result =
+            drive_task(
+              initial(),
+              fn(_) { Ok(settling_entry(settling)) },
+              started,
+              scope: key().scope,
+              settings: settings(),
+            )
+          send(finished, result)
+        })
+      let task = receive_forever(started)
+      let dispatch = receive_forever(settling)
+      // Act
+      let actual = recover_interruption(task, finished, dispatch)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(problem(ModelTaskInterrupted)),
+        Ok(Reconcile(attempt_id())),
+      ))
+      |> or_fail_with(
+        "Expected to reconcile the original dispatch after interrupted settlement",
+      )
+    }),
+
     it(
       "rebind a committed response to a new turn and parse the declared output",
       fn() {
@@ -558,4 +717,93 @@ fn dispatch(
     Received(_) as first -> [first, receive_forever(observed)]
   }
   #(result, events)
+}
+
+fn crash_loader(
+  _key: ModelKey,
+) -> Result(ModelEntry(Nil, String), Error(AgentError)) {
+  panic as "private provider input"
+}
+
+fn blocked_task() {
+  let started = new_subject()
+  let running = new_subject()
+  let finished = new_subject()
+  let owner =
+    spawn_unlinked(fn() {
+      let result =
+        drive_task(
+          initial(),
+          fn(_) { Ok(blocked_entry(running)) },
+          started,
+          scope: key().scope,
+          settings: settings(),
+        )
+      send(finished, result)
+    })
+  let task = receive_forever(started)
+  let worker = receive_forever(running)
+  #(owner, task, worker, finished)
+}
+
+fn blocked_entry(running: Subject(Pid)) -> ModelEntry(Nil, String) {
+  let model =
+    provider(
+      name: "dream_mock",
+      settings: create_settings(),
+      send: fn(_, _, _) {
+        trap_exits(True)
+        send(running, self())
+        receive_forever(new_subject())
+      },
+      describe: fn(_) { capabilities() },
+    )
+  let admission =
+    Admission(fn(_) { Ok(Nil) }, fn(_, _) { Ok([]) }, fn(_, _, _) {
+      panic as "interruption must not invent a receipt"
+    })
+  Vacant(attempt_id(), model, admission, new_subject())
+}
+
+fn stop_provider(task, worker, finished) {
+  interrupt_task(task)
+  let progress = receive_forever(finished)
+  #(progress, is_alive(worker))
+}
+
+fn lose_owner(owner, worker) {
+  let selector =
+    new_selector() |> select_specific_monitor(monitor(worker), identity)
+  kill(owner)
+  let assert ProcessDown(_, _, _) = selector_receive_forever(selector)
+  is_alive(worker)
+}
+
+fn stop_replacement(old, next, worker, finished) {
+  interrupt_task(old)
+  let active = is_alive(worker)
+  interrupt_task(next)
+  #(active, receive_forever(finished))
+}
+
+fn settling_entry(settling) -> ModelEntry(Nil, String) {
+  let model =
+    provider(
+      name: "dream_mock",
+      settings: create_settings(),
+      send: fn(_, _, _) { Ok(receipt().response) },
+      describe: fn(_) { capabilities() },
+    )
+  let admission =
+    Admission(fn(_) { Ok(Nil) }, fn(_, _) { Ok([]) }, fn(dispatch, _, _) {
+      send(settling, dispatch)
+      receive_forever(new_subject())
+    })
+  Vacant(attempt_id(), model, admission, new_subject())
+}
+
+fn recover_interruption(task, finished, dispatch) {
+  interrupt_task(task)
+  let progress = receive_forever(finished)
+  #(progress, recover(Started(key(), dispatch)))
 }

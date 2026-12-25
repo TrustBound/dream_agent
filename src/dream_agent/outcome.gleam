@@ -281,6 +281,10 @@ pub type Reason {
   ModelStepMismatch
   /// The transition is waiting for something other than a model reply.
   ModelStepUnavailable
+  /// The coordinator stopped the model worker. Check the original journal.
+  ModelTaskInterrupted
+  /// A local worker or coordinator failed without a trusted result.
+  ModelTaskFailed
   /// The organization or its authorized budget set differs from the requested scope.
   BudgetScopeMismatch
   /// A scoped cap prevented dispatch.

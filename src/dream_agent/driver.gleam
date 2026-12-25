@@ -9,6 +9,7 @@ import dream_agent/error.{
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
   type Reason, ContentRemoved, ModelStepMismatch, ModelStepUnavailable,
+  ModelTaskFailed, ModelTaskInterrupted,
 }
 import dream_agent/provider.{
   type Admission, type AttemptOutcome, type AttemptResult, type CachePolicy,
@@ -23,7 +24,8 @@ import dream_agent/turn.{
   apply_reply, create_reply, get_plan, get_request_input, get_request_position,
 }
 import dream_errors.{type Error}
-import gleam/erlang/process.{type Subject}
+import gleam/erlang/process.{type Pid, type Subject, send}
+import gleam/erlang/reference.{type Reference}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 
@@ -97,6 +99,18 @@ pub type ModelProgress(services, output, budget) {
   Stopped(attempt: AttemptId, outcome: AttemptOutcome(budget))
 }
 
+/// Private stop capability scoped to one local invocation. Never publish
+/// it as run history, a public update or a durable authority record.
+pub opaque type ModelTask {
+  ModelTask(handle: #(Pid, Reference))
+}
+
+type TaskResult(value) {
+  Delivered(value)
+  Interrupted
+  TaskFailed
+}
+
 type Pending(services, output) {
   Pending(
     state: State(services, output),
@@ -143,6 +157,84 @@ pub fn run_model_step(
   use pending <- try(require_model(state, scope, settings))
   use entry <- try(load(pending.key))
   route_entry(pending, entry)
+}
+
+/// Run one model step in a monitored worker. Supply a fresh private
+/// subject owned by the harness to receive the stop capability. The
+/// caller waits for a result and its death interrupts unfinished work.
+/// Every store callback must work in the worker process and recheck
+/// authority and cancellation at commit. Reconcile any interrupted send.
+///
+/// ### Interrupt a local model worker <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/model_task.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/driver.{
+///   type ModelEntry, type ModelKey, type ModelProgress, type ModelScope,
+///   type ModelTask, type RequestSettings, run_model_task, stop_model_task,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/turn.{type State}
+/// import dream_errors.{type Error}
+/// import gleam/erlang/process.{type Subject}
+///
+/// pub fn drive_task(
+///   state: State(services, output),
+///   load: fn(ModelKey) -> Result(ModelEntry(turn, budget), Error(AgentError)),
+///   started: Subject(ModelTask),
+///   scope scope: ModelScope,
+///   settings settings: RequestSettings,
+/// ) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+///   run_model_task(state, load, started, scope:, settings:)
+/// }
+///
+/// pub fn interrupt_task(task: ModelTask) -> Nil {
+///   stop_model_task(task)
+/// }
+/// ```
+pub fn run_model_task(
+  state: State(services, output),
+  load: fn(ModelKey) -> Result(ModelEntry(turn, budget), Error(AgentError)),
+  started: Subject(ModelTask),
+  scope scope: ModelScope,
+  settings settings: RequestSettings,
+) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+  let work = #(state, load, scope, settings)
+  handle_result(run_worker(work, run_step, started, handle_started), scope)
+}
+
+/// Request interruption of this task only. Delivery is asynchronous.
+/// If completion wins, the existing result is preserved. The caller of
+/// `run_model_task` observes interruption after the worker has exited.
+/// Commit durable cancellation separately before using this capability.
+///
+/// ### Interrupt a local model worker <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/model_task.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/driver.{
+///   type ModelEntry, type ModelKey, type ModelProgress, type ModelScope,
+///   type ModelTask, type RequestSettings, run_model_task, stop_model_task,
+/// }
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/turn.{type State}
+/// import dream_errors.{type Error}
+/// import gleam/erlang/process.{type Subject}
+///
+/// pub fn drive_task(
+///   state: State(services, output),
+///   load: fn(ModelKey) -> Result(ModelEntry(turn, budget), Error(AgentError)),
+///   started: Subject(ModelTask),
+///   scope scope: ModelScope,
+///   settings settings: RequestSettings,
+/// ) -> Result(ModelProgress(services, output, budget), Error(AgentError)) {
+///   run_model_task(state, load, started, scope:, settings:)
+/// }
+///
+/// pub fn interrupt_task(task: ModelTask) -> Nil {
+///   stop_model_task(task)
+/// }
+/// ```
+pub fn stop_model_task(task: ModelTask) -> Nil {
+  stop_worker(task.handle)
 }
 
 fn require_model(
@@ -287,3 +379,44 @@ fn validate_receipt(
 fn create_problem(scope: ModelScope, reason: Reason) -> Error(AgentError) {
   agent_error_to_dream_error(AgentError(Some(scope.run), None, reason))
 }
+
+fn handle_result(
+  task: TaskResult(Progress(services, output, budget)),
+  scope: ModelScope,
+) -> Progress(services, output, budget) {
+  case task {
+    Delivered(result) -> result
+    Interrupted -> Error(create_problem(scope, ModelTaskInterrupted))
+    TaskFailed -> Error(create_problem(scope, ModelTaskFailed))
+  }
+}
+
+fn run_step(
+  work: #(
+    State(services, output),
+    fn(ModelKey) -> Result(ModelEntry(turn, budget), Error(AgentError)),
+    ModelScope,
+    RequestSettings,
+  ),
+) -> Progress(services, output, budget) {
+  let #(state, load, scope, settings) = work
+  run_model_step(state, load, scope:, settings:)
+}
+
+fn handle_started(
+  started: Subject(ModelTask),
+  handle: #(Pid, Reference),
+) -> Nil {
+  send(started, ModelTask(handle))
+}
+
+@external(erlang, "dream_agent_model_task_ffi", "run")
+fn run_worker(
+  input: a,
+  execute: fn(a) -> b,
+  started: Subject(ModelTask),
+  publish: fn(Subject(ModelTask), #(Pid, Reference)) -> Nil,
+) -> TaskResult(b)
+
+@external(erlang, "dream_agent_model_task_ffi", "stop")
+fn stop_worker(handle: #(Pid, Reference)) -> Nil

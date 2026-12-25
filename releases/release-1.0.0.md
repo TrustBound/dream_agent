@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Run a monitored model step with `run_model_task` and interrupt its worker with `stop_model_task`.
+
 - Check the OAuth credential binding before storage with `validate_credential_binding`.
 
 - Decode private OAuth token responses with `parse_token_response`.
