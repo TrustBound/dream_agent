@@ -65,6 +65,7 @@ pub type Child(input, output) {
 pub type Path(input, output) {
   Initial(pass: fn(input) -> output)
   ModelOnly
+  Script(contract: LocalContract)
   Invalid
   Linked(first: Start(input), sequence: Sequence(output))
 }
@@ -121,7 +122,7 @@ pub fn add_child(
         Sequence(child.target, child.choices, [], child.read),
       )
     Linked(start, sequence) -> Linked(start, add_next(sequence, child))
-    ModelOnly | Invalid -> Invalid
+    ModelOnly | Script(_) | Invalid -> Invalid
   }
 }
 

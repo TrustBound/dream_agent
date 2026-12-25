@@ -14,7 +14,7 @@ import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/stages.{
   type Receipt, type Selected, type Target, Child, Classifier, Direct, Fixed,
-  Linked, Selected, Target, get_targets,
+  Linked, Script, Selected, Target, get_targets,
 }
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/limit.{
@@ -1381,7 +1381,7 @@ fn validate_execution(
   agent: Agent(services, input, output),
 ) -> Result(Option(Model), Error(AgentError)) {
   case get_path(agent) {
-    Linked(Direct(_), _) -> {
+    Linked(Direct(_), _) | Script(_) -> {
       use Nil <- try(validate_compactions(get_compactions(agent)))
       Ok(None)
     }
