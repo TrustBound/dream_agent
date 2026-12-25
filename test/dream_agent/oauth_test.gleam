@@ -5,16 +5,17 @@ import dream_agent/failure.{
   AuthorizationBindingChanged, AuthorizationExchangeCrashed,
   AuthorizationIssuerChanged, AuthorizationIssuerMissing,
   AuthorizationIssuerUnlisted, AuthorizationRefused,
-  AuthorizationResourceChanged, ConnectionLost, InvalidAuthorizationQuery,
-  InvalidAuthorizationResponse, InvalidDocument, InvalidPacket,
-  MissingBrowserState, RepeatedAuthorizationParameter, RepeatedMember,
-  ResourceDiscoveryCrashed, ServerDiscoveryCrashed, StateConsumptionCrashed,
+  AuthorizationResourceChanged, BrowserSessionChanged, BrowserStateChanged,
+  ConnectionLost, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
+  InvalidDocument, InvalidPacket, MissingBrowserState,
+  RepeatedAuthorizationParameter, RepeatedMember, ResourceDiscoveryCrashed,
+  ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/oauth.{
   type AuthorizationCode, type Binding, type BrowserState, type Issuer,
-  type Metadata, type Resource, AuthorizationCode, Binding, BrowserState,
-  Callback, ClientId, Discovery, Issuer, Metadata, Resource, SignInAdapter,
-  SignInId,
+  type Metadata, type Resource, AuthorizationCode, Binding, BrowserSessionId,
+  BrowserState, Callback, ClientId, Discovery, Issuer, Metadata, Resource,
+  SignInAdapter, SignInId, StoredState,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Failed, Invalid}
@@ -25,6 +26,7 @@ import dream_uuid.{namespace_url, nil}
 import gleam/dynamic/decode.{DecodeError}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/option.{type Option, None, Some}
+import snippets/browser_state.{check_browser}
 import snippets/oauth_binding.{check_discovery, check_return}
 import snippets/oauth_discovery.{discover_sign_in}
 import snippets/oauth_return.{finish_sign_in}
@@ -47,6 +49,206 @@ type Behavior {
 
 pub fn tests() -> TestSuite {
   describe("MCP sign-in", [
+    it("verify the original browser session and exact decoded secret", fn() {
+      // Arrange
+      let original =
+        StoredState(binding(), BrowserSessionId(nil), BrowserState("a+b x"))
+      let current = binding()
+      let session = BrowserSessionId(nil)
+      let returned = BrowserState("a+b x")
+      // Act
+      let actual = check_browser(original, current, session, returned)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Nil))
+      |> or_fail_with(
+        "Expected to verify the original browser session and exact decoded secret",
+      )
+    }),
+    it("reject a different browser with the same sign-in", fn() {
+      // Arrange
+      let original =
+        StoredState(binding(), BrowserSessionId(nil), BrowserState("a+b x"))
+      let current = binding()
+      let session = BrowserSessionId(namespace_url)
+      let returned = BrowserState("a+b x")
+      // Act
+      let actual = check_browser(original, current, session, returned)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The authenticated browser session changed",
+          AgentError(None, None, McpFailed("catalog", BrowserSessionChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject a different browser with the same sign-in",
+      )
+    }),
+    it("reject a different sign-in from the original browser", fn() {
+      // Arrange
+      let original =
+        StoredState(binding(), BrowserSessionId(nil), BrowserState("a+b x"))
+      let current = Binding(..binding(), sign_in: SignInId(nil))
+      let session = BrowserSessionId(nil)
+      let returned = BrowserState("a+b x")
+      // Act
+      let actual = check_browser(original, current, session, returned)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The sign-in binding changed",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", AuthorizationBindingChanged),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject a different sign-in from the original browser",
+      )
+    }),
+    it("reject an account switch within the same browser", fn() {
+      // Arrange
+      let original =
+        StoredState(binding(), BrowserSessionId(nil), BrowserState("a+b x"))
+      let current = Binding(..binding(), account: "kim")
+      let session = BrowserSessionId(nil)
+      let returned = BrowserState("a+b x")
+      // Act
+      let actual = check_browser(original, current, session, returned)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The sign-in binding changed",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", AuthorizationBindingChanged),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject an account switch within the same browser",
+      )
+    }),
+    it("reject a replaced secret without disclosing its value", fn() {
+      // Arrange
+      let original =
+        StoredState(binding(), BrowserSessionId(nil), BrowserState("a+b x"))
+      let current = binding()
+      let session = BrowserSessionId(nil)
+      let returned = BrowserState("a+b y")
+      // Act
+      let actual = check_browser(original, current, session, returned)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The returned browser state does not match",
+          AgentError(None, None, McpFailed("catalog", BrowserStateChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject a replaced secret without disclosing its value",
+      )
+    }),
+    it("reject a shorter secret without raising", fn() {
+      // Arrange
+      let original =
+        StoredState(binding(), BrowserSessionId(nil), BrowserState("a+b x"))
+      let current = binding()
+      let session = BrowserSessionId(nil)
+      let returned = BrowserState("a+b")
+      // Act
+      let actual = check_browser(original, current, session, returned)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The returned browser state does not match",
+          AgentError(None, None, McpFailed("catalog", BrowserStateChanged)),
+        )),
+      )
+      |> or_fail_with("Expected to reject a shorter secret without raising")
+    }),
+    it("refuse a second decoding of the returned state", fn() {
+      // Arrange
+      let original =
+        StoredState(binding(), BrowserSessionId(nil), BrowserState("a+b x"))
+      let current = binding()
+      let session = BrowserSessionId(nil)
+      let returned = BrowserState("a%2Bb+x")
+      // Act
+      let actual = check_browser(original, current, session, returned)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The returned browser state does not match",
+          AgentError(None, None, McpFailed("catalog", BrowserStateChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to refuse a second decoding of the returned state",
+      )
+    }),
+    it("refuse two absent secrets even when the record matches", fn() {
+      // Arrange
+      let original =
+        StoredState(binding(), BrowserSessionId(nil), BrowserState(""))
+      let current = binding()
+      let session = BrowserSessionId(nil)
+      let returned = BrowserState("")
+      // Act
+      let actual = check_browser(original, current, session, returned)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Missing authorization state",
+          AgentError(None, None, McpFailed("catalog", MissingBrowserState)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to refuse two absent secrets even when the record matches",
+      )
+    }),
+    it("compare state by original bytes without normalization", fn() {
+      // Arrange
+      let original =
+        StoredState(binding(), BrowserSessionId(nil), BrowserState("é"))
+      let current = binding()
+      let session = BrowserSessionId(nil)
+      let returned = BrowserState("é")
+      // Act
+      let actual = check_browser(original, current, session, returned)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "The returned browser state does not match",
+          AgentError(None, None, McpFailed("catalog", BrowserStateChanged)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to compare state by original bytes without normalization",
+      )
+    }),
+
     it(
       "read only the selected listed issuer after the protected resource",
       fn() {

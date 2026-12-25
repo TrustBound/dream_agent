@@ -5,29 +5,29 @@ import dream_agent/failure.{
   AuthorizationExchangeCrashed, AuthorizationIssuerChanged,
   AuthorizationIssuerMissing, AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, BackendCrashed, BackendUnavailable,
-  CleanupFailed, ConnectionFailed, ConnectionLost, CorrelationChanged,
-  CredentialChanged, CredentialConnectionChanged, CredentialLoadCrashed,
-  CredentialSendCrashed, DestinationNotWritten, DiscoveryConflict,
-  DuplicateAgentName, DuplicateProvider, DuplicateReviewSchedule, ExposedProbe,
-  FolderNotRead, FutureMigration, HiddenProbe, InactivePolicy,
-  InterfaceUnavailable, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
-  InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
-  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
-  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
-  InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
-  InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
-  InvalidTokenThreshold, MissingBrowserState, MissingExecution,
-  MissingRemoteReply, OperationDenied, OperationFailed, Overloaded,
-  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
-  RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure, RemoteFailure,
-  RemoteJobChanged, RemoteProtocolFailure, RemoteRestrictionsChanged,
-  RemoteScopeChanged, RemoteSetupFailed, RepeatedAuthorizationParameter,
-  RepeatedMember, ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted,
-  SandboxMismatch, ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed,
-  SourceNotRead, StateConsumptionCrashed, StateMismatch, TaskChanged,
-  TimestampInUse, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
-  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
-  WorkflowUnavailable, WrongResponse,
+  BrowserSessionChanged, BrowserStateChanged, CleanupFailed, ConnectionFailed,
+  ConnectionLost, CorrelationChanged, CredentialChanged,
+  CredentialConnectionChanged, CredentialLoadCrashed, CredentialSendCrashed,
+  DestinationNotWritten, DiscoveryConflict, DuplicateAgentName,
+  DuplicateProvider, DuplicateReviewSchedule, ExposedProbe, FolderNotRead,
+  FutureMigration, HiddenProbe, InactivePolicy, InterfaceUnavailable,
+  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidCopyCommand,
+  InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
+  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidPacket,
+  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
+  InvalidRemoteValue, InvalidRequest, InvalidRestartCount, InvalidRestartPeriod,
+  InvalidTokenMeasurement, InvalidTokenThreshold, MissingBrowserState,
+  MissingExecution, MissingRemoteReply, OperationDenied, OperationFailed,
+  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
+  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
+  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
+  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
+  RepeatedAuthorizationParameter, RepeatedMember, ResourceDiscoveryCrashed,
+  ReusedRequest, SandboxInterrupted, SandboxMismatch, ScriptExhausted,
+  ScriptStopped, ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed,
+  StateMismatch, TaskChanged, TimestampInUse, UnexpectedRemoteReply,
+  UnexpectedRequest, UnfinishedLine, UnmatchedResponse, WorkflowChanged,
+  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -134,6 +134,10 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid authorization response encoding", error)
     McpFailed(_, RepeatedAuthorizationParameter) ->
       Invalid("Repeated authorization response parameter", error)
+    McpFailed(_, BrowserSessionChanged) ->
+      Invalid("The authenticated browser session changed", error)
+    McpFailed(_, BrowserStateChanged) ->
+      Invalid("The returned browser state does not match", error)
     McpFailed(_, MissingBrowserState) ->
       Invalid("Missing authorization state", error)
     McpFailed(_, InvalidAuthorizationResponse) ->

@@ -8,9 +8,9 @@ import dream_agent/failure.{
   type McpFailure, AuthorizationBindingChanged, AuthorizationExchangeCrashed,
   AuthorizationIssuerChanged, AuthorizationIssuerMissing,
   AuthorizationIssuerUnlisted, AuthorizationRefused,
-  AuthorizationResourceChanged, InvalidAuthorizationQuery,
-  InvalidAuthorizationResponse, InvalidPacket, MissingBrowserState,
-  RepeatedAuthorizationParameter, ResourceDiscoveryCrashed,
+  AuthorizationResourceChanged, BrowserSessionChanged, BrowserStateChanged,
+  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidPacket,
+  MissingBrowserState, RepeatedAuthorizationParameter, ResourceDiscoveryCrashed,
   ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/internal/agent/callback.{run_guarded}
@@ -18,6 +18,7 @@ import dream_agent/internal/mcp/json_rpc.{parse_document}
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
+import gleam/bit_array.{byte_size, from_string}
 import gleam/dict.{type Dict, get, has_key, insert, new}
 import gleam/dynamic/decode.{
   type Decoder, bool, field, list, map, optional_field, run, string, success,
@@ -123,6 +124,19 @@ pub type Callback {
 pub type BrowserState {
   /// Verify this secret against the bound browser session and consume once.
   BrowserState(String)
+}
+
+/// A reference to the authenticated browser session, never its cookie.
+pub type BrowserSessionId {
+  /// Match the server-side session in the pending sign-in record.
+  BrowserSessionId(Uuid)
+}
+
+/// Private state recovered from authenticated storage under lock.
+pub type StoredState {
+  /// Use the original binding and browser session from before the redirect.
+  /// Keep the secret and this whole value out of logs and diagnostics.
+  StoredState(binding: Binding, session: BrowserSessionId, secret: BrowserState)
 }
 
 /// Private, decoded OAuth authorization code.
@@ -304,6 +318,55 @@ pub fn validate_callback(
   ))
   use _ <- try(validate_issuer(callback.issuer, pending))
   Ok(binding)
+}
+
+/// Check the independently loaded binding, authenticated session and decoded
+/// state inside the consumer's transaction. A match does not consume state.
+/// Commit consumption before returning a proof to the exchange adapter.
+///
+/// ### Verify a return against the original browser session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/browser_state.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/oauth.{
+///   type Binding, type BrowserSessionId, type BrowserState, type StoredState,
+///   validate_browser_state,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn check_browser(
+///   stored: StoredState,
+///   current: Binding,
+///   session: BrowserSessionId,
+///   returned: BrowserState,
+/// ) -> Result(Nil, Error(AgentError)) {
+///   validate_browser_state(stored, current:, session:, returned:)
+/// }
+/// ```
+pub fn validate_browser_state(
+  stored: StoredState,
+  current current: Binding,
+  session session: BrowserSessionId,
+  returned returned: BrowserState,
+) -> Result(Nil, Error(AgentError)) {
+  use _ <- try(require_match(
+    stored.binding == current,
+    stored.binding,
+    AuthorizationBindingChanged,
+  ))
+  use _ <- try(require_match(
+    stored.session == session,
+    stored.binding,
+    BrowserSessionChanged,
+  ))
+  let BrowserState(expected) = stored.secret
+  let BrowserState(actual) = returned
+  use _ <- try(require_match(actual != "", stored.binding, MissingBrowserState))
+  require_match(
+    is_same_secret(from_string(expected), from_string(actual)),
+    stored.binding,
+    BrowserStateChanged,
+  )
 }
 
 /// Handle the raw query from the registered redirect after authenticating
@@ -546,3 +609,15 @@ fn require_match(
     False -> Error(build_error(binding, reason))
   }
 }
+
+// OTP compares equal-size binaries in constant time and raises on different
+// sizes. Unequal byte counts already establish a mismatch.
+fn is_same_secret(expected: BitArray, actual: BitArray) -> Bool {
+  case byte_size(expected) == byte_size(actual) {
+    True -> is_equal_secret(expected, actual)
+    False -> False
+  }
+}
+
+@external(erlang, "crypto", "hash_equals")
+fn is_equal_secret(expected: BitArray, actual: BitArray) -> Bool
