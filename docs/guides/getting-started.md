@@ -4909,6 +4909,39 @@ pub fn research_reports(
 }
 ```
 
+Recover one review using a distinct key for each round. The journal must bind `Reviewing(writer)` to the authorized preceding run, session, pin and exact draft before admitting the reviewer. Restore the same deterministic acceptance function from the workflow version on replay. For `DraftAccepted`, continue with the draft. For `ReturnFeedback(key)`, check round policy and reauthorize delivery before passing the verdict to the original writer. Use the returned session and source together for idempotent admission. The helper neither sends a message nor schedules another round. Keep verdicts and drafts private.
+
+### Recover a review in the original writer session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_round.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/workflow.{
+  type ReviewRound, type Workflow, type Writer, run_review_step,
+}
+import dream_errors.{type Error}
+
+pub fn review_round(
+  flow: Workflow(services),
+  reviewer: AgentBinding(services, draft, verdict),
+  definition: Definition(draft, verdict),
+  writer: Writer,
+  draft: draft,
+  accepted: fn(verdict) -> Bool,
+) -> Result(ReviewRound(draft, verdict), Error(AgentError)) {
+  run_review_step(
+    flow,
+    key: "review/round-1",
+    reviewer: reviewer,
+    definition: definition,
+    writer: writer,
+    draft: draft,
+    accepted: accepted,
+  )
+}
+```
+
 ### Derive separate group and child journal keys <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/workflow_keys.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
