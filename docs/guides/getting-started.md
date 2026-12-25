@@ -3969,6 +3969,30 @@ pub fn manual_run(
 }
 ```
 
+Use `apply_run_control` with an authorized snapshot and a transaction-scoped `ControlStore`. Pass `Cancel(reason)` or `Resume` explicitly. The store loads current authority for the exact operation, records the verdict and returns the locked run and authenticated submitter only when allowed. A denial or review requirement leaves the run unchanged.
+
+The writer must bind approval to the exact operation, version and details. Recheck authority, lease generation and ownership at the write. Use `agent_control_run` with removable reason content for cancellation or an authorized reconstructed transcript for resume. Cancel descendants first in the same transaction. Roll back on error. Commit before returning a new snapshot to observers or stopping workers for the cancelled version. Re-read on uncertain commit. Resume returns a cancelled run to `Ready` for separate admission and preserves its goal assessment.
+
+### Apply a change to a checked run snapshot <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_control.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/authorization.{type ManagedResult}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{
+  type ControlStore, type Run, type RunControl, apply_run_control,
+}
+import dream_errors.{type Error}
+
+pub fn control_snapshot(
+  run: Run,
+  store: ControlStore(transaction, caller),
+  by caller: caller,
+  change change: RunControl,
+) -> Result(ManagedResult(Run), Error(AgentError)) {
+  apply_run_control(run, store, by: caller, change:)
+}
+```
+
 <a id="define-typed-topics"></a>
 
 ## Define typed topics
