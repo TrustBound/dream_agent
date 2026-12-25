@@ -12,18 +12,18 @@ import dream_agent/authorization.{
 }
 import dream_agent/config.{
   type Pin, type Registry, type StoredOutput, Pin, StoredOutput, add_agent,
-  add_child, add_provider, add_registration, add_secret_text, create_config,
-  create_registration, find_active_pin, restore_state, serialize_input,
-  validate_config,
+  add_child, add_provider, add_registration, add_schedule, add_secret_text,
+  create_config, create_registration, find_active_pin, restore_state,
+  serialize_input, validate_config,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/execution.{type Run, ReaderId, Run, RunAudience, SharedOrder}
 import dream_agent/failure.{
-  DuplicateAgentName, DuplicateProvider, ExposedProbe, HiddenProbe,
-  InactivePolicy, InvalidRegistryShutdown, InvalidRestartCount,
-  InvalidRestartPeriod, InvalidWarmDuration,
+  DuplicateAgentName, DuplicateProvider, DuplicateSchedule, ExposedProbe,
+  HiddenProbe, InactivePolicy, InvalidRegistryShutdown, InvalidRestartCount,
+  InvalidRestartPeriod, InvalidWarmDuration, UnknownSchedule,
 }
 import dream_agent/goal.{Assessment, NotAssessed}
 import dream_agent/identity.{DefinitionVersion, RunId, RunVersion, SessionId}
@@ -45,10 +45,16 @@ import dream_agent/runtime.{
   DrainAuthority, DrainReceipt, DrainStore, Idle, IdleDriver, IgnoreTimer,
   Isolated, IssueStandIn, KeepWarmFor, LiveAccess, LiveMetrics, MetricTimer,
   NoShutdownGrace, ParkImmediately, ParkWorker, Reactivated, RunningTool,
-  RuntimeConfig, ShutdownGrace, StandIn, StandInReader, StandInWriter, StayWarm,
-  StillWaiting, StopOnFirstRestart, TraceModel, TraceTool, Unsafe, WaitingFor,
-  WaitingWorker, WithdrawStandIn, WorkerReplaced, run_with_activity,
+  RuntimeConfig, ScheduleRecovery, ShutdownGrace, StandIn, StandInReader,
+  StandInWriter, StayWarm, StillWaiting, StopOnFirstRestart, TraceModel,
+  TraceTool, Unsafe, WaitingFor, WaitingWorker, WithdrawStandIn, WorkerReplaced,
+  run_with_activity,
 }
+import dream_agent/schedule.{
+  ScheduleClock, Tick, daily_at, one_organization, schedule,
+}
+import dream_agent/timer.{ArmFailed, Checked, FireFailed, Fired}
+import dream_agent/topic.{type Publication, MessageId, create_text_topic}
 import dream_agent/trace.{
   type SpanDescription, AgentRun, CheckedContent, Exporter, ModelCall,
   ToolExecution, build_span, create_trace, run_span,
@@ -82,6 +88,8 @@ import gleam/otp/static_supervisor.{
 import gleam/otp/supervision.{Temporary, Transient}
 import snippets/adapter.{adapter}
 import snippets/close_intake.{close_intake}
+import snippets/daily_schedule.{build_digest}
+import snippets/host_schedules.{deliver_tick, recover_clock}
 import snippets/hosted_runtime.{hosted_runtime}
 import snippets/idle_policy.{idle_policy}
 import snippets/live_snapshot.{sample_workers}
@@ -122,6 +130,229 @@ type WarmEvent {
 
 pub fn tests() -> TestSuite {
   describe("Managed runtime", [
+    it("leave a stopped clock idle until the same registration restarts", fn() {
+      // Arrange
+      let name = clock_name()
+      let tick = occurrence("digest")
+      let assert Ok(first) = local_runtime(name)
+      let assert Ok(Nil) = stop_selected(first)
+      let clock = silent_clock()
+      // Act
+      let actual = #(
+        recover_clock(name, clock),
+        deliver_tick(tick, name, clock),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(problem(RuntimeNotFound)),
+        Error(problem(RuntimeNotFound)),
+      ))
+      |> or_fail_with("Do not access the clock outside a live registration")
+    }),
+    it("leave a runtime with no schedules alone", fn() {
+      // Arrange
+      let name = named("one")
+      let assert Ok(runtime) = local_runtime(name)
+      // Act
+      let actual = recover_clock(name, silent_clock())
+      let assert Ok(Nil) = stop_selected(runtime)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([]))
+      |> or_fail_with("No schedules need a clock")
+    }),
+    it("restore later plans after a failed load and retain both results", fn() {
+      // Arrange
+      let name = clock_name()
+      let assert Ok(runtime) = local_runtime(name)
+      let evening = occurrence("evening")
+      let later =
+        Tick(
+          ..evening,
+          planned: advance(evening.planned, seconds(1)),
+          timer: max,
+        )
+      let failure = problem(OwnershipLost)
+      let clock =
+        ScheduleClock(
+          load_evening(_, failure, evening, later),
+          fn() { evening.planned },
+          fn(_) { Error(failure) },
+          fn(_, _, _) { Error(failure) },
+        )
+      // Act
+      let actual = recover_clock(name, clock)
+      let assert Ok(Nil) = stop_selected(runtime)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          ScheduleRecovery("digest", Error(failure)),
+          ScheduleRecovery(
+            "evening",
+            Ok([FireFailed(evening, failure), ArmFailed(later, failure)]),
+          ),
+        ]),
+      )
+      |> or_fail_with("Expose separate load, commit and arm failures")
+    }),
+    it("refuse an unknown schedule before consulting the clock", fn() {
+      // Arrange
+      let name = clock_name()
+      let assert Ok(runtime) = local_runtime(name)
+      // Act
+      let actual = deliver_tick(occurrence("other"), name, silent_clock())
+      let assert Ok(Nil) = stop_selected(runtime)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ConfigInvalid(UnknownSchedule("other")))))
+      |> or_fail_with("A stale signal cannot select another registration")
+    }),
+    it(
+      "refuse both ambiguous registrations while restoring the unrelated one",
+      fn() {
+        // Arrange
+        let duplicate =
+          schedule(
+            name: "digest",
+            to: digest_channel(),
+            message: fn(_) { panic },
+            for: one_organization("other"),
+          )
+          |> daily_at(hour: 0, minute: 0)
+        let config = clock_settings()
+        let assert Ok(name) =
+          named_definition(
+            RuntimeConfig(
+              ..config,
+              agents: add_schedule(config.agents, duplicate),
+            ),
+          )
+        let assert Ok(runtime) = local_runtime(name)
+        let clock =
+          ScheduleClock(..silent_clock(), load: fn(key) {
+            let assert "evening" = key
+            Ok([])
+          })
+        let duplicate_error =
+          problem(ConfigInvalid(DuplicateSchedule("digest")))
+        // Act
+        let actual = #(
+          recover_clock(name, clock),
+          deliver_tick(occurrence("digest"), name, clock),
+        )
+        let assert Ok(Nil) = stop_selected(runtime)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok([
+            ScheduleRecovery("digest", Error(duplicate_error)),
+            ScheduleRecovery("evening", Ok([])),
+            ScheduleRecovery("digest", Error(duplicate_error)),
+          ]),
+          Error(duplicate_error),
+        ))
+        |> or_fail_with("Never select a schedule by declaration order")
+      },
+    ),
+    it("arm the original early signal without looking up another timer", fn() {
+      // Arrange
+      let name = clock_name()
+      let assert Ok(runtime) = local_runtime(name)
+      let tick = occurrence("digest")
+      let clock =
+        ScheduleClock(
+          ..silent_clock(),
+          now: fn() { advance(tick.planned, seconds(-1)) },
+          arm: fn(received) {
+            let assert True = received == tick
+            Ok(Nil)
+          },
+        )
+      // Act
+      let actual = deliver_tick(tick, name, clock)
+      let assert Ok(Nil) = stop_selected(runtime)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(timer.Armed(tick)))
+      |> or_fail_with("Rearm the same stored occurrence before it falls due")
+    }),
+    it(
+      "use bound services and the original message on delivery after restart",
+      fn() {
+        // Arrange
+        let name = clock_name()
+        let assert Ok(first) = local_runtime(name)
+        let tick = occurrence("digest")
+        let before = advance(tick.planned, seconds(-1))
+        let after = advance(tick.planned, seconds(1))
+        let clock =
+          ScheduleClock(
+            ..silent_clock(),
+            load: load_digest(_, tick),
+            now: fn() { before },
+            arm: fn(_) { Ok(Nil) },
+          )
+        let assert Ok([
+          ScheduleRecovery("digest", Ok([timer.Armed(pending)])),
+          ScheduleRecovery("evening", Ok([])),
+        ]) = recover_clock(name, clock)
+        let assert Ok(Nil) = stop_selected(first)
+        let assert Ok(second) = local_runtime(name)
+        let due =
+          ScheduleClock(
+            ..silent_clock(),
+            now: fn() { after },
+            commit: fn(stored, observed, publication: Option(Publication)) {
+              let assert Some(value) = publication
+              let assert True =
+                #(stored, observed, value.id, value.body)
+                == #(tick, after, tick.message, "\"digest\"")
+              Ok(Fired)
+            },
+          )
+        // Act
+        let actual = deliver_tick(pending, name, due)
+        let assert Ok(Nil) = stop_selected(second)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(Checked(tick, Fired)))
+        |> or_fail_with(
+          "Resolve the same registered plan after a supervisor restart",
+        )
+      },
+    ),
+    it("route an excluded tenant through the matching plan's skip path", fn() {
+      // Arrange
+      let name = clock_name()
+      let assert Ok(runtime) = local_runtime(name)
+      let tick = occurrence("evening")
+      let clock =
+        ScheduleClock(
+          ..silent_clock(),
+          now: fn() { tick.planned },
+          commit: fn(_, _, publication) {
+            let assert None = publication
+            Ok(timer.Inactive)
+          },
+        )
+      // Act
+      let actual = deliver_tick(tick, name, clock)
+      let assert Ok(Nil) = stop_selected(runtime)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Checked(tick, timer.Inactive)))
+      |> or_fail_with("The morning audience cannot authorize evening delivery")
+    }),
     it(
       "return the current owner and original expiry on a live consent read",
       fn() {
@@ -2758,6 +2989,59 @@ pub fn tests() -> TestSuite {
       )
     }),
   ])
+}
+
+fn load_evening(key, failure, evening, later) {
+  case key {
+    "digest" -> Error(failure)
+    "evening" -> Ok([evening, later])
+    _ -> panic
+  }
+}
+
+fn load_digest(key, tick) {
+  case key {
+    "digest" -> Ok([tick])
+    _ -> Ok([])
+  }
+}
+
+fn silent_clock() {
+  ScheduleClock(fn(_) { panic }, fn() { panic }, fn(_) { panic }, fn(_, _, _) {
+    panic
+  })
+}
+
+fn occurrence(name: String) {
+  Tick(name, "lab", nil, system_time(), MessageId(max))
+}
+
+fn digest_channel() {
+  create_text_topic(name: "mail", version: DefinitionVersion("one"))
+}
+
+fn clock_settings() {
+  let agents =
+    build_digest(
+      digest_channel(),
+      fn(_) { "digest" },
+      fn(ids) { Ok(ids) },
+      "other",
+    )
+  RuntimeConfig(
+    agents,
+    ["lab"],
+    fn(_) { Ok(schema_version) },
+    healthy,
+    StopOnFirstRestart(3),
+    NoShutdownGrace,
+    ParkImmediately,
+  )
+}
+
+fn clock_name() {
+  let assert Ok(name) = named_definition(clock_settings())
+  name
 }
 
 fn operator(organization: String) -> Principal {

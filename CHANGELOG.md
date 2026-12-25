@@ -12,6 +12,8 @@
 
 ### Added
 
+- Restore schedules and route clock signals through a running registration with `restore_schedules` and `handle_schedule_tick`.
+
 - Reuse the registered reader for each assigned branch through recovery.
 
 - Reject queued HTTP tool calls and listings invalidated before dispatch.

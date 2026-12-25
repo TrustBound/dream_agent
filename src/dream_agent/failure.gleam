@@ -198,6 +198,10 @@ pub type ConfigFault {
   MissingExecution
   /// The schedule must select a valid UTC time and a named topic.
   ScheduleInvalid(name: String)
+  /// A clock signal names a schedule absent from this runtime.
+  UnknownSchedule(name: String)
+  /// More than one plan could receive the same stored occurrence.
+  DuplicateSchedule(name: String)
   /// Active display names must select a unique route.
   DuplicateAgentName(name: String)
   /// Two adapters have the same routing name.

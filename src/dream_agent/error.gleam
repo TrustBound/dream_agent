@@ -10,31 +10,32 @@ import dream_agent/failure.{
   CredentialConnectionChanged, CredentialLoadCrashed, CredentialSendCrashed,
   DestinationNotWritten, DiscoveryConflict, DuplicateAgentName,
   DuplicateProvider, DuplicateReviewPolicy, DuplicateReviewSchedule,
-  ExposedProbe, FolderNotRead, FutureMigration, GrantBindingChanged,
-  GrantScopesChanged, HiddenProbe, InactivePolicy, InterfaceUnavailable,
-  InvalidAgentCapacity, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
-  InvalidChallenge, InvalidCopyCommand, InvalidCorrectionCount,
-  InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidEvent,
-  InvalidHttpResponse, InvalidIssuerLocation, InvalidMessageCount, InvalidPacket,
-  InvalidPublicationWindow, InvalidReadCapacity, InvalidRecentCount,
-  InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
-  InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
-  InvalidSuccessCount, InvalidTokenMeasurement, InvalidTokenResponse,
-  InvalidTokenThreshold, InvalidTreeDepth, InvalidWarmDuration,
-  MissingBrowserState, MissingExecution, MissingFrontmatter, MissingRemoteReply,
-  MissingSkillDescription, MissingSkillName, NonTextSkillDescription,
-  NonTextSkillName, OperationDenied, OperationFailed, Overloaded,
-  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
-  RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure, RemoteFailure,
-  RemoteJobChanged, RemoteProtocolFailure, RemoteRestrictionsChanged,
-  RemoteScopeChanged, RemoteSetupFailed, RepeatedAuthorizationParameter,
-  RepeatedChallengeParameter, RepeatedMember, ResourceDiscoveryCrashed,
-  ReusedRequest, SandboxInterrupted, SandboxMismatch, ScheduleInvalid,
-  ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed, SourceNotRead,
-  StateConsumptionCrashed, StateMismatch, TaskChanged, TimestampInUse,
-  ToolListChanged, UnclosedFrontmatter, UnexpectedRemoteReply, UnexpectedRequest,
-  UnfinishedLine, UnmatchedResponse, WorkflowChanged, WorkflowIncomplete,
-  WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
+  DuplicateSchedule, ExposedProbe, FolderNotRead, FutureMigration,
+  GrantBindingChanged, GrantScopesChanged, HiddenProbe, InactivePolicy,
+  InterfaceUnavailable, InvalidAgentCapacity, InvalidAuthorizationQuery,
+  InvalidAuthorizationResponse, InvalidChallenge, InvalidCopyCommand,
+  InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
+  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidIssuerLocation,
+  InvalidMessageCount, InvalidPacket, InvalidPublicationWindow,
+  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
+  InvalidRemoteValue, InvalidRequest, InvalidResourceLocation,
+  InvalidRestartCount, InvalidRestartPeriod, InvalidSuccessCount,
+  InvalidTokenMeasurement, InvalidTokenResponse, InvalidTokenThreshold,
+  InvalidTreeDepth, InvalidWarmDuration, MissingBrowserState, MissingExecution,
+  MissingFrontmatter, MissingRemoteReply, MissingSkillDescription,
+  MissingSkillName, NonTextSkillDescription, NonTextSkillName, OperationDenied,
+  OperationFailed, Overloaded, PackageNotFound, PostFailed, PostInterrupted,
+  ProviderMismatch, RejectedPost, RemoteAttemptChanged, RemoteDisconnected,
+  RemoteEventFailure, RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
+  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
+  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
+  ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
+  ScheduleInvalid, ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed,
+  SourceNotRead, StateConsumptionCrashed, StateMismatch, TaskChanged,
+  TimestampInUse, ToolListChanged, UnclosedFrontmatter, UnexpectedRemoteReply,
+  UnexpectedRequest, UnfinishedLine, UnknownSchedule, UnmatchedResponse,
+  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -245,6 +246,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Warm duration must be positive", error)
     ConfigInvalid(InvalidRegistryShutdown(_)) ->
       Invalid("Invalid registry shutdown duration", error)
+    ConfigInvalid(UnknownSchedule(_)) -> Invalid("Unknown schedule", error)
+    ConfigInvalid(DuplicateSchedule(_)) -> Invalid("Ambiguous schedule", error)
     ConfigInvalid(ScheduleInvalid(_)) -> Invalid("Invalid schedule", error)
     ConfigInvalid(MissingExecution) ->
       Invalid("Agent needs a model or a stage", error)

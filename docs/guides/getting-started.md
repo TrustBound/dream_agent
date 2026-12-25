@@ -7991,3 +7991,11 @@ If a modern tool catalog changes after queuing a listing or call, the HTTP route
 Keep each output reader with its original position, agent reference and definition version. Rebuild those readers from the registered definitions on recovery. Check the entire plan and current access before interpreting a result. A reader failure remains a recovery error even if other branches satisfy the requested success count.
 
 For example, consider two independent groups with the same outcomes. The first check produced a report and the second failed. Under `AllRequired`, fence the group and preserve the failure even when no other child is running. Under `PartialSuccess(AtLeast(1))`, return the first report and retain the failure in private history. Neither recovery invokes either child again. Keep each group’s own rule fixed through replay. When a group can no longer succeed, close it and cancel active siblings under the same tree lock used for admission. A competing admission that acquires the lock after closure must leave no child run or session.
+
+## Connect the host clock to a runtime
+
+After startup or reconnect, call `runtime.restore_schedules(name, clock)` with the original runtime name and trusted clock. Inspect each `ScheduleRecovery` in declaration order. A plan that fails to load has its own error. Other plans still report their individual timer results.
+
+On a timer signal, pass the original tick to `runtime.handle_schedule_tick(tick, name, clock)`. Both calls locate the live runtime and use the services bound at boot. A stopped runtime returns `RuntimeNotFound`. A signal for an absent plan returns `UnknownSchedule`. Ambiguous registrations return `DuplicateSchedule` for that name before the clock reads or writes it. A restarted supervisor can recover the same occurrence under the original name.
+
+Keep the clock private to the host. The live registration check cannot protect a write from a concurrent shutdown or a competing node. Verify the occurrence and current permissions under lock at commit. The host provides timer delivery and plans the next occurrence.
