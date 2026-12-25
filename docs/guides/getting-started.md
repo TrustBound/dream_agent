@@ -7550,3 +7550,11 @@ pub fn read_catalogue(
 ```
 
 Keep the source identity with every entry. Resolve repeated names before building a lookup table and validate content and metadata before publication. Recheck access before serving a skill. A header cannot grant access to an operation.
+
+## Recover a publication stage
+
+Use migration 76 for a named topic in a registered workflow. Under current permissions, pin the definition and store the complete protected plan including the encoded message, routing metadata and explicit duplicate policy. Use a stable plan reference for this exact request. Keep the original stage input accessible separately. Call `agent_start_publication_stage` and commit before delivery.
+
+In a fresh transaction lock the current owner and authority. Resolve the authorized publisher and recipients against active registrations. Verify the stored plan and every supplied message field before calling `agent_finish_publication_stage`. The trusted writer supplies the transaction ID and authority evidence. Database identity alone cannot establish a grant. The function writes the accepted message reference, ordered deliveries and workflow completion together. A business duplicate can refer to a previously accepted message. The result always references the original stage input.
+
+On acknowledgement loss, read `agent_stage_messages` with its step under current permissions. A finished step never publishes again, even after its duplicate window closes. Missing content requires reconciliation. Grant scoped step writers read access to both new tables for the completion guard and allow only the trusted publisher to insert records.
