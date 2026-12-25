@@ -15,11 +15,12 @@ import dream_agent/config.{
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
+import dream_agent/execution.{type InputKey, InputKey, InputSource}
 import dream_agent/failure.{
   type WorkflowFailure, WorkflowChanged, WorkflowIncomplete,
   WorkflowResultMissing, WorkflowUnavailable,
 }
-import dream_agent/identity.{type DecisionId, type RunId, RunId}
+import dream_agent/identity.{type DecisionId, type RunId, type SessionId, RunId}
 import dream_agent/internal/agent/stages.{type Routing, Destination}
 
 import dream_agent/message.{type ToolResult}
@@ -150,6 +151,35 @@ pub type Position {
   Routed(classifier: Pin, choice_key: String)
   /// An original input position, independent of completion order.
   Parallel(index: Int)
+  /// A review of one exact preceding stage.
+  Reviewing(writer: Writer)
+}
+
+/// The preceding stage from a currently authorized journal read.
+pub type Writer {
+  /// Preserve the original definition and session across handoffs.
+  Writer(organization: String, run: RunId, session: SessionId, pin: Pin)
+}
+
+/// A suggestion to the harness. Check round policy and authority before delivery.
+pub type ReviewAction {
+  /// Continue with the original draft.
+  DraftAccepted
+  /// Use this stable delivery key for the verdict in the writer session.
+  ReturnFeedback(key: InputKey)
+}
+
+/// Private evidence for one round. Keep draft and verdict in removable content.
+pub type ReviewRound(draft, verdict) {
+  /// The reviewer is the child that produced this verdict.
+  ReviewRound(
+    step: StepKey,
+    writer: Writer,
+    draft: draft,
+    reviewer: RunId,
+    verdict: verdict,
+    action: ReviewAction,
+  )
 }
 
 /// The pinned route and complete ordered request. Store argument bodies in
@@ -545,7 +575,7 @@ pub fn plan_to_key(plan: Plan) -> String {
 /// ```
 pub fn invocation_to_key(call: Invocation) -> String {
   let position = case call.position {
-    Single | Stage | Routed(..) -> null()
+    Single | Stage | Routed(..) | Reviewing(_) -> null()
     Parallel(index) -> int(index)
   }
   preprocessed_array([
@@ -728,6 +758,61 @@ pub fn run_parallel_reports(
   try_map(progress, deserialize_branch(_, plan.step, target))
 }
 
+/// Run or recover one named review. Use a distinct journal key per round.
+/// The loader verifies the writer, session and draft against the original
+/// stage under current permissions. Supply the deterministic acceptance
+/// rule from the pinned workflow. No feedback is submitted by this read.
+///
+/// ### Recover a review in the original writer session <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_round.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{
+///   type ReviewRound, type Workflow, type Writer, run_review_step,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn review_round(
+///   flow: Workflow(services),
+///   reviewer: AgentBinding(services, draft, verdict),
+///   definition: Definition(draft, verdict),
+///   writer: Writer,
+///   draft: draft,
+///   accepted: fn(verdict) -> Bool,
+/// ) -> Result(ReviewRound(draft, verdict), Error(AgentError)) {
+///   run_review_step(
+///     flow,
+///     key: "review/round-1",
+///     reviewer: reviewer,
+///     definition: definition,
+///     writer: writer,
+///     draft: draft,
+///     accepted: accepted,
+///   )
+/// }
+/// ```
+pub fn run_review_step(
+  flow: Workflow(services),
+  key key: String,
+  reviewer reviewer: AgentBinding(services, draft, verdict),
+  definition definition: Definition(draft, verdict),
+  writer writer: Writer,
+  draft draft: draft,
+  accepted accepted: fn(verdict) -> Bool,
+) -> Result(ReviewRound(draft, verdict), Error(AgentError)) {
+  let target = Target(reviewer, definition)
+  use plan <- try(create_plan(flow, key, target, [#(Reviewing(writer), draft)]))
+  use Nil <- try(validate_writer(plan.step, writer))
+  use results <- try(run_group(flow, plan))
+  use progress <- try(first(results) |> map_error(invalid_group(_, plan.step)))
+  use report <- try(deserialize_branch(progress, plan.step, target))
+  use verdict <- try(report.result)
+  let action = get_review_action(writer, report.child, accepted(verdict))
+  Ok(ReviewRound(plan.step, writer, draft, report.child, verdict, action))
+}
+
 fn create_stage_position(routing: Routing, key: String) -> Position {
   case routing {
     Destination(agent, version) -> Routed(Pin(agent, version), key <> "/choice")
@@ -738,7 +823,7 @@ fn create_stage_position(routing: Routing, key: String) -> Position {
 fn is_positional(position: Position) -> Bool {
   case position {
     Stage | Routed(..) -> True
-    Single | Parallel(_) -> False
+    Single | Parallel(_) | Reviewing(_) -> False
   }
 }
 
@@ -1256,4 +1341,29 @@ fn deserialize_success(
     definition: target.definition,
   ))
   Ok(BranchReport(child, Ok(value)))
+}
+
+fn validate_writer(
+  step: StepKey,
+  writer: Writer,
+) -> Result(Nil, Error(AgentError)) {
+  case writer.organization == step.organization {
+    True -> Ok(Nil)
+    False -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn get_review_action(
+  writer: Writer,
+  reviewer: RunId,
+  accepted: Bool,
+) -> ReviewAction {
+  case accepted {
+    True -> DraftAccepted
+    False -> {
+      let RunId(id) = reviewer
+      let source = InputSource("workflow_review", uuid_to_string(id))
+      ReturnFeedback(InputKey(writer.organization, writer.session, source))
+    }
+  }
 }

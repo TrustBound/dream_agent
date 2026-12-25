@@ -16,7 +16,9 @@ import dream_agent/config.{
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/execution.{ReaderId, Run, RunAudience, SharedOrder}
+import dream_agent/execution.{
+  InputKey, InputSource, ReaderId, Run, RunAudience, SharedOrder,
+}
 import dream_agent/failure.{
   type WorkflowFailure, ExpectedRouteChoices, MissingExecution, WorkflowChanged,
   WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable,
@@ -58,12 +60,13 @@ import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
   type Invocation, type Plan, type Progress, type Report, type Snapshot,
   type StepFact, type StepJournal, type StepKey, type StepPlan,
-  type StepSnapshot, type ToolAction, type Work, type Workflow, Begin,
-  BranchReport, Continue, Delay, InvokeTool, ObservedRandom, ObservedTime,
-  Parallel, Plan, QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom,
-  ReadTime, Recorded, Report, Routed, Runner, Single, Snapshot, Stage, Started,
+  type StepSnapshot, type ToolAction, type Work, type Workflow, type Writer,
+  Begin, BranchReport, Continue, Delay, DraftAccepted, InvokeTool,
+  ObservedRandom, ObservedTime, Parallel, Plan, QuestionAnswered, QuestionFor,
+  QuestionOpen, ReadRandom, ReadTime, Recorded, Report, ReturnFeedback,
+  ReviewRound, Reviewing, Routed, Runner, Single, Snapshot, Stage, Started,
   StepDone, StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot, TimerDue,
-  TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, run_step,
+  TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, Writer, run_step,
 }
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -92,6 +95,7 @@ import snippets/draw_agent.{draw_agent}
 import snippets/order_form.{order_form}
 import snippets/registered.{text_definition}
 import snippets/research_reports.{research_reports}
+import snippets/review_round.{review_round}
 import snippets/routed_stage.{routed_stage}
 import snippets/run_research.{run_research}
 import snippets/run_review.{run_review}
@@ -2131,6 +2135,173 @@ pub fn tests() -> TestSuite {
       |> be_equal(Error(invalid_registration()))
       |> or_fail_with("Expected the definition mismatch to fail the group")
     }),
+    it("retain the reviewed draft and verdict after acceptance", fn() {
+      // Arrange
+      let plan = review_plan()
+      let child = RunId(namespace_oid)
+      let flow =
+        script(
+          snapshot(plan, [Unstarted]),
+          snapshot(plan, [answer(child, "answer")]),
+          new_subject(),
+        )
+      // Act
+      let actual =
+        review_round(
+          flow,
+          binding(),
+          definition(),
+          writer(),
+          "draft",
+          is_accepted,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(ReviewRound(
+          plan.step,
+          writer(),
+          "draft",
+          child,
+          "answer",
+          DraftAccepted,
+        )),
+      )
+      |> or_fail_with("Expected the original draft without feedback")
+    }),
+    it(
+      "recover rejected feedback for the same writer without a second review",
+      fn() {
+        // Arrange
+        let plan = review_plan()
+        let child = RunId(namespace_oid)
+        let flow = replay(snapshot(plan, [answer(child, "cite evidence")]))
+        let key =
+          InputKey(
+            "studio",
+            SessionId(max),
+            InputSource("workflow_review", uuid_to_string(namespace_oid)),
+          )
+        // Act
+        let actual =
+          review_round(
+            flow,
+            binding(),
+            definition(),
+            writer(),
+            "draft",
+            is_accepted,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(ReviewRound(
+            plan.step,
+            writer(),
+            "draft",
+            child,
+            "cite evidence",
+            ReturnFeedback(key),
+          )),
+        )
+        |> or_fail_with(
+          "Expected the committed verdict and its stable delivery key",
+        )
+      },
+    ),
+    it("refuse a substituted writer session for the same draft", fn() {
+      // Arrange
+      let plan = review_plan()
+      let flow =
+        replay(snapshot(plan, [answer(RunId(namespace_oid), "cite evidence")]))
+      let changed = Writer(..writer(), session: SessionId(nil))
+      // Act
+      let actual =
+        review_round(
+          flow,
+          binding(),
+          definition(),
+          changed,
+          "draft",
+          is_accepted,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged(plan.step.key))))
+      |> or_fail_with("Expected the pinned writer session")
+    }),
+    it("refuse a foreign writer before opening a review", fn() {
+      // Arrange
+      let events = new_subject()
+      let plan = review_plan()
+      let stored = snapshot(plan, [Unstarted])
+      let flow = script(stored, stored, events)
+      let changed = Writer(..writer(), organization: "other")
+      // Act
+      let actual =
+        observe(
+          review_round(
+            flow,
+            binding(),
+            definition(),
+            changed,
+            "draft",
+            is_accepted,
+          ),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Error(problem(WorkflowChanged(plan.step.key))), []))
+      |> or_fail_with("Expected no journal access")
+    }),
+    it("propagate a reviewer failure without constructing feedback", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let flow = replay(snapshot(review_plan(), [failed]))
+      // Act
+      let actual =
+        review_round(
+          flow,
+          binding(),
+          definition(),
+          writer(),
+          "draft",
+          is_accepted,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure()))
+      |> or_fail_with("Expected the original reviewer failure")
+    }),
+    it("withhold a saved verdict after the review loses permission", fn() {
+      // Arrange
+      let plan = review_plan()
+      let saved = snapshot(plan, [answer(RunId(namespace_oid), "answer")])
+      let flow = replay(Snapshot(..saved, access: AccessDenied))
+      // Act
+      let actual =
+        review_round(
+          flow,
+          binding(),
+          definition(),
+          writer(),
+          "draft",
+          is_accepted,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem(WorkflowUnavailable(plan.step.key, AccessDenied))),
+      )
+      |> or_fail_with("Expected a fresh authorization check")
+    }),
     it("record a typed child failure before passing it to the caller", fn() {
       // Arrange
       let events = new_subject()
@@ -3275,4 +3446,23 @@ fn write_plan() -> StepPlan {
 
 fn committed_result() -> ToolResult {
   ToolResult("provider-call", "refund", [ResultText("receipt")], Succeeded)
+}
+
+fn writer() -> Writer {
+  Writer(
+    "studio",
+    RunId(nil),
+    SessionId(max),
+    Pin(create_agent_ref(namespace_dns), DefinitionVersion("writer-v1")),
+  )
+}
+
+fn review_plan() -> Plan {
+  Plan(step("review/round-1"), child_pin(), [
+    #(Reviewing(writer()), encode("draft")),
+  ])
+}
+
+fn is_accepted(verdict: String) -> Bool {
+  verdict == "answer"
 }

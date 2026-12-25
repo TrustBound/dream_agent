@@ -8,6 +8,8 @@
 
 ### Added
 
+- Recover typed review rounds with `run_review_step`. Exhaustive matches on `Position` must handle `Reviewing(writer)`.
+
 - Recover ordered child identities, successes and failures with `run_parallel_reports`.
 
 - Check charges for fully cached and mixed OpenAI Responses input without counting cached tokens twice.
