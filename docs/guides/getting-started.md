@@ -7495,3 +7495,11 @@ An unavailable policy, failed check or stale authority version cannot approve an
 After migration 74, the trusted writer locks the current worker, decision and applicable authority sources. Check the effective proposal against the approved details, live permissions, review requirements, budget and any delegation. Bind the verdict and its evidence reference to the exact `agent_approved_dispatch` and transaction. Call `agent_start_approved_attempt` in that transaction. Treat every failure as no admission. Never accept the authority proof from an incoming request.
 
 Dispatch only after commit. Supply the stable action reference for duplicate protection and the business precondition separately. The integration must apply the write conditionally at the destination. Report rejection when the destination has changed since review. A matching generation or prior approval says nothing about the current business version.
+
+## Recheck a named policy before dispatch
+
+Apply migration 75 and update named-policy writers together. Resolve the registered policy under current authority at decision save. Verify the authenticated respondent, delegation path and requested disposition. Keep evidence references tied to their reviewed version and exact action. Commit refusals as well as accepted answers through `agent_save_answer`.
+
+For an approved named review use `agent_start_policy_attempt`. In the dispatch transaction independently check the acting principal and the original respondent. Validate the original evidence with the registered policy and the current authority source. A changed policy, substituted delegate, stale version or unavailable check means no dispatch. The review proof must cover every applicable requirement. Only the trusted adapter can establish that the evidence remains valid.
+
+Store the fresh authority reference in `agent_dispatch_reviews` alongside the original evidence. Keep the separate tool authorization in `agent_dispatch_approvals`. Grant the trusted writer access to both tables when installing the migration. Never use a role-only path to resume an unresolved policy.
