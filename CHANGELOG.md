@@ -10,6 +10,8 @@
 
 ### Added
 
+- Verify macOS Seatbelt workspace permissions through Erlang ports.
+
 - Bind masked credentials to an authorized host and keep private values out of proxy results.
 
 - Check the effective host and redirects of run-scoped sandbox proxy requests.

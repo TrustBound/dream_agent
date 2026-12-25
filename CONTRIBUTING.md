@@ -4,6 +4,8 @@ Read [AGENTS.md](AGENTS.md) and [STANDARDS.md](STANDARDS.md) before changing cod
 
 ## Checks
 
+On macOS run `escript scripts/check-seatbelt.escript` to verify the host before working on the Seatbelt backend. The fixture copies synthetic files through an Erlang port, checks denied reads and writes and removes its workspace. It requires Apple’s private loader profile and sandbox-exec. An unsupported host fails this explicit check. Linux CI does not verify macOS isolation. This fixture does not run application commands.
+
 Install the versions in [CI](.github/workflows/ci.yml), Python with tomllib, Make and jq. Run `gleam deps download` and `make check`. The build treats warnings as errors, checks all source lines with Dream Test, verifies public examples and builds the documentation.
 
 The storage checks need PostgreSQL server tools. Make `postgres`, `pg_ctl`, `initdb` and `psql` available in the same directory through PATH or `pg_config`. The runner also recognizes Postgres.app. Run as a regular user. Run `python3 scripts/check-storage.py` to exercise just the migrations. The check starts a disposable cluster with a private Unix socket and no TCP listener. It ignores application connection settings. It invokes the copy command in a temporary folder, compares every filename and byte, verifies a repeat copy and a future timestamp refusal, tests the copied up sections, runs each matching fixture from `test/sql`, reverses the migrations and reapplies them.

@@ -255,6 +255,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## Testing
 
+Use `escript scripts/check-seatbelt.escript` on a macOS host to check workspace isolation and cleanup. This checks the host capability only.
+
 Run `make check` on the candidate. Record measured results and the test machine here before tagging.
 
 ## Upgrading
