@@ -65,11 +65,12 @@ import dream_agent/workflow.{
   AwaitingRevision, Begin, BranchReport, Continue, Delay, DraftAccepted,
   FeedbackPending, FeedbackReceipt, InvokeTool, ObservedRandom, ObservedTime,
   Parallel, Plan, QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom,
-  ReadTime, Recorded, Report, ReturnFeedback, ReviewRecord, ReviewRound,
-  Reviewing, Revising, Revision, Routed, Runner, Single, Snapshot, Stage,
-  Started, StepDone, StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot,
-  TimerDue, TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, Writer,
-  run_review_step, run_step, run_workflow, workflow,
+  ReadTime, Recorded, Report, RequiredComplete, RequiredFailed, RequiredPending,
+  ReturnFeedback, ReviewRecord, ReviewRound, Reviewing, Revising, Revision,
+  Routed, Runner, Single, Snapshot, Stage, Started, StepDone, StepJournal,
+  StepKey, StepPaused, StepPlan, StepSnapshot, TimerDue, TimerElapsed,
+  ToolAction, ToolEntry, Unstarted, Workflow, Writer, run_review_step, run_step,
+  run_workflow, workflow,
 }
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -98,6 +99,7 @@ import snippets/draw_agent.{draw_agent}
 import snippets/order_form.{order_form}
 import snippets/registered.{text_definition}
 import snippets/registered_workflow.{register_report, run_report}
+import snippets/required_research.{required_research}
 import snippets/research_reports.{research_reports}
 import snippets/review_delivery.{review_delivery}
 import snippets/review_history.{review_history}
@@ -2352,6 +2354,171 @@ pub fn tests() -> TestSuite {
         )
       },
     ),
+    it("cancel only active siblings of a failed required child", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let inputs = ["same", "same", "same", "same", "same"]
+      let stored =
+        snapshot(group(inputs), [
+          Started(RunId(max)),
+          failed,
+          Unstarted,
+          answer(RunId(namespace_url), "done"),
+          Started(RunId(nil)),
+        ])
+      let flow = replay(stored)
+      // Act
+      let actual = required_research(flow, binding(), definition(), inputs)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(
+          RequiredFailed([#(RunId(namespace_oid), failure())], [
+            RunId(max),
+            RunId(nil),
+          ]),
+        ),
+      )
+      |> or_fail_with(
+        "Expected to cancel only active siblings of a failed required child",
+      )
+    }),
+    it("keep required failures in original child order", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let inputs = ["same", "same"]
+      let stored =
+        snapshot(group(inputs), [
+          failed,
+          Recorded(RunId(nil), Available(Error(failure()))),
+        ])
+      let flow = replay(stored)
+      // Act
+      let actual = required_research(flow, binding(), definition(), inputs)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(
+          RequiredFailed(
+            [#(RunId(namespace_oid), failure()), #(RunId(nil), failure())],
+            [],
+          ),
+        ),
+      )
+      |> or_fail_with(
+        "Expected to keep required failures in original child order",
+      )
+    }),
+    it("preserve order after every required branch succeeds", fn() {
+      // Arrange
+
+      let inputs = ["same", "same"]
+      let stored =
+        snapshot(group(inputs), [
+          answer(RunId(max), "second"),
+          answer(RunId(nil), "first"),
+        ])
+      let flow = replay(stored)
+      // Act
+      let actual = required_research(flow, binding(), definition(), inputs)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RequiredComplete(["second", "first"])))
+      |> or_fail_with(
+        "Expected to preserve order after every required branch succeeds",
+      )
+    }),
+    it("leave a required group pending before admission", fn() {
+      // Arrange
+
+      let inputs = ["same"]
+      let stored = snapshot(group(inputs), [Unstarted])
+      let flow = replay(stored)
+      // Act
+      let actual = required_research(flow, binding(), definition(), inputs)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RequiredPending))
+      |> or_fail_with(
+        "Expected to leave a required group pending before admission",
+      )
+    }),
+    it("leave a required group pending during execution", fn() {
+      // Arrange
+
+      let inputs = ["same"]
+      let stored = snapshot(group(inputs), [Started(RunId(nil))])
+      let flow = replay(stored)
+      // Act
+      let actual = required_research(flow, binding(), definition(), inputs)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RequiredPending))
+      |> or_fail_with(
+        "Expected to leave a required group pending during execution",
+      )
+    }),
+    it("reject a mismatched output even after a required failure", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let inputs = ["same", "same"]
+      let stored =
+        snapshot(group(inputs), [
+          failed,
+          Recorded(
+            RunId(nil),
+            Available(Ok(StoredOutput(parent().run.pin, encode("other")))),
+          ),
+        ])
+      let flow = replay(stored)
+      // Act
+      let actual = required_research(flow, binding(), definition(), inputs)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(invalid_registration()))
+      |> or_fail_with(
+        "Expected to reject a mismatched output even after a required failure",
+      )
+    }),
+    it("reject an active sibling that reuses a failed child", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let inputs = ["same", "same"]
+      let stored =
+        snapshot(group(inputs), [failed, Started(RunId(namespace_oid))])
+      let flow = replay(stored)
+      // Act
+      let actual = required_research(flow, binding(), definition(), inputs)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("research"))))
+      |> or_fail_with(
+        "Expected to reject an active sibling that reuses a failed child",
+      )
+    }),
+    it("withhold required failures after access loss", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let inputs = ["same"]
+      let stored = snapshot(group(inputs), [failed])
+      let flow = replay(Snapshot(..stored, access: AccessDenied))
+      // Act
+      let actual = required_research(flow, binding(), definition(), inputs)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowUnavailable("research", AccessDenied))))
+      |> or_fail_with(
+        "Expected to withhold required failures after access loss",
+      )
+    }),
     it("recover a failed branch beside an equal input without dispatch", fn() {
       // Arrange
       let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))

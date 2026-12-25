@@ -283,6 +283,30 @@ pub type BranchReport(output) {
   BranchReport(child: RunId, result: Result(output, Error(AgentError)))
 }
 
+/// An authorized snapshot of a group in which every branch must succeed.
+pub type RequiredGroup(output) {
+  /// At least one branch has no terminal report and no failure is recorded.
+  RequiredPending
+  /// Every child succeeded. Outputs follow input order.
+  RequiredComplete(outputs: List(output))
+  /// All recorded failures and the remaining active children in input order.
+  RequiredFailed(
+    failures: List(#(RunId, Error(AgentError))),
+    cancel: List(RunId),
+  )
+}
+
+type RequiredState(services, input, output) {
+  RequiredState(
+    step: StepKey,
+    target: Target(services, input, output),
+    outputs: List(output),
+    failures: List(#(RunId, Error(AgentError))),
+    running: List(RunId),
+    pending: Bool,
+  )
+}
+
 /// An admitted unit of scheduling. The scheduler receives the function
 /// that drives and commits each worker before it returns.
 pub opaque type Work {
@@ -909,6 +933,59 @@ pub fn run_parallel_reports(
   try_map(progress, deserialize_branch(_, plan.step, target))
 }
 
+/// Inspect an all-required group without dispatch. A failure takes precedence
+/// over pending work. Keep errors private. Stop new admission and request
+/// cancellation only for the listed active children under current authority.
+/// Recheck the parent, child and ownership generation at the write. This
+/// snapshot neither cancels work nor reverses committed effects.
+///
+/// ### Check required branches before scheduling <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/required_research.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{
+///   type RequiredGroup, type Workflow, load_required_group,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn required_research(
+///   flow: Workflow(services),
+///   researcher: AgentBinding(services, input, output),
+///   definition: Definition(input, output),
+///   questions: List(input),
+/// ) -> Result(RequiredGroup(output), Error(AgentError)) {
+///   load_required_group(
+///     flow,
+///     key: "research",
+///     agent: researcher,
+///     definition:,
+///     inputs: questions,
+///   )
+/// }
+/// ```
+pub fn load_required_group(
+  flow: Workflow(services),
+  key key: String,
+  agent binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+  inputs values: List(input),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  let target = Target(binding, definition)
+  use plan <- try(create_plan(
+    flow,
+    key,
+    target,
+    index_map(values, create_argument),
+  ))
+  use states <- try(load_progress(flow, plan))
+  use _validated <- try(build_pending(flow, plan, states))
+  let initial = RequiredState(plan.step, target, [], [], [], False)
+  use state <- try(try_fold(states, initial, add_required))
+  Ok(get_required_result(state))
+}
+
 /// Run or recover one named review. Use a distinct journal key per round.
 /// The loader verifies the writer, session and draft against the original
 /// stage under current permissions. Supply the deterministic acceptance
@@ -1069,6 +1146,53 @@ pub fn run_revision_step(
   use report <- try(run_single_branch(flow, plan, target))
   use draft <- try(report.result)
   Ok(Revision(Writer(..receipt.writer, run: report.child), draft))
+}
+
+fn add_required(
+  state: RequiredState(services, input, output),
+  progress: Progress,
+) -> Result(RequiredState(services, input, output), Error(AgentError)) {
+  case progress {
+    Unstarted -> Ok(RequiredState(..state, pending: True))
+    Started(child) ->
+      Ok(
+        RequiredState(..state, pending: True, running: [child, ..state.running]),
+      )
+    Recorded(..) -> add_recorded_branch(state, progress)
+  }
+}
+
+fn add_recorded_branch(
+  state: RequiredState(services, input, output),
+  progress: Progress,
+) -> Result(RequiredState(services, input, output), Error(AgentError)) {
+  use report <- try(deserialize_branch(progress, state.step, state.target))
+  Ok(add_required_report(state, report))
+}
+
+fn add_required_report(
+  state: RequiredState(services, input, output),
+  report: BranchReport(output),
+) -> RequiredState(services, input, output) {
+  case report.result {
+    Ok(value) -> RequiredState(..state, outputs: [value, ..state.outputs])
+    Error(cause) ->
+      RequiredState(..state, failures: [
+        #(report.child, cause),
+        ..state.failures
+      ])
+  }
+}
+
+fn get_required_result(
+  state: RequiredState(services, input, output),
+) -> RequiredGroup(output) {
+  case state.failures, state.pending {
+    [_, ..], _ ->
+      RequiredFailed(reverse(state.failures), reverse(state.running))
+    [], True -> RequiredPending
+    [], False -> RequiredComplete(reverse(state.outputs))
+  }
 }
 
 fn create_stage_position(routing: Routing, key: String) -> Position {

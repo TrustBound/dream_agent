@@ -5532,6 +5532,39 @@ Supply a scheduler that calls the provided worker for each item and joins its co
 
 Use `run_parallel_reports` when the harness needs every child outcome. Pass the same key, definition and ordered inputs to recover an existing group. The outer result covers the entire authorized read, including decoding. Each inner result belongs to its child. Keep these reports private. The harness decides how to combine successes and failures. This helper joins scheduled work and does not cancel siblings on a failure.
 
+Inspect an all-required group without dispatch. A failure takes precedence
+over pending work. Keep errors private. Stop new admission and request
+cancellation only for the listed active children under current authority.
+Recheck the parent, child and ownership generation at the write. This
+snapshot neither cancels work nor reverses committed effects.
+
+### Check required branches before scheduling <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/required_research.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/workflow.{
+  type RequiredGroup, type Workflow, load_required_group,
+}
+import dream_errors.{type Error}
+
+pub fn required_research(
+  flow: Workflow(services),
+  researcher: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+  questions: List(input),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  load_required_group(
+    flow,
+    key: "research",
+    agent: researcher,
+    definition:,
+    inputs: questions,
+  )
+}
+```
+
 ### Recover every branch outcome <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/research_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

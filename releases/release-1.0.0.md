@@ -115,6 +115,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 - Read live run counts by registered agent and worker peaks under current operator authority.
 - Install migration 43 to serialize publication decisions and save messages, deliveries and wake-ups atomically.
 - Offer a fork tool that runs a task on a separately admitted branch of permitted history.
+
+- Recover required branch outcomes and identify active siblings for cancellation before dispatch.
 - Read signed Anthropic summary receipts and context edit observations with history provenance.
 - Check tool input and observations, model input and responses, and compaction with typed callbacks.
 - Trace nested operations through a supplied adapter with checked content capture and redaction on both paths.
