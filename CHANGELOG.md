@@ -10,6 +10,8 @@
 
 ### Added
 
+- Race independently admitted model calls while preserving the first output and losing charge evidence.
+
 - Run lifecycle checks under an application deadline with an interruptible worker.
 
 - Recover switched model steps and enforce the resolved turn allowance before new dispatch.

@@ -20,7 +20,7 @@ import dream_agent/outcome.{type Reason, ProviderFailed, RealModelCallRefused}
 import dream_agent/protection.{type Secrets, add_text}
 import dream_agent/usage.{type Usage}
 import dream_errors.{type Error, get_cause}
-import gleam/erlang/process.{type Subject}
+import gleam/erlang/process.{type Subject, send}
 import gleam/json.{type Json}
 import gleam/list.{fold, reverse, try_fold}
 import gleam/option.{type Option, None, Some}
@@ -805,9 +805,21 @@ pub fn run_attempt(
   admission: Admission(turn, budget),
   events events: Subject(ModelEvent),
 ) -> AttemptResult(budget) {
+  run_observed_attempt(attempt, provider, admission, events, None)
+}
+
+/// Notify the private race before a successful reply can block on settlement.
+@internal
+pub fn run_observed_attempt(
+  attempt: ModelAttempt,
+  provider: Provider,
+  admission: Admission(turn, budget),
+  events: Subject(ModelEvent),
+  observer: Option(Subject(Nil)),
+) -> AttemptResult(budget) {
   case validate_route(attempt.request, provider) {
     Error(reason) -> NotAdmitted(reason)
-    Ok(route) -> handle_turn(attempt, route, admission, events)
+    Ok(route) -> handle_turn(attempt, route, admission, events, observer)
   }
 }
 
@@ -885,6 +897,7 @@ fn handle_turn(
   route: Route,
   admission: Admission(turn, budget),
   events: Subject(ModelEvent),
+  observer: Option(Subject(Nil)),
 ) -> AttemptResult(budget) {
   case admission.enter(attempt) {
     Error(reason) -> NotAdmitted(reason)
@@ -896,9 +909,17 @@ fn handle_turn(
           events,
           admission.admit(attempt, turn),
         )
+      notify_response(observer, result)
       let recorded = admission.finish(attempt, turn, result)
       handle_completion(result, recorded)
     }
+  }
+}
+
+fn notify_response(observer, result) {
+  case observer, result {
+    Some(target), ModelReceived(..) -> send(target, Nil)
+    _, _ -> Nil
   }
 }
 

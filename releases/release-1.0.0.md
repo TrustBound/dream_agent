@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Race independently admitted model calls while preserving the first output and losing charge evidence.
+
 - Run lifecycle checks under an application deadline with an interruptible worker.
 
 - Recover switched model steps and enforce the resolved turn allowance before new dispatch.

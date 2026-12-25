@@ -1609,6 +1609,30 @@ pub fn managed_task(
 }
 ```
 
+Use `run_hedge` only when the harness has configured a second attempt. Give each candidate a distinct ID, an authorized request and its own gate and accounting callbacks. Build the secondary from currently readable portable history. Recheck permissions, ownership, exact inputs and all budgets at admission.
+
+The trusted clock registers the private signal, sends Nil when due and cleans up its timer. A primary result before the signal skips the second call. The first private delta or successful response wins before settlement. Commit selection and cancellation intent together in `select`. Record any losing exposure in `reconcile` by attempt ID, including work interrupted in admission or settlement. An interrupted worker cannot retract a remote request. Keep unconfirmed charges outstanding.
+
+Apply only a confirmed successful selected result. A selected stream may fail. Never substitute the other result after output. On an uncertain return recover from the journal before further work. Keep both sets of raw events private.
+
+### Start a hedge on a controlled signal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/race.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/hedge.{
+  type Candidate, type HedgeControl, type HedgeResult, run_hedge,
+}
+import dream_errors.{type Error}
+
+pub fn race(
+  primary: Candidate(turn, budget),
+  secondary: Candidate(turn, budget),
+  control: HedgeControl,
+) -> Result(HedgeResult(budget), Error(AgentError)) {
+  run_hedge(primary, secondary, control:)
+}
+```
+
 ### Select a fallback for a recorded failure <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/selected_fallback.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

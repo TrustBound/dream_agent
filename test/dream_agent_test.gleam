@@ -30,6 +30,7 @@ import dream_agent/exposure_test
 import dream_agent/gate_test
 import dream_agent/guardrail_test
 import dream_agent/handoff_test
+import dream_agent/hedge_test
 import dream_agent/history_test
 import dream_agent/hook_test
 import dream_agent/limit_test
@@ -102,6 +103,7 @@ pub fn main() {
     decision_test.tests(),
     delegation_test.tests(),
     driver_test.tests(),
+    hedge_test.tests(),
     audit_test.tests(),
     authorization_test.tests(),
     batch_test.tests(),
