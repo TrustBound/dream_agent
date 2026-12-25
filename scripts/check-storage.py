@@ -1722,6 +1722,15 @@ def check_schema(psql, env):
     browser = support + (ROOT / "test/sql/sign_in_support.sql").read_text()
     check_browser_workers(psql, env, browser)
     execute(browser + (ROOT / "test/sql/reload_mcp_sign_ins.sql").read_text())
+    settlement = support + (ROOT / "test/sql/settlement_support.sql").read_text()
+    execute(settlement + (ROOT / "test/sql/uncertain_usage.sql").read_text())
+    compete_for_work(
+        psql, env, settlement + "BEGIN; SET LOCAL ROLE fixture_writer; SET LOCAL dream_agent.organization='red';",
+        "SELECT (pg_temp.settle(48020,1300,'credits-v2',3032,2)).id=pg_temp.id(48020);",
+        "SELECT pg_temp.verify((pg_temp.settle(48021,1300,'credits-v2',3032,2)).id=pg_temp.id(48020),"
+        "'concurrent settlement returns the original receipt'); COMMIT;",
+    )
+    execute(settlement + (ROOT / "test/sql/reload_usage_settlement.sql").read_text())
     check_budget_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_remote_wait(psql, env, support)
