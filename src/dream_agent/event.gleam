@@ -14,14 +14,15 @@ import dream_agent/identity.{type DecisionId, type RunId}
 import dream_agent/message.{type ToolOutcome}
 import dream_agent/outcome.{
   type DecisionOutcome, type ExecutionSummary, type StepKind, FeedMismatch,
-  SubscriberUnavailable,
+  HistoryDenied, SubscriberUnavailable,
 }
+import dream_agent/replay.{type Content}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
 import gleam/erlang/process.{
   type Name, type Pid, type Subject, send, subject_name, subject_owner,
 }
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 
 /// A committed timeline shared by the runs that contribute to it.
@@ -124,6 +125,63 @@ pub opaque type Subscription(payload) {
     authorize: fn(Principal, AccessCheck(payload)) ->
       Result(Nil, Error(AgentError)),
   )
+}
+
+/// Scoped payload identity retained separately from private content.
+pub type ContentRef {
+  /// Pair this identity with the durable event, run and feed position.
+  ContentRef(organization: String, reference: Uuid)
+}
+
+/// Trusted projection of a single authorized event under a current reader.
+pub type ContentRow(value) {
+  /// Removed requires a confirmed removal marker, never just missing bytes.
+  ContentRow(reader: String, entry: Entry(ContentRef), content: Content(value))
+}
+
+/// Read an event and its sources under current authorization in one query.
+pub type ContentStore(connection, value) {
+  /// Return HistoryDenied before disclosing existence to an unauthorized reader.
+  /// Reserve None for an authorized lookup with no matching event.
+  ContentStore(
+    connection: connection,
+    read: fn(connection, Principal, Entry(ContentRef)) ->
+      Result(Option(ContentRow(value)), Error(AgentError)),
+  )
+}
+
+/// Preserve the original placement even when the body has been removed.
+/// Validate public text separately before delivering it to a live subscriber.
+///
+/// ### Read a private event body under current authority <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/event_content.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/event.{
+///   type ContentRef, type ContentStore, type Entry, load_content,
+/// }
+/// import dream_agent/replay.{type Content}
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn read_content(
+///   entry: Entry(ContentRef),
+///   store: ContentStore(connection, value),
+///   reader: Principal,
+/// ) -> Result(Option(Entry(Content(value))), Error(AgentError)) {
+///   load_content(entry, store, by: reader)
+/// }
+/// ```
+pub fn load_content(
+  entry: Entry(ContentRef),
+  store: ContentStore(connection, value),
+  by person: Principal,
+) -> Result(Option(Entry(Content(value))), Error(AgentError)) {
+  case entry.payload.organization == person.organization {
+    False -> Error(create_content_denial())
+    True -> load_bound_content(entry, store, person)
+  }
 }
 
 /// Check the complete display value before live delivery or replay.
@@ -339,6 +397,37 @@ fn route_named(
     }
     False -> Error(create_unavailable())
   }
+}
+
+fn load_bound_content(
+  entry: Entry(ContentRef),
+  store: ContentStore(connection, value),
+  person: Principal,
+) -> Result(Option(Entry(Content(value))), Error(AgentError)) {
+  use row <- try(store.read(store.connection, person, entry))
+  case row {
+    None -> Ok(None)
+    Some(found) -> validate_content_row(entry, found, person)
+  }
+}
+
+fn validate_content_row(
+  entry: Entry(ContentRef),
+  row: ContentRow(value),
+  person: Principal,
+) -> Result(Option(Entry(Content(value))), Error(AgentError)) {
+  case #(row.entry, row.reader) == #(entry, person.id) {
+    False -> Error(create_content_denial())
+    True -> Ok(Some(Entry(..entry, payload: row.content)))
+  }
+}
+
+fn create_content_denial() -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(
+    None,
+    None,
+    HistoryDenied("Content access denied"),
+  ))
 }
 
 fn create_unavailable() -> Error(AgentError) {
