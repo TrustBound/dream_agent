@@ -10,6 +10,8 @@
 
 ### Added
 
+- Check the effective host and redirects of run-scoped sandbox proxy requests.
+
 - Race independently admitted model calls while preserving the first output and losing charge evidence.
 
 - Run lifecycle checks under an application deadline with an interruptible worker.

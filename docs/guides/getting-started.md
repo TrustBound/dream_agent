@@ -4718,6 +4718,29 @@ Close the session when the run ends. Explicit shutdown and owner loss interrupt 
 
 Build a `RemoteTransport` for the service's authenticated control API. Pass its URL and credential separately from the restrictions, job and operation. Keep the key out of the sandbox, model requests and logs. Use ordinary comparable policy data for the exact restrictions the service must enforce.
 
+The sandbox backend must prevent direct network access. Give its trusted proxy the run scope, the exact permitted canonical hostnames and a single-hop transport. Empty permissions deny all destinations. Keep the proxy configuration outside the workspace.
+
+Prepare the effective destination without outbound traffic. Use the same parser and canonical form for policy and transport. Dispatch only the prepared route. Bind the network address, HTTP authority and TLS identity to it. Reject conflicting authority in the backend. Disable transport-level redirect following. Return a resolved redirect request without forwarding credentials. The proxy checks its effective host before returning it. Following it is a new operation subject to current policy. The harness owns redirect behavior and credential handling.
+
+### Check each sandbox destination through a proxy <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/proxy_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/egress.{type Reply, type Transport, create_proxy, run_request}
+import dream_agent/error.{type AgentError}
+import dream_agent/sandbox.{type Scope}
+import dream_errors.{type Error}
+
+pub fn proxy_request(
+  scope: Scope,
+  hosts: List(String),
+  transport: Transport(request, route, output),
+  request: request,
+) -> Result(Reply(request, output), Error(AgentError)) {
+  let proxy = create_proxy(scope, domains: hosts, transport:)
+  run_request(proxy, request)
+}
+```
+
 ### Attach a remote workspace to a run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/remote_session.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

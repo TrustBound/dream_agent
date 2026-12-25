@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Check the effective host and redirects of run-scoped sandbox proxy requests.
+
 - Race independently admitted model calls while preserving the first output and losing charge evidence.
 
 - Run lifecycle checks under an application deadline with an interruptible worker.
