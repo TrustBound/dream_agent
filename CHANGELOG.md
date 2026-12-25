@@ -12,6 +12,8 @@
 
 ### Added
 
+- Exercise lease renewal with a parked lead and a warm child during drain. Verify rollback, recovery and per-run crash accounting.
+
 - Hibernate a dedicated waiting worker with `run_idle_worker`. Select an agent override or use the explicit runtime idle policy. Refresh the retained session on wake and fence the final park.
 
 - Save an approval once or request a standing rule. Migration 63 records the authorized scope, grantor and argument pattern. Recheck current authority and effective arguments under lock before reuse.
