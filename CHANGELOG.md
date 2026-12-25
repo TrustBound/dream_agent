@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Stop active batch workers that trap linked exits when the coordinator detects caller loss.
+
 - Restore section navigation and the Getting started link in the generated guides.
 
 ### Added
