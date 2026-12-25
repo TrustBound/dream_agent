@@ -15,13 +15,13 @@ import dream_agent/error.{
 import dream_agent/execution.{
   type Acceptance, type ActionBinding, type InputKey, type InputSource,
   type RecordedInput, type ReturnWhen, type Run, type RunAudience,
-  type RunRequest, type RunStore, type Submission, Acceptance, ActionBinding,
-  ExistingSession, FinishedStep, InputKey, InputSource, NewSession, OnFinish,
-  OnPauseOrFinish, PerSourceOrder, ReaderId, RecordedInput, Run, RunAudience,
-  RunStore, SharedOrder, StartCommand, StartedStep, Submission, add_action,
-  add_parts, create_continuation, create_request, create_run, run_next_step,
-  set_budget, set_goal, set_input, set_limits, set_readers, set_session,
-  set_session_order, set_source,
+  type RunRequest, type RunStore, type Speaker, type Submission, Acceptance,
+  ActionBinding, ActiveSession, ExistingSession, FinishedStep, InputKey,
+  InputSource, NewSession, OnFinish, OnPauseOrFinish, PerSourceOrder, ReaderId,
+  RecordedInput, Run, RunAudience, RunStore, SharedOrder, Speaker, StartCommand,
+  StartedStep, Submission, add_action, add_parts, create_continuation,
+  create_request, create_run, run_next_step, set_budget, set_goal, set_input,
+  set_limits, set_readers, set_session, set_session_order, set_source, start_run,
 }
 import dream_agent/goal.{
   Achieved, Assessment, EvidenceRef, GoalRef, NotAssessed, PartiallyAchieved,
@@ -54,6 +54,7 @@ import dream_agent/replay.{
   WorkflowInvocation,
 }
 import snippets/recover_branch.{recover_branch}
+import snippets/session_input.{session_input}
 
 import dream_agent/tool.{get_definition, set_strict_input}
 import dream_errors.{type Error}
@@ -91,6 +92,168 @@ type Transcript {
 
 pub fn tests() -> TestSuite {
   describe("Managed run commands", [
+    it(
+      "resolve a text input at submission under the persisted session order",
+      fn() {
+        // Arrange
+        let request = active_request() |> set_session(SessionId(max))
+        let store =
+          speaker_store(Speaker(
+            caller(),
+            SessionId(max),
+            PerSourceOrder,
+            binding(),
+            text_definition(pin().version),
+          ))
+
+        // Act
+        let actual = create_run(request, store, by: caller())
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(Run(..manual(), order: PerSourceOrder)))
+        |> or_fail_with("Expected the current speaker and original input order")
+      },
+    ),
+    it(
+      "return the first acceptance without consulting a replacement speaker",
+      fn() {
+        // Arrange
+        let request = active_request() |> set_source(key().source)
+        let store = with_receipt(accepted())
+
+        // Act
+        let actual = start_run(request, store, by: caller())
+
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(automatic().id))
+        |> or_fail_with(
+          "Expected the original acceptance before speaker lookup",
+        )
+      },
+    ),
+    it("require a session adapter before resolving a fresh speaker", fn() {
+      // Arrange
+      let request = active_request()
+
+      // Act
+      let actual = create_run(request, commands(manual()), by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem_without_run(HistoryDenied("Session lookup unavailable"))),
+      )
+      |> or_fail_with("Expected a missing session lookup to fail closed")
+    }),
+    it("reject a speaker lookup supplied for a different caller", fn() {
+      // Arrange
+      let store =
+        speaker_store(Speaker(
+          recipient(),
+          SessionId(max),
+          PerSourceOrder,
+          binding(),
+          text_definition(pin().version),
+        ))
+
+      // Act
+      let actual = create_run(active_request(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with("Expected an exact caller match")
+    }),
+    it("reject changing the order of an existing active session", fn() {
+      // Arrange
+      let request = active_request() |> set_session_order(SharedOrder)
+      let store =
+        speaker_store(Speaker(
+          caller(),
+          SessionId(max),
+          PerSourceOrder,
+          binding(),
+          text_definition(pin().version),
+        ))
+
+      // Act
+      let actual = create_run(request, store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RunChanged)))
+      |> or_fail_with("Expected the stored session order")
+    }),
+    it("surface revocation before speaker selection", fn() {
+      // Arrange
+      let refusal = problem_without_run(HistoryDenied("revoked"))
+      let store =
+        RunStore(
+          ..commands(manual()),
+          speaker: Some(fn(_, _, _) { Error(refusal) }),
+        )
+
+      // Act
+      let actual = create_run(active_request(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(refusal))
+      |> or_fail_with("Expected the original access failure")
+    }),
+    it("reject a stale speaker definition before submitting the input", fn() {
+      // Arrange
+      let store =
+        speaker_store(Speaker(
+          caller(),
+          SessionId(max),
+          PerSourceOrder,
+          binding(),
+          text_definition(DefinitionVersion("old")),
+        ))
+
+      // Act
+      let actual = create_run(active_request(), store, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(DefinitionUnavailable)))
+      |> or_fail_with("Expected a stale codec or version to prevent acceptance")
+    }),
+    it("refuse a changed session after the active lookup", fn() {
+      // Arrange
+      let store =
+        speaker_store(Speaker(
+          caller(),
+          SessionId(max),
+          PerSourceOrder,
+          binding(),
+          text_definition(pin().version),
+        ))
+      let changed =
+        RunStore(..store, accept: fn(_, _) { Error(problem(RunChanged)) })
+
+      // Act
+      let actual = create_run(active_request(), changed, by: caller())
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with(
+        "Expected a handoff at acceptance to invalidate the selection",
+      )
+    }),
+
     it(
       "retain the original tool receipt and nested source positions across gaps",
       fn() {
@@ -2773,6 +2936,7 @@ fn commands(snapshot: Run) -> RunStore(Run, String, String, String) {
   RunStore(
     store: snapshot,
     registry:,
+    speaker: None,
     recording: recording,
     receipt: fn(_, _, _) { Ok(None) },
     inherited: fn(_, _, _) {
@@ -2925,6 +3089,7 @@ fn number_commands() -> RunStore(Run, Nil, Int, Int) {
   RunStore(
     store: manual(),
     registry:,
+    speaker: None,
     recording: fn(_, _, _) { panic as "Unexpected stored input" },
     receipt: fn(_, _, _) { panic as "Unexpected redelivery" },
     inherited: fn(_, _, _) { Ok([]) },
@@ -3072,6 +3237,7 @@ fn fork_store(
   RunStore(
     ..commands(snapshot),
     registry:,
+    speaker: None,
     recording: fn(_, _, person) {
       use plan <- try(recover_branch(
         history,
@@ -3084,4 +3250,36 @@ fn fork_store(
     },
     accept: accept_continuation,
   )
+}
+
+fn active_request() -> RunRequest(String, String, String) {
+  session_input(SessionId(max), "hello")
+  |> set_limits(create_limits() |> set_max_turns(10))
+  |> set_budget(create_budget(RequestCap(4)))
+}
+
+fn speaker_store(
+  speaker: Speaker(String, String, String),
+) -> RunStore(Run, String, String, String) {
+  RunStore(
+    ..commands(Run(..manual(), order: PerSourceOrder)),
+    speaker: Some(fn(_, _, _) { Ok(speaker) }),
+    accept: accept_speaker,
+  )
+}
+
+fn accept_speaker(
+  snapshot: Run,
+  submission: Submission(String, String, String),
+) -> Result(Run, Error(AgentError)) {
+  let actual = #(submission.target, submission.command, submission.version)
+  let expected = #(
+    ActiveSession(SessionId(max), PerSourceOrder),
+    StartCommand(binding(), "hello", caller()),
+    pin().version,
+  )
+  case actual == expected {
+    True -> Ok(snapshot)
+    False -> Error(problem(OwnershipLost))
+  }
 }

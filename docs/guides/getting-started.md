@@ -3566,11 +3566,29 @@ A request draft becomes ready only with a correctly typed input. Use `set_input`
 
 Use the same `RunStore` for automatic and manual commands. Supply the trusted registry and a scoped adapter. Resolve all inherited budgets for the current principal and selected pin. In the acceptance transaction recheck authority and the exact registered definition and input codec, enforce the session target, persist the input, bindings and driver, and schedule only automatic work. A new session uses shared order when omitted. An existing session keeps its stored order. Reject an explicit mismatch before writing.
 
-For a fresh follow-up, use `set_input` and `set_session`. Append to the selected history. To continue from the effective input at an existing session or fork, call `create_continuation` with its typed binding. The store's `recording` callback resolves the session and checks current access to the original sources before reading content. Return a `RecordedInput` with its key in this session, stored order, pinned input and registered definition. Return an error for unavailable or removed input. The command checks the tenant, session, order, binding and codec. A later active version cannot reinterpret the recorded value.
+To send new text to the speaker active at submission, use `create_session_request`. The draft holds only the session. Authenticate the caller, resolve a prior delivery first and return its original authorized receipt even after a handoff. For fresh input the store resolves the speaker and order under current authority.
+
+### Send new text to the active session agent <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/session_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/execution.{type RunRequest, create_session_request, set_input}
+import dream_agent/identity.{type SessionId}
+
+pub fn session_input(
+  session: SessionId,
+  text: String,
+) -> RunRequest(services, String, String) {
+  create_session_request(session:) |> set_input(text)
+}
+```
+
+Update `RunStore` constructors to supply `speaker: None` when the adapter has no session lookup, or `Some(resolve)` to enable it. The callback receives the store, session and authenticated principal. Return `Speaker` with that caller, session, stored order, exact registered text agent and definition. Recheck `ActiveSession` against the current speaker, version, caller and order under the acceptance lock. Reject a changed selection. A request never grants access. Use migration 48 for the PostgreSQL lookup. Keep the source and item UUID mapping stable for each trusted source namespace and item ID across restarts.
+
+For a fresh follow-up to an explicitly chosen agent, use `set_input` and `set_session`. Append to the selected history. To continue from the effective input at an existing session or fork, call `create_continuation` with its typed binding. The store's `recording` callback resolves the session and checks current access to the original sources before reading content. Return a `RecordedInput` with its key in this session, stored order, pinned input and registered definition. Return an error for unavailable or removed input. The command checks the tenant, session, order, binding and codec. A later active version cannot reinterpret the recorded value.
 
 Use `set_source` for a delivery with a stable identity. The trusted adapter assigns an identity for unkeyed input. A new session first needs its own ID. For a redelivery, supply that session and the same `InputSource`. For a distinct request, supply a distinct identity, even if the text is identical. Keep the identity of this delivery in `Submission.source` and the earlier input it continues in `Submission.previous`. Neither replaces an intended action reference.
 
-Implement the store's `receipt` callback with a lookup by organization, session, source and source ID. Check current authority, the authenticated sender and the delivery record before returning its original `Acceptance`. Use `Ok(None)` only for a new delivery. An authorized repeat can follow the original run through later transitions and handoffs. A changed agent, driver, goal, action list or incompatible order cannot take that receipt. Replaying an acceptance never gives permission to dispatch again.
+Implement the store's `receipt` callback with a lookup by organization, session, source and source ID. Check current authority, the authenticated sender and the delivery record before returning its original `Acceptance`. Use `Ok(None)` only for a new delivery. An authorized repeat can follow the original run through later transitions and handoffs. A changed explicit agent, driver, goal, action list or incompatible order cannot take that receipt. Replaying an acceptance never gives permission to dispatch again.
 
 At commit, serialize acceptance for the key. Recheck the current audience, source identity, effective input, pin and order under lock. Resolve a competing delivery to the original acceptance. Preserve earlier history, attribute each new input to the authenticated caller and link the accepted key to its initial snapshot and subsequent processing result. Input order is independent of the outbound feed. The store supplies the transaction and persistence.
 

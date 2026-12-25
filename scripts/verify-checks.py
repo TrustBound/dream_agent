@@ -76,6 +76,10 @@ def main():
                           'get_checked_plan(create_state(definition, input: "test", reference: "turn"))',
                           ["Type mismatch", "CheckedTurn", "State"],
                           "import dream_agent/turn.{create_state, get_checked_plan}")
+        expect_type_error(copy, "a number submitted to the active text speaker",
+                          'execution.set_input(execution.create_session_request(session: SessionId(nil)), 42)',
+                          ["Type mismatch", "String", "Int"],
+                          "import dream_agent/identity.{SessionId}")
         expect_type_error(copy, "a run version used as a decision version",
                           'Decision(DecisionId(nil), RunVersion(nil), "red", None, None, "view")',
                           ["Type mismatch", "DecisionVersion", "RunVersion"],

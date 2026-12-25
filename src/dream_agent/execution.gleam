@@ -1,7 +1,7 @@
 //// Typed inputs to managed execution. Constructing a command grants no
 //// authority. The runtime must resolve the current binding and check the principal before dispatch.
 
-import dream_access.{type Principal}
+import dream_access.{type AgentRef, type Principal}
 import dream_agent/action.{type ActionRef}
 import dream_agent/agent.{type AgentBinding, get_agent_ref}
 import dream_agent/config.{
@@ -69,20 +69,23 @@ pub type SessionTarget {
   NewSession(order: SessionOrder)
   /// If supplied, check the expectation against the stored order.
   ExistingSession(id: SessionId, expected: Option(SessionOrder))
+  /// Compare the active agent and order again under the acceptance lock.
+  ActiveSession(id: SessionId, order: SessionOrder)
 }
 
 /// A typed agent without the required input.
 pub opaque type RequestDraft(services, input, output) {
   /// The definition determines the only input type accepted here.
   RequestDraft(agent: AgentBinding(services, input, output))
+  /// Resolve a fresh text input only after checking for prior acceptance.
+  SessionDraft(session: SessionId)
 }
 
 /// A ready request, independent of how the caller intends to drive it.
 pub opaque type RunRequest(services, input, output) {
   /// Preserve the action and attachment order supplied by the caller.
   RunRequest(
-    agent: AgentBinding(services, input, output),
-    input: InputSelection(input),
+    input: InputSelection(services, input, output),
     controls: Controls,
     source: Option(InputSource),
     order: Option(SessionOrder),
@@ -164,13 +167,31 @@ pub type RecordedInput(input, output) {
   )
 }
 
-type InputSelection(input) {
-  Supplied(value: input, target: Option(SessionId))
-  Continued(session: SessionId)
+/// A scoped active binding supplied by an authorized session adapter.
+pub type Speaker(services, input, output) {
+  /// Return the caller, exact session and persisted order with the agent.
+  Speaker(
+    by: Principal,
+    session: SessionId,
+    order: SessionOrder,
+    agent: AgentBinding(services, input, output),
+    definition: Definition(input, output),
+  )
 }
 
-type SelectedInput(input) {
+type InputSelection(services, input, output) {
+  Supplied(
+    agent: AgentBinding(services, input, output),
+    value: input,
+    target: Option(SessionId),
+  )
+  Continued(agent: AgentBinding(services, input, output), session: SessionId)
+  ActiveInput(session: SessionId, value: input)
+}
+
+type SelectedInput(services, input, output) {
   SelectedInput(
+    agent: AgentBinding(services, input, output),
     value: input,
     pin: Pin,
     target: SessionTarget,
@@ -207,11 +228,18 @@ pub type RunStore(store, services, input, output) {
   /// Await observes durable transitions from acceptance, even across hosts.
   /// Recording checks the current audience before it returns stored input.
   /// Receipt checks current access before revealing a prior acceptance.
+  /// Speaker resolves a currently authorized text binding on fresh inputs.
+  /// For ActiveSession, accept must verify the active reference, pin, caller
+  /// and stored order again under lock before creating work.
   /// Under lock, accept must repeat those checks, compare the original
   /// source, pin, value and order, and resolve concurrent redelivery once.
   RunStore(
     store: store,
     registry: Registry(services),
+    speaker: Option(
+      fn(store, SessionId, Principal) ->
+        Result(Speaker(services, input, output), Error(AgentError)),
+    ),
     recording: fn(store, SessionId, Principal) ->
       Result(RecordedInput(input, output), Error(AgentError)),
     receipt: fn(store, InputKey, Principal) ->
@@ -305,6 +333,28 @@ pub fn create_request(
   RequestDraft(agent)
 }
 
+/// Follow the active text agent at submission. A recognized redelivery
+/// retains the original run even if the session has since changed agents.
+///
+/// ### Send new text to the active session agent <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/session_input.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/execution.{type RunRequest, create_session_request, set_input}
+/// import dream_agent/identity.{type SessionId}
+///
+/// pub fn session_input(
+///   session: SessionId,
+///   text: String,
+/// ) -> RunRequest(services, String, String) {
+///   create_session_request(session:) |> set_input(text)
+/// }
+/// ```
+pub fn create_session_request(
+  session session: SessionId,
+) -> RequestDraft(services, String, String) {
+  SessionDraft(session)
+}
+
 /// Supply the required input, including plain text for a text agent.
 ///
 /// ### Supply the required input and run settings <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/ready_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
@@ -332,7 +382,10 @@ pub fn set_input(
   draft: RequestDraft(services, input, output),
   value: input,
 ) -> RunRequest(services, input, output) {
-  build_request(draft.agent, Supplied(value, None))
+  case draft {
+    RequestDraft(agent) -> build_request(Supplied(agent, value, None))
+    SessionDraft(session) -> build_request(ActiveInput(session, value))
+  }
 }
 
 /// Identify the people who will receive shared output. Keep the authenticated
@@ -396,7 +449,7 @@ pub fn create_continuation(
   session: SessionId,
   agent agent: AgentBinding(services, input, output),
 ) -> RunRequest(services, input, output) {
-  build_request(agent, Continued(session))
+  build_request(Continued(agent, session))
 }
 
 /// Identify this delivery separately from the input it may continue.
@@ -468,10 +521,7 @@ pub fn set_session(
   request: RunRequest(services, input, output),
   session: SessionId,
 ) -> RunRequest(services, input, output) {
-  let selection = case request.input {
-    Supplied(value, _) -> Supplied(value, Some(session))
-    Continued(_) -> Continued(session)
-  }
+  let selection = set_target(request.input, session)
   RunRequest(..request, input: selection)
 }
 
@@ -1112,21 +1162,9 @@ fn is_member(reader: ReaderId, organization: String) -> Bool {
 }
 
 fn build_request(
-  agent: AgentBinding(services, input, output),
-  selection: InputSelection(input),
+  selection: InputSelection(services, input, output),
 ) -> RunRequest(services, input, output) {
-  RunRequest(
-    agent,
-    selection,
-    create_controls(),
-    None,
-    None,
-    None,
-    [],
-    [],
-    None,
-    [],
-  )
+  RunRequest(selection, create_controls(), None, None, None, [], [], None, [])
 }
 
 fn require_output(run: Run) -> Result(Output, Error(AgentError)) {
@@ -1184,10 +1222,12 @@ fn create_edit_error(
   )
 }
 
-fn get_session(input: InputSelection(value)) -> Option(SessionId) {
+fn get_session(
+  input: InputSelection(services, value, output),
+) -> Option(SessionId) {
   case input {
-    Supplied(_, target) -> target
-    Continued(session) -> Some(session)
+    Supplied(_, _, target) -> target
+    Continued(_, session) | ActiveInput(session, _) -> Some(session)
   }
 }
 
@@ -1233,6 +1273,7 @@ fn validate_delivery(
 ) -> Result(Option(Run), Error(AgentError)) {
   use actions <- try(try_map(reverse(request.actions), build_binding))
   let run = receipt.initial
+  let expected_agent = get_original_agent(request.input, run)
   let actual = #(
     receipt.key,
     receipt.person,
@@ -1248,7 +1289,7 @@ fn validate_delivery(
     person.id,
     person.organization,
     driver,
-    get_agent_ref(request.agent),
+    expected_agent,
     request.goal,
     actions,
     RunAudience(get_identity(person), request.readers),
@@ -1264,34 +1305,119 @@ fn validate_delivery(
   }
 }
 
-fn load_selection(
-  request: RunRequest(services, input, output),
-  commands: RunStore(store, services, input, output),
-  person: Principal,
-) -> Result(SelectedInput(input), Error(AgentError)) {
-  case request.input {
-    Supplied(value, target) ->
-      find_input(value, target, request, commands.registry)
-    Continued(session) -> load_recording(session, commands, request, person)
+fn set_target(
+  selection: InputSelection(services, input, output),
+  session: SessionId,
+) -> InputSelection(services, input, output) {
+  case selection {
+    Supplied(agent, value, _) -> Supplied(agent, value, Some(session))
+    Continued(agent, _) -> Continued(agent, session)
+    ActiveInput(_, value) -> ActiveInput(session, value)
+  }
+}
+
+fn get_original_agent(
+  selection: InputSelection(services, input, output),
+  run: Run,
+) -> AgentRef {
+  case selection {
+    Supplied(agent, _, _) | Continued(agent, _) -> get_agent_ref(agent)
+    ActiveInput(_, _) -> run.pin.agent
   }
 }
 
 fn find_input(
+  agent: AgentBinding(services, input, output),
   value: input,
-  session: Option(SessionId),
-  request: RunRequest(services, input, output),
+  target: SessionTarget,
   registry: Registry(services),
-) -> Result(SelectedInput(input), Error(AgentError)) {
-  use pin <- try(find_active_pin(get_agent_ref(request.agent), registry))
-  Ok(SelectedInput(value, pin, create_target(session, request.order), None))
+) -> Result(SelectedInput(services, input, output), Error(AgentError)) {
+  use pin <- try(find_active_pin(get_agent_ref(agent), registry))
+  Ok(SelectedInput(agent, value, pin, target, None))
+}
+
+fn load_selection(
+  request: RunRequest(services, input, output),
+  commands: RunStore(store, services, input, output),
+  person: Principal,
+) -> Result(SelectedInput(services, input, output), Error(AgentError)) {
+  case request.input {
+    Supplied(agent, value, target) ->
+      find_input(
+        agent,
+        value,
+        create_target(target, request.order),
+        commands.registry,
+      )
+    Continued(agent, session) ->
+      load_recording(agent, session, commands, request, person)
+    ActiveInput(session, value) ->
+      load_speaker(session, value, commands, request.order, person)
+  }
+}
+
+fn load_speaker(
+  session: SessionId,
+  value: input,
+  commands: RunStore(store, services, input, output),
+  expected: Option(SessionOrder),
+  person: Principal,
+) -> Result(SelectedInput(services, input, output), Error(AgentError)) {
+  case commands.speaker {
+    None ->
+      Error(
+        agent_error_to_dream_error(AgentError(
+          None,
+          None,
+          HistoryDenied("Session lookup unavailable"),
+        )),
+      )
+    Some(resolve) -> {
+      use speaker <- try(resolve(commands.store, session, person))
+      validate_speaker(speaker, value, commands.registry, #(
+        person,
+        session,
+        unwrap(expected, speaker.order),
+      ))
+    }
+  }
+}
+
+fn validate_speaker(
+  speaker: Speaker(services, input, output),
+  value: input,
+  registry: Registry(services),
+  expected: #(Principal, SessionId, SessionOrder),
+) -> Result(SelectedInput(services, input, output), Error(AgentError)) {
+  case #(speaker.by, speaker.session, speaker.order) == expected {
+    False ->
+      Error(agent_error_to_dream_error(AgentError(None, None, RunChanged)))
+    True -> {
+      use pin <- try(find_active_pin(get_agent_ref(speaker.agent), registry))
+      use Nil <- try(require_definition(
+        pin,
+        registry,
+        of: speaker.agent,
+        definition: speaker.definition,
+      ))
+      Ok(SelectedInput(
+        speaker.agent,
+        value,
+        pin,
+        ActiveSession(speaker.session, speaker.order),
+        None,
+      ))
+    }
+  }
 }
 
 fn load_recording(
+  agent: AgentBinding(services, input, output),
   session: SessionId,
   commands: RunStore(store, services, input, output),
   request: RunRequest(services, input, output),
   person: Principal,
-) -> Result(SelectedInput(input), Error(AgentError)) {
+) -> Result(SelectedInput(services, input, output), Error(AgentError)) {
   use recorded <- try(commands.recording(commands.store, session, person))
   let expected = #(
     person.organization,
@@ -1304,7 +1430,7 @@ fn load_recording(
     recorded.order,
   )
   case actual == expected {
-    True -> deserialize_recording(recorded, commands.registry, request.agent)
+    True -> deserialize_recording(recorded, commands.registry, agent)
     False ->
       Error(agent_error_to_dream_error(AgentError(None, None, RunChanged)))
   }
@@ -1314,7 +1440,7 @@ fn deserialize_recording(
   recorded: RecordedInput(input, output),
   registry: Registry(services),
   agent: AgentBinding(services, input, output),
-) -> Result(SelectedInput(input), Error(AgentError)) {
+) -> Result(SelectedInput(services, input, output), Error(AgentError)) {
   use value <- try(deserialize_input(
     recorded.value,
     registry,
@@ -1322,6 +1448,7 @@ fn deserialize_recording(
     definition: recorded.definition,
   ))
   Ok(SelectedInput(
+    agent,
     value,
     recorded.value.pin,
     ExistingSession(recorded.key.session, Some(recorded.order)),
@@ -1360,7 +1487,7 @@ fn submit(
   use controls <- try(require_controls(request.controls, registry, inherited:))
   let submission =
     Submission(
-      StartCommand(request.agent, selection.value, person),
+      StartCommand(selection.agent, selection.value, person),
       pin.version,
       driver,
       selection.target,
@@ -1443,7 +1570,7 @@ fn match_target(run: Run, target: SessionTarget) -> Bool {
   case target {
     NewSession(order) -> run.order == order
     ExistingSession(id, None) -> run.session_id == id
-    ExistingSession(id, Some(order)) ->
+    ExistingSession(id, Some(order)) | ActiveSession(id, order) ->
       #(run.session_id, run.order) == #(id, order)
   }
 }
