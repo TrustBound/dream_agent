@@ -1548,6 +1548,80 @@ def check_browser_workers(psql, env, support):
     print("Verified the authenticated sign-in and granted scope set before storage")
 
 
+def check_control_driver(psql, env, support):
+    options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    begin = support + """
+        BEGIN;
+        SET LOCAL ROLE fixture_writer;
+        DO $$ BEGIN PERFORM agent_use_organization('red'); END $$;
+    """
+    lock = """
+        DO $$ BEGIN
+            PERFORM FROM agent_run_trees WHERE root_run_id=pg_temp.id(30000) FOR UPDATE;
+        END $$;
+        SELECT run_version,coalesce(outcome->>'status',status) FROM agent_runs
+          WHERE id=pg_temp.id(30000) AND session_id=pg_temp.id(30001)
+            AND agent_ref=pg_temp.id(30003) AND definition_version='v1'
+            AND started_by='lee' AND driver='automatic' FOR UPDATE;
+    """
+
+    def expect(actual, expected):
+        if actual != expected:
+            raise SystemExit(f"Run control expected {expected!r}, got {actual!r}")
+
+    def exercise(db, vm, scenario, version, event, detail):
+        expect(vm.stdout.readline().strip(), "scenario")
+        expect(read_session(db, begin + "SELECT 'started';"), "started")
+        expect(read_session(vm, scenario), "allow")
+        expect(read_session(vm, "recorded"), "lock")
+        current, status = read_session(db, lock).split("|")
+        expect(read_session(vm, current), "status")
+        command = read_session(vm, status)
+        if scenario == "stale":
+            expect(command, "rollback")
+            expect(read_session(db, "ROLLBACK; SELECT 'unchanged';"), "unchanged")
+            return
+        expect(command, f"save {current}")
+        saved = read_session(db, f"""
+            WITH change AS (
+              SELECT ROW('red',pg_temp.id(30000),'{current}','{scenario}',
+                pg_temp.id({detail}))::agent_control_request AS request
+            )
+            SELECT (agent_control_run(request,ROW(pg_current_xact_id(),
+              ROW('red','lee',NULL,'{{}}')::agent_respondent,request,'allow',pg_temp.id(30091)),
+              pg_temp.id(30080),2,pg_temp.id({version}),pg_temp.id({event}))).run_version
+            FROM change;
+        """)
+        expect(read_session(vm, saved), "commit")
+        expect(read_session(db, "COMMIT; SELECT 'committed';"), "committed")
+        expect(read_session(vm, "committed"), "applied")
+
+    for case in [("cancel", 30101, 30102, 30090), ("stale", None, None, None),
+                 ("resume", 30103, 30104, 30092)]:
+        with subprocess.Popen(psql, **options) as db, subprocess.Popen(
+            ["gleam", "run", "-m", "control_fixture"], cwd=ROOT, **options
+        ) as vm:
+            try:
+                exercise(db, vm, *case)
+                expect(vm.wait(), 0)
+            finally:
+                if vm.poll() is None:
+                    vm.kill()
+                db.stdin.close()
+        expect(db.returncode, 0)
+    subprocess.run(psql, text=True, env=env, check=True, input=begin + """
+        SELECT pg_temp.verify((SELECT status='ready' AND outcome IS NULL
+          AND run_version=pg_temp.id(30103) FROM agent_runs WHERE id=pg_temp.id(30000))
+          AND (SELECT count(*)=4 FROM agent_run_controls WHERE run_id=pg_temp.id(30000))
+          AND (SELECT count(*)=2 FROM agent_audit WHERE run_id=pg_temp.id(30000)
+            AND actor='lee' AND (id,event) IN ((pg_temp.id(30102),'run.cancel'),
+                                               (pg_temp.id(30104),'run.resume'))),
+          'cancel and resume without a stale write or automatic dispatch');
+        COMMIT;
+    """)
+    print("Verified run control across fresh VMs with stale snapshot rejection and durable audit")
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1613,6 +1687,7 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_process_recovery.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_stand_in_grants.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_run_control.sql").read_text())
+    check_control_driver(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_session_order.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_live_evaluation.sql").read_text())
     check_publication_race(psql, env, support)
