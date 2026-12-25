@@ -1245,6 +1245,37 @@ pub fn provider_activity(
 }
 ```
 
+Use `run_traced_activity` in place of `run_with_activity` for a model or tool operation with an explicit parent trace. Supply `TraceModel(model)` or `TraceTool(name, call_id)` from the authorized dispatch. Pass the resulting context to any helper. Registration precedes the span. A refused registration starts neither the span nor the callback. The runtime filters configured secrets before the exporter applies its own filter. The span receives operational labels only, even with checked content enabled. The call ID stays in the local registry.
+
+### Trace a live model or tool operation <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/traced_activity.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{type Run}
+import dream_agent/runtime.{
+  type Runtime, type TracedActivity, run_traced_activity,
+}
+import dream_agent/trace.{type Trace}
+import dream_errors.{type Error}
+
+pub fn traced_activity(
+  run: Run,
+  runtime: Runtime(services),
+  parent: Trace(handle),
+  activity: TracedActivity,
+  work: fn(Trace(handle)) -> Result(value, Error(AgentError)),
+) -> Result(value, Error(AgentError)) {
+  run_traced_activity(
+    run,
+    runtime,
+    path: "lead/helper",
+    doing: activity,
+    parent: parent,
+    during: work,
+  )
+}
+```
+
 Leave the scope when the worker parks or finishes. Waiting for a provider while still running is visible. A parked run has no live worker and remains available through authorized durable lookup. Returning, raising an exception or losing the process removes the observation. Use a fresh scope when work resumes.
 
 For inspection, supply a `LiveAccess` with a transaction handle, a loader for the authenticated operator and the audit writer. The loader must resolve the current identity, delegation and rules for this request. Never use roles remembered at login as current authority. Dream Agent checks `Operate`, preserves denials and review requirements and records the decision before reading process measurements. Commit that record before exposing any rows.

@@ -24,6 +24,8 @@ import dream_agent/outcome.{
   RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed, WaitingForTask,
 }
 import dream_agent/protection.{type Secrets, remove_secrets}
+import dream_agent/provider.{type Model, Model}
+import dream_agent/trace.{type Trace, ModelCall, ToolExecution, run_span}
 import dream_errors.{type Error, get_cause}
 import dream_uuid.{type Uuid}
 import gleam/dict.{type Dict, new as empty_dict, upsert}
@@ -50,7 +52,7 @@ import gleam/otp/supervision.{
   type ChildSpecification, type Restart, ChildSpecification, Permanent,
   Supervisor, Worker,
 }
-import gleam/result.{map_error, try}
+import gleam/result.{flatten, map_error, try}
 import gleam/time/duration.{type Duration, compare}
 import gleam/time/timestamp.{type Timestamp, difference, system_time}
 
@@ -108,6 +110,14 @@ pub opaque type Runtime(services) {
     scope: Name(Nil),
     group: Reference,
   )
+}
+
+/// One trusted description drives both the live registry and the span.
+pub type TracedActivity {
+  /// Only the provider and model identifiers are observed.
+  TraceModel(model: Model)
+  /// Keep the call reference local to the registry.
+  TraceTool(name: String, call_id: String)
 }
 
 /// Current local worker activity, separate from the durable run status.
@@ -424,6 +434,54 @@ pub fn stop_runtime(
   runtime: Runtime(services),
 ) -> Result(Nil, Error(AgentError)) {
   stop_root(runtime.root) |> map_error(handle_stop_failure)
+}
+
+/// Register live activity and open a child span for the same operation.
+/// Pass approved operational names. Keep call IDs, arguments, replies and
+/// errors out of telemetry. Propagate the nested trace explicitly.
+///
+/// ### Trace a live model or tool operation <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/traced_activity.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{type Run}
+/// import dream_agent/runtime.{
+///   type Runtime, type TracedActivity, run_traced_activity,
+/// }
+/// import dream_agent/trace.{type Trace}
+/// import dream_errors.{type Error}
+///
+/// pub fn traced_activity(
+///   run: Run,
+///   runtime: Runtime(services),
+///   parent: Trace(handle),
+///   activity: TracedActivity,
+///   work: fn(Trace(handle)) -> Result(value, Error(AgentError)),
+/// ) -> Result(value, Error(AgentError)) {
+///   run_traced_activity(
+///     run,
+///     runtime,
+///     path: "lead/helper",
+///     doing: activity,
+///     parent: parent,
+///     during: work,
+///   )
+/// }
+/// ```
+pub fn run_traced_activity(
+  run: Run,
+  runtime: Runtime(services),
+  path path: String,
+  doing doing: TracedActivity,
+  parent parent: Trace(handle),
+  during work: fn(Trace(handle)) -> Result(value, Error(AgentError)),
+) -> Result(value, Error(AgentError)) {
+  let #(activity, operation) =
+    describe_activity(doing, get_secrets(runtime.registry))
+  run_with_activity(run, runtime, path: path, doing: activity, during: fn() {
+    run_span(parent, operation, content: None, work: work)
+  })
+  |> flatten
 }
 
 /// Report the calling worker while it performs the supplied work.
@@ -992,3 +1050,22 @@ fn get_local_members(scope: Name(Nil), group: Reference) -> List(Pid)
 
 @external(erlang, "dream_agent_scope_ffi", "stop_root")
 fn stop_root(root: Pid) -> Result(Nil, Dynamic)
+
+fn describe_activity(doing: TracedActivity, secrets: Secrets) {
+  case doing {
+    TraceModel(model) -> #(
+      CallingModel(model.provider, model.id),
+      ModelCall(
+        Model(
+          ..model,
+          provider: remove_secrets(model.provider, secrets),
+          id: remove_secrets(model.id, secrets),
+        ),
+      ),
+    )
+    TraceTool(name, call_id) -> #(
+      RunningTool(name, call_id),
+      ToolExecution(remove_secrets(name, secrets)),
+    )
+  }
+}
