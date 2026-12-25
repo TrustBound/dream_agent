@@ -14,6 +14,9 @@ import dream_agent/failure.{
   ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/internal/agent/callback.{run_guarded}
+import dream_agent/internal/mcp/challenge.{
+  type Entry, Encoded, Parameters, parse_headers,
+}
 import dream_agent/internal/mcp/json_rpc.{parse_document}
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{type Error}
@@ -23,7 +26,7 @@ import gleam/dict.{type Dict, get, has_key, insert, new}
 import gleam/dynamic/decode.{
   type Decoder, bool, field, list, map, optional_field, run, string, success,
 }
-import gleam/list.{contains, try_fold}
+import gleam/list.{contains, map as map_list, try_fold}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error, replace_error, try}
 import gleam/set.{type Set}
@@ -157,6 +160,15 @@ pub type SignInAdapter(proof, receipt) {
   )
 }
 
+/// A private WWW-Authenticate challenge. Scheme and parameter names are
+/// lowercased. Values retain their original case and decoded quoted text.
+pub type Challenge {
+  /// Inspect resource_metadata and scope on the selected challenge only.
+  Challenge(scheme: String, parameters: Dict(String, String))
+  /// Preserve an opaque token68 value, including any padding.
+  TokenChallenge(scheme: String, token: String)
+}
+
 /// Fetch metadata through the harness's trusted transport. Supply approved
 /// endpoints and transport policy through services. Send no user credentials.
 pub type Discovery(services) {
@@ -184,6 +196,41 @@ type ServerDocument {
 type Answer {
   Granted(AuthorizationCode)
   Refused
+}
+
+/// Parse the WWW-Authenticate field values in received order. Supply a safe
+/// configured server label for errors. No challenge grants network access.
+/// Keep these values out of logs, events and model input.
+///
+/// ### Read all authentication challenges on a private connection <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_challenges.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/oauth.{type Challenge, parse_challenges}
+/// import dream_errors.{type Error}
+///
+/// pub fn read_challenges(
+///   headers: List(String),
+///   server: String,
+/// ) -> Result(List(Challenge), Error(AgentError)) {
+///   parse_challenges(headers, server:)
+/// }
+/// ```
+pub fn parse_challenges(
+  headers: List(String),
+  server server: String,
+) -> Result(List(Challenge), Error(AgentError)) {
+  case parse_headers(headers) {
+    Ok(entries) -> Ok(map_list(entries, entry_to_challenge))
+    Error(reason) ->
+      Error(
+        agent_error_to_dream_error(AgentError(
+          None,
+          None,
+          McpFailed(server, reason),
+        )),
+      )
+  }
 }
 
 /// Check both metadata documents against a trusted sign-in binding.
@@ -420,6 +467,13 @@ pub fn handle_callback(
         #(adapter, permit, code),
         AuthorizationExchangeCrashed,
       )
+  }
+}
+
+fn entry_to_challenge(entry: Entry) -> Challenge {
+  case entry {
+    Parameters(name, fields) -> Challenge(name, fields)
+    Encoded(name, token) -> TokenChallenge(name, token)
   }
 }
 

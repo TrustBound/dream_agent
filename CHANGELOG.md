@@ -10,6 +10,8 @@
 
 ### Added
 
+- Parse MCP authentication challenges with `dream_agent/oauth.parse_challenges`, preserving scheme-specific metadata and scope.
+
 - Verify the sign-in binding, authenticated browser session and private state before consumption with `validate_browser_state`.
 
 - Bind protected MCP POSTs to the exact connection and authenticated grant with `run_authorized_post`.

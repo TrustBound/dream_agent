@@ -4650,6 +4650,23 @@ Close the session on disconnect. Pending callers observe `ConnectionLost` throug
 
 ## Discover the MCP protocol
 
+On an HTTP 401, pass all WWW-Authenticate field values to `parse_challenges` in wire order. Choose the applicable challenge in the trusted transport and keep its `resource_metadata` and `scope` together. A metadata URL is untrusted input. Check destination and redirect policy before reading it. Do not log challenge values or pass them to the model.
+
+### Read all authentication challenges on a private connection <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_challenges.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/oauth.{type Challenge, parse_challenges}
+import dream_errors.{type Error}
+
+pub fn read_challenges(
+  headers: List(String),
+  server: String,
+) -> Result(List(Challenge), Error(AgentError)) {
+  parse_challenges(headers, server:)
+}
+```
+
 Use `load_sign_in` when your transport returns JSON metadata. Supply the intended binding independently. The resource reader resolves the challenge through trusted services. Only a matching resource that lists the selected issuer can trigger the server reader. The reader receives the selected issuer from your binding. Discovery checks the returned issuer and token endpoint before producing a pending sign-in.
 
 Authorize destinations and redirects in the transport, check media types and validate endpoint safety. Do not send bearer credentials to either metadata reader. Check authorization capabilities and the browser destination before redirecting. Keep transport errors free of private data.

@@ -42,6 +42,10 @@ pub type SandboxFailure {
 
 /// Private MCP evidence. Remote messages and data may contain secrets.
 pub type McpFailure {
+  /// Invalid HTTP authentication challenge.
+  InvalidChallenge
+  /// Repeated HTTP authentication parameter.
+  RepeatedChallengeParameter
   /// The authenticated browser session changed.
   BrowserSessionChanged
   /// The returned browser state does not match.

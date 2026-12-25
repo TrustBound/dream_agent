@@ -11,18 +11,19 @@ import dream_agent/failure.{
   DestinationNotWritten, DiscoveryConflict, DuplicateAgentName,
   DuplicateProvider, DuplicateReviewSchedule, ExposedProbe, FolderNotRead,
   FutureMigration, HiddenProbe, InactivePolicy, InterfaceUnavailable,
-  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidCopyCommand,
-  InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
-  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidPacket,
-  InvalidReadCapacity, InvalidRecentCount, InvalidRegistryShutdown,
-  InvalidRemoteValue, InvalidRequest, InvalidRestartCount, InvalidRestartPeriod,
-  InvalidTokenMeasurement, InvalidTokenThreshold, MissingBrowserState,
-  MissingExecution, MissingRemoteReply, OperationDenied, OperationFailed,
-  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
-  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
-  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
-  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
-  RepeatedAuthorizationParameter, RepeatedMember, ResourceDiscoveryCrashed,
+  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidChallenge,
+  InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
+  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
+  InvalidPacket, InvalidReadCapacity, InvalidRecentCount,
+  InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
+  InvalidRestartCount, InvalidRestartPeriod, InvalidTokenMeasurement,
+  InvalidTokenThreshold, MissingBrowserState, MissingExecution,
+  MissingRemoteReply, OperationDenied, OperationFailed, Overloaded,
+  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
+  RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure, RemoteFailure,
+  RemoteJobChanged, RemoteProtocolFailure, RemoteRestrictionsChanged,
+  RemoteScopeChanged, RemoteSetupFailed, RepeatedAuthorizationParameter,
+  RepeatedChallengeParameter, RepeatedMember, ResourceDiscoveryCrashed,
   ReusedRequest, SandboxInterrupted, SandboxMismatch, ScriptExhausted,
   ScriptStopped, ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed,
   StateMismatch, TaskChanged, TimestampInUse, UnexpectedRemoteReply,
@@ -138,6 +139,10 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("The authenticated browser session changed", error)
     McpFailed(_, BrowserStateChanged) ->
       Invalid("The returned browser state does not match", error)
+    McpFailed(_, InvalidChallenge) ->
+      Invalid("Invalid HTTP authentication challenge", error)
+    McpFailed(_, RepeatedChallengeParameter) ->
+      Invalid("Repeated HTTP authentication parameter", error)
     McpFailed(_, MissingBrowserState) ->
       Invalid("Missing authorization state", error)
     McpFailed(_, InvalidAuthorizationResponse) ->

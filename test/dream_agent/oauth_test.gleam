@@ -7,15 +7,15 @@ import dream_agent/failure.{
   AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, BrowserSessionChanged, BrowserStateChanged,
   ConnectionLost, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
-  InvalidDocument, InvalidPacket, MissingBrowserState,
-  RepeatedAuthorizationParameter, RepeatedMember, ResourceDiscoveryCrashed,
-  ServerDiscoveryCrashed, StateConsumptionCrashed,
+  InvalidChallenge, InvalidDocument, InvalidPacket, MissingBrowserState,
+  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
+  ResourceDiscoveryCrashed, ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/oauth.{
   type AuthorizationCode, type Binding, type BrowserState, type Issuer,
   type Metadata, type Resource, AuthorizationCode, Binding, BrowserSessionId,
-  BrowserState, Callback, ClientId, Discovery, Issuer, Metadata, Resource,
-  SignInAdapter, SignInId, StoredState,
+  BrowserState, Callback, Challenge, ClientId, Discovery, Issuer, Metadata,
+  Resource, SignInAdapter, SignInId, StoredState, TokenChallenge,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{Failed, Invalid}
@@ -23,11 +23,13 @@ import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{namespace_url, nil}
+import gleam/dict.{from_list}
 import gleam/dynamic/decode.{DecodeError}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/option.{type Option, None, Some}
 import snippets/browser_state.{check_browser}
 import snippets/oauth_binding.{check_discovery, check_return}
+import snippets/oauth_challenges.{read_challenges}
 import snippets/oauth_discovery.{discover_sign_in}
 import snippets/oauth_return.{finish_sign_in}
 
@@ -49,6 +51,402 @@ type Behavior {
 
 pub fn tests() -> TestSuite {
   describe("MCP sign-in", [
+    it("keep absent authentication fields distinct from malformed input", fn() {
+      // Arrange
+      let headers: List(String) = []
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([]))
+      |> or_fail_with(
+        "Expected to keep absent authentication fields distinct from malformed input",
+      )
+    }),
+    it("preserve all schemes and bind each scope to its own location", fn() {
+      // Arrange
+      let headers: List(String) = [
+        "Basic realm=\"users\", Bearer resource_metadata=\"https://Tools.test/a,b\", Scope=\"read Write\"",
+        "DPoP resource_metadata=\"https://second.test\", scope=x",
+      ]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          Challenge("basic", from_list([#("realm", "users")])),
+          Challenge(
+            "bearer",
+            from_list([
+              #("resource_metadata", "https://Tools.test/a,b"),
+              #("scope", "read Write"),
+            ]),
+          ),
+          Challenge(
+            "dpop",
+            from_list([
+              #("resource_metadata", "https://second.test"),
+              #("scope", "x"),
+            ]),
+          ),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to preserve all schemes and bind each scope to its own location",
+      )
+    }),
+    it(
+      "preserve a quoted comma and escaped quote without creating another challenge",
+      fn() {
+        // Arrange
+        let headers: List(String) = [
+          "Bearer realm=\"one, \\\"two\\\" and \\\\path \", scope=\"a,b\"",
+        ]
+        // Act
+        let actual = read_challenges(headers, "catalog")
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok([
+            Challenge(
+              "bearer",
+              from_list([
+                #("realm", "one, \"two\" and \\path "),
+                #("scope", "a,b"),
+              ]),
+            ),
+          ]),
+        )
+        |> or_fail_with(
+          "Expected to preserve a quoted comma and escaped quote without creating another challenge",
+        )
+      },
+    ),
+    it("keep token padding and a bare challenge", fn() {
+      // Arrange
+      let headers: List(String) = [" Negotiate aZ0-._~+/==, Bearer, Basic abc "]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          TokenChallenge("negotiate", "aZ0-._~+/=="),
+          Challenge("bearer", from_list([])),
+          TokenChallenge("basic", "abc"),
+        ]),
+      )
+      |> or_fail_with("Expected to keep token padding and a bare challenge")
+    }),
+    it("join field lines without losing parameters", fn() {
+      // Arrange
+      let headers: List(String) = [
+        "bEaReR  Scope = abc ",
+        " Realm\t=\t\"Å\tB\", , Basic realm=\"\"",
+      ]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          Challenge(
+            "bearer",
+            from_list([#("scope", "abc"), #("realm", "Å\tB")]),
+          ),
+          Challenge("basic", from_list([#("realm", "")])),
+        ]),
+      )
+      |> or_fail_with("Expected to join field lines without losing parameters")
+    }),
+    it("preserve quoted whitespace at the end of a field", fn() {
+      // Arrange
+      let headers: List(String) = ["Bearer scope=\"  two  \"  "]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([Challenge("bearer", from_list([#("scope", "  two  ")]))]))
+      |> or_fail_with(
+        "Expected to preserve quoted whitespace at the end of a field",
+      )
+    }),
+    it("keep extension token punctuation", fn() {
+      // Arrange
+      let headers: List(String) = ["Foo a=9!#$%&'*+-.^_`|~"]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([Challenge("foo", from_list([#("a", "9!#$%&'*+-.^_`|~")]))]),
+      )
+      |> or_fail_with("Expected to keep extension token punctuation")
+    }),
+    it("reject repeated case variants in the same challenge", fn() {
+      // Arrange
+      let headers: List(String) = ["Bearer scope=alpha, SCOPE=beta"]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Repeated HTTP authentication parameter",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", RepeatedChallengeParameter),
+          ),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject repeated case variants in the same challenge",
+      )
+    }),
+    it("reject repeated metadata across field lines", fn() {
+      // Arrange
+      let headers: List(String) = [
+        "Bearer resource_metadata=\"private\"",
+        "Resource_Metadata=\"other\"",
+      ]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Repeated HTTP authentication parameter",
+          AgentError(
+            None,
+            None,
+            McpFailed("catalog", RepeatedChallengeParameter),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected to reject repeated metadata across field lines")
+    }),
+    it("reject a parameter without a scheme", fn() {
+      // Arrange
+      let headers: List(String) = ["realm=other"]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject a parameter without a scheme")
+    }),
+    it("reject a parameter after token credentials", fn() {
+      // Arrange
+      let headers: List(String) = ["Basic abc==, realm=other"]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject a parameter after token credentials")
+    }),
+    it("reject a missing parameter value", fn() {
+      // Arrange
+      let headers: List(String) = ["Bearer realm=test,scope="]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject a missing parameter value")
+    }),
+    it("reject an invalid scheme", fn() {
+      // Arrange
+      let headers: List(String) = ["@realm"]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject an invalid scheme")
+    }),
+    it("reject a tab in place of required scheme space", fn() {
+      // Arrange
+      let headers: List(String) = ["Bearer\trealm=x"]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject a tab in place of required scheme space",
+      )
+    }),
+    it("reject an invalid first parameter", fn() {
+      // Arrange
+      let headers: List(String) = ["Bearer @=value"]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject an invalid first parameter")
+    }),
+    it("reject an invalid continuation", fn() {
+      // Arrange
+      let headers: List(String) = ["Bearer realm=x, scope=a:b"]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject an invalid continuation")
+    }),
+    it("reject an unterminated quote", fn() {
+      // Arrange
+      let headers: List(String) = ["Bearer realm=\"private"]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject an unterminated quote")
+    }),
+    it("reject text after a quoted value", fn() {
+      // Arrange
+      let headers: List(String) = ["Bearer realm=\"a\"b"]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject text after a quoted value")
+    }),
+    it("reject a quote inside a token", fn() {
+      // Arrange
+      let headers: List(String) = ["Bearer realm=a\"b\""]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject a quote inside a token")
+    }),
+    it("reject a control in quoted text", fn() {
+      // Arrange
+      let headers: List(String) = ["Bearer realm=\"a\rb\""]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject a control in quoted text")
+    }),
+    it("reject an escaped newline", fn() {
+      // Arrange
+      let headers: List(String) = ["Bearer realm=\"a\\\nb\""]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject an escaped newline")
+    }),
+    it("reject ambiguous token padding", fn() {
+      // Arrange
+      let headers: List(String) = ["Negotiate x==x"]
+      // Act
+      let actual = read_challenges(headers, "catalog")
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid HTTP authentication challenge",
+          AgentError(None, None, McpFailed("catalog", InvalidChallenge)),
+        )),
+      )
+      |> or_fail_with("Expected to reject ambiguous token padding")
+    }),
+
     it("verify the original browser session and exact decoded secret", fn() {
       // Arrange
       let original =
