@@ -8,6 +8,8 @@
 
 ### Added
 
+- Install migration 55 to start a writer revision once from admitted feedback. Grant trusted writers select and insert on `agent_writer_revisions`.
+
 - Recover accepted drafts, pending feedback and admitted feedback from ordered rounds with `get_review_progress`.
 
 - Use `save_review_feedback` to route rejected review rounds through a trusted session adapter and validate the committed receipt.
