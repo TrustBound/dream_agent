@@ -5724,6 +5724,40 @@ After migration 62, call `agent_stop_required_group` in the same transaction tha
 
 The database checks recorded identities and versions. Only the trusted adapter can interpret private outcomes. Any failed control or journal write rolls back the whole transaction. A finished group prevents further admissions. After a lost acknowledgement, read its result and cancellation history under current authority before issuing another command. A cancellation cannot reverse work at a destination.
 
+### Drive a required group through the scheduler <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/drive_research.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentBinding}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/subagent.{type Parent}
+import dream_agent/workflow.{
+  type GroupStop, type RequiredGroup, type Workflow, run_required_group,
+}
+import dream_errors.{type Error}
+
+pub fn drive_research(
+  flow: Workflow(services),
+  researcher: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+  questions: List(input),
+  stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  run_required_group(
+    flow,
+    key: "research",
+    agent: researcher,
+    definition:,
+    inputs: questions,
+    stop:,
+  )
+}
+```
+
+Call `run_required_group` for repeated invocations of the same pinned agent when every result is required. It verifies all recorded results before scheduling. A known failure goes straight to the stop writer. Only unfinished positions reach the scheduler. After the join, the reader checks fresh access, prior receipts and child identities before reporting ordered outputs or requesting a stop. A still incomplete journal yields `RequiredPending`.
+
+The scheduler may have handed out work before another child failed. Check the group under the tree lock in each admission and continuation. Fence the group in the same transaction that saves a failure. The stop writer reconciles this fence and must recognize an existing committed stop. A scheduler or store error leaves progress uncertain. Recover from the journal under current authority.
+
 ### Recover every branch outcome <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/research_reports.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

@@ -96,6 +96,7 @@ import gleam/time/timestamp.{from_unix_seconds}
 import snippets/adapter.{adapter}
 import snippets/advance_stage.{advance_stage}
 import snippets/draw_agent.{draw_agent}
+import snippets/drive_research.{drive_research}
 import snippets/order_form.{order_form}
 import snippets/registered.{text_definition}
 import snippets/registered_workflow.{register_report, run_report}
@@ -2354,6 +2355,202 @@ pub fn tests() -> TestSuite {
         |> or_fail_with(
           "Expected the operation to preserve an exact child error and its completed sibling when rebuilding",
         )
+      },
+    ),
+    it("close a failed group before offering any work to the scheduler", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let stored = history([failed, Unstarted])
+      let events = new_subject()
+      let flow =
+        Workflow(..script(stored, stored, events), schedule: fn(_, _) { panic })
+      let stop = fn(parent, change) {
+        send(events, Stopped(parent, change))
+        Ok(Nil)
+      }
+      // Act
+      let actual =
+        observe(
+          drive_research(flow, binding(), definition(), ["same", "same"], stop),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(RequiredFailed([#(RunId(namespace_oid), failure())], [])), [
+          Loaded(stored.plan),
+          Stopped(parent(), GroupStop(stored.plan, [RunId(namespace_oid)], [])),
+        ]),
+      )
+      |> or_fail_with("Expected a recorded failure to fence unstarted work")
+    }),
+    it("return a completed required group without another admission", fn() {
+      // Arrange
+      let stored =
+        history([answer(RunId(nil), "a"), answer(RunId(namespace_oid), "b")])
+      let flow = replay(stored)
+      // Act
+      let actual =
+        drive_research(
+          flow,
+          binding(),
+          definition(),
+          ["same", "same"],
+          unexpected_stop,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RequiredComplete(["a", "b"])))
+      |> or_fail_with("Recovery must retain the original output order")
+    }),
+    it(
+      "continue only the outstanding child and read its committed result",
+      fn() {
+        // Arrange
+        let prior = answer(RunId(nil), "a")
+        let before = history([prior, Started(RunId(namespace_oid))])
+        let after = history([prior, answer(RunId(namespace_oid), "answer")])
+        let events = new_subject()
+        let flow = script(before, after, events)
+        let call =
+          Continue(
+            before.plan.step,
+            Parallel(1),
+            StoredInput(child_pin(), encode("same")),
+            RunId(namespace_oid),
+          )
+        // Act
+        let actual =
+          observe(
+            drive_research(
+              flow,
+              binding(),
+              definition(),
+              ["same", "same"],
+              unexpected_stop,
+            ),
+            events,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(Ok(RequiredComplete(["a", "answer"])), [
+            Loaded(before.plan),
+            Ran(call),
+            Saved(call, report(RunId(namespace_oid), "answer")),
+            Loaded(after.plan),
+          ]),
+        )
+        |> or_fail_with("Only the original second child should be scheduled")
+      },
+    ),
+    it(
+      "reconcile a failure discovered at join with the still active sibling",
+      fn() {
+        // Arrange
+        let first = Started(RunId(nil))
+        let before = history([first, Unstarted])
+        let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+        let after = history([first, failed])
+        let events = new_subject()
+        let flow = script(before, after, events)
+        let joined = Workflow(..flow, schedule: fn(_, _) { Ok(Nil) })
+        let stop = fn(parent, request) {
+          send(events, Stopped(parent, request))
+          Ok(Nil)
+        }
+        // Act
+        let actual =
+          observe(
+            drive_research(
+              joined,
+              binding(),
+              definition(),
+              ["same", "same"],
+              stop,
+            ),
+            events,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(
+            Ok(
+              RequiredFailed([#(RunId(namespace_oid), failure())], [RunId(nil)]),
+            ),
+            [
+              Loaded(before.plan),
+              Loaded(after.plan),
+              Stopped(
+                parent(),
+                GroupStop(after.plan, [RunId(namespace_oid)], [RunId(nil)]),
+              ),
+            ],
+          ),
+        )
+        |> or_fail_with(
+          "A newly recorded failure must reach the trusted stop writer",
+        )
+      },
+    ),
+    it(
+      "reject an altered completed result before requesting cancellation",
+      fn() {
+        // Arrange
+        let before = history([answer(RunId(nil), "a"), Unstarted])
+        let after =
+          history([
+            answer(RunId(nil), "changed"),
+            Recorded(RunId(namespace_oid), Available(Error(failure()))),
+          ])
+        let flow = script(before, after, new_subject())
+        // Act
+        let actual =
+          drive_research(
+            flow,
+            binding(),
+            definition(),
+            ["same", "same"],
+            unexpected_stop,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(WorkflowChanged("research"))))
+        |> or_fail_with("A changed receipt invalidates the entire observation")
+      },
+    ),
+    it(
+      "propagate scheduling uncertainty without another dispatch or stop",
+      fn() {
+        // Arrange
+        let stored = history([Unstarted, Unstarted])
+        let events = new_subject()
+        let flow =
+          Workflow(..script(stored, stored, events), schedule: fn(_, _) {
+            Error(failure())
+          })
+        // Act
+        let actual =
+          observe(
+            drive_research(
+              flow,
+              binding(),
+              definition(),
+              ["same", "same"],
+              unexpected_stop,
+            ),
+            events,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(Error(failure()), [Loaded(stored.plan)]))
+        |> or_fail_with("A scheduling error is not a committed branch failure")
       },
     ),
     it("stop only the running siblings of a recorded failure", fn() {

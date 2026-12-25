@@ -15,6 +15,7 @@
 - Check the exact live owner grant through `run_stand_in` before applying a managed operation.
 
 - Recover failed required branches with `stop_failed_group` and pass the exact plan and sibling identities to the trusted cancellation transaction.
+- Drive a required group with `run_required_group`. Check recorded failures before scheduling, then revalidate the journal after the join.
 
 - Recover evidence of an unconfirmed claim with `load_claim_receipt` without releasing capacity or dispatching work.
 

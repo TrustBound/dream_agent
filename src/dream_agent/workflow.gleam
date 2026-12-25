@@ -1043,6 +1043,69 @@ pub fn stop_failed_group(
   apply_group_stop(status, flow.parent, plan, stop)
 }
 
+/// Schedule unfinished siblings only after validating every recorded
+/// result. A failure before or after scheduling invokes the trusted stop
+/// writer. The runner must fence admission atomically when saving the
+/// first failure. Treat a scheduler error as uncertain progress.
+///
+/// ### Drive a required group through the scheduler <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/drive_research.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{type Parent}
+/// import dream_agent/workflow.{
+///   type GroupStop, type RequiredGroup, type Workflow, run_required_group,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn drive_research(
+///   flow: Workflow(services),
+///   researcher: AgentBinding(services, input, output),
+///   definition: Definition(input, output),
+///   questions: List(input),
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(RequiredGroup(output), Error(AgentError)) {
+///   run_required_group(
+///     flow,
+///     key: "research",
+///     agent: researcher,
+///     definition:,
+///     inputs: questions,
+///     stop:,
+///   )
+/// }
+/// ```
+pub fn run_required_group(
+  flow: Workflow(services),
+  key key: String,
+  agent binding: AgentBinding(services, input, output),
+  definition definition: Definition(input, output),
+  inputs values: List(input),
+  stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  let target = Target(binding, definition)
+  use plan <- try(create_plan(
+    flow,
+    key,
+    target,
+    index_map(values, create_argument),
+  ))
+  use before <- try(load_progress(flow, plan))
+  use pending <- try(build_pending(flow, plan, before))
+  use status <- try(build_required_result(before, plan, target))
+  use joined <- try(run_required_jobs(
+    status,
+    flow,
+    plan,
+    target,
+    before,
+    pending,
+  ))
+  apply_group_stop(joined, flow.parent, plan, stop)
+}
+
 /// Run or recover one named review. Use a distinct journal key per round.
 /// The loader verifies the writer, session and draft against the original
 /// stage under current permissions. Supply the deterministic acceptance
@@ -1212,6 +1275,31 @@ fn load_required_result(
 ) -> Result(RequiredGroup(output), Error(AgentError)) {
   use states <- try(load_progress(flow, plan))
   use _validated <- try(build_pending(flow, plan, states))
+  build_required_result(states, plan, target)
+}
+
+fn run_required_jobs(
+  status: RequiredGroup(output),
+  flow: Workflow(services),
+  plan: Plan,
+  target: Target(services, input, output),
+  before: List(Progress),
+  pending: Pending,
+) -> Result(RequiredGroup(output), Error(AgentError)) {
+  case status {
+    RequiredPending -> {
+      use after <- try(run_remaining(flow, plan, before, pending.jobs))
+      build_required_result(after, plan, target)
+    }
+    _ -> Ok(status)
+  }
+}
+
+fn build_required_result(
+  states: List(Progress),
+  plan: Plan,
+  target: Target(services, input, output),
+) -> Result(RequiredGroup(output), Error(AgentError)) {
   let initial = RequiredState(plan.step, target, [], [], [], False)
   use state <- try(try_fold(states, initial, add_required))
   Ok(get_required_result(state))
