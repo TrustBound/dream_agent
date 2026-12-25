@@ -12,6 +12,8 @@
 
 ### Added
 
+- Create a stand-in actor per run. Record owner consent and withdrawal through a trusted writer. Check the committed change against the authenticated owner, agent reference, grant ID and requested expiry.
+
 - Read authorized message events with `load_message` and `load_messages`. Preserve the accepted event when its private body is removed.
 
 - Verify journal, dispatch, helper creation, finalization and release through the public step driver while another server takes ownership.

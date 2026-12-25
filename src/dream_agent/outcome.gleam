@@ -233,6 +233,8 @@ pub type Reason {
   CrashThresholdReached(count: Int)
   /// Run ownership changed.
   OwnershipLost
+  /// The delegated owner, grant or committed change differs.
+  StandInChanged
   /// No supervisor is registered for this name on this node.
   RuntimeNotFound
   /// Keep the original OTP failure for diagnostics.

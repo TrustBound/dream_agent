@@ -1,14 +1,14 @@
 //// Verify startup, isolation and recovery through the public runtime API.
 
 import dream_access.{
-  type Principal, Actor, Allow, ForPerson, Principal, add_approval, allow, ask,
-  create_agent_ref, permission, role, rules,
+  type Principal, Actor, Allow, ForPerson, GrantId, Principal, StandingInFor,
+  add_approval, allow, ask, create_agent_ref, permission, role, rules,
 }
 import dream_agent/access.{Operate}
 import dream_agent/agent.{type AgentBinding, agent, create_binding, model}
 import dream_agent/authorization.{
-  type ManagedAuthority, AccessDenied, Applied, Current, Inactive,
-  ReviewRequired,
+  type ManagedAuthority, type StandInKey, AccessDenied, Applied, Current,
+  Inactive, ReviewRequired, StandInKey,
 }
 import dream_agent/config.{
   type Pin, type Registry, type StoredOutput, Pin, StoredOutput, add_agent,
@@ -32,20 +32,21 @@ import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
   type Reason, Automatic, Completed, ConfigInvalid, Finished, IsolationFailed,
   OwnershipLost, ProviderTurn, RunFinished, Running, RuntimeNotFound,
-  RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, TextOutput,
-  WaitingForTask,
+  RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, StandInChanged,
+  TextOutput, WaitingForTask,
 }
 import dream_agent/protection.{add_text, create_secrets}
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/runtime.{
   type Activity, type DrainStore, type IdleDriver, type Isolation,
   type LiveAccess, type RegistryShutdown, type RestartPolicy, type Runtime,
-  type RuntimeConfig, type RuntimeName, type WaitingWorker, ApplyingFunction,
-  CallingModel, DrainAuthority, DrainReceipt, DrainStore, Idle, IdleDriver,
-  IgnoreTimer, Isolated, KeepWarmFor, LiveAccess, LiveMetrics, MetricTimer,
-  ParkImmediately, ParkWorker, Reactivated, RegistryShutdown, RestartPolicy,
-  RunningTool, RuntimeConfig, StayWarm, StillWaiting, TraceModel, TraceTool,
-  Unsafe, WaitingFor, WaitingWorker, WorkerReplaced, run_with_activity,
+  type RuntimeConfig, type RuntimeName, type StandInChange, type WaitingWorker,
+  ApplyingFunction, CallingModel, DrainAuthority, DrainReceipt, DrainStore, Idle,
+  IdleDriver, IgnoreTimer, Isolated, IssueStandIn, KeepWarmFor, LiveAccess,
+  LiveMetrics, MetricTimer, ParkImmediately, ParkWorker, Reactivated,
+  RegistryShutdown, RestartPolicy, RunningTool, RuntimeConfig, StandInWriter,
+  StayWarm, StillWaiting, TraceModel, TraceTool, Unsafe, WaitingFor,
+  WaitingWorker, WithdrawStandIn, WorkerReplaced, run_with_activity,
 }
 import dream_agent/trace.{
   type SpanDescription, AgentRun, CheckedContent, Exporter, ModelCall,
@@ -93,6 +94,8 @@ import snippets/provider_activity.{provider_activity}
 import snippets/registered.{text_definition}
 import snippets/runtime_preflight.{runtime_preflight}
 import snippets/runtime_snapshot.{runtime_snapshot}
+import snippets/stand_in_actor.{identify_delegate}
+import snippets/stand_in_records.{grant_consent, withdraw_consent}
 import snippets/stop_selected.{stop_selected}
 import snippets/warm_worker.{wait_for_work}
 
@@ -117,6 +120,272 @@ type WarmEvent {
 
 pub fn tests() -> TestSuite {
   describe("Managed runtime", [
+    it("match the recorded grant when identifying a delegate", fn() {
+      // Arrange
+      let key = grant_key()
+      let owner = operator("lab")
+
+      // Act
+      let actual = identify_delegate(binding(), owner, key)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Actor(StandingInFor(owner, key.grant), [key.agent])))
+      |> or_fail_with("Expected to match the recorded grant")
+    }),
+    it("reject a foreign organization when identifying a delegate", fn() {
+      // Arrange
+      let key = grant_key()
+      let owner = operator("lab")
+
+      // Act
+      let actual =
+        identify_delegate(
+          binding(),
+          owner,
+          StandInKey(..key, organization: "other"),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInChanged)))
+      |> or_fail_with("Expected to reject a foreign organization")
+    }),
+    it("reject a different owner when identifying a delegate", fn() {
+      // Arrange
+      let key = grant_key()
+      let owner = operator("lab")
+
+      // Act
+      let actual =
+        identify_delegate(binding(), owner, StandInKey(..key, owner: "other"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInChanged)))
+      |> or_fail_with("Expected to reject a different owner")
+    }),
+    it("reject another agent when identifying a delegate", fn() {
+      // Arrange
+      let key = grant_key()
+      let owner = operator("lab")
+
+      // Act
+      let actual =
+        identify_delegate(
+          binding(),
+          owner,
+          StandInKey(..key, agent: create_agent_ref(max)),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInChanged)))
+      |> or_fail_with("Expected to reject another agent")
+    }),
+    it("save the exact agent, organization, owner and expiry", fn() {
+      // Arrange
+      let key = grant_key()
+      let expiry = system_time()
+      let requested = IssueStandIn(key, expiry)
+      let writer =
+        StandInWriter(#(requested, Ok(requested)), key.grant, record_consent)
+
+      // Act
+      let actual = grant_consent(binding(), writer, operator("lab"), expiry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(key))
+      |> or_fail_with(
+        "Expected to save the exact agent, organization, owner and expiry",
+      )
+    }),
+    it("reject a changed expiry", fn() {
+      // Arrange
+      let key = grant_key()
+      let expiry = system_time()
+      let requested = IssueStandIn(key, expiry)
+      let writer =
+        StandInWriter(
+          #(requested, Ok(IssueStandIn(key, advance(expiry, seconds(1))))),
+          key.grant,
+          record_consent,
+        )
+
+      // Act
+      let actual = grant_consent(binding(), writer, operator("lab"), expiry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInChanged)))
+      |> or_fail_with("Expected to reject a changed expiry")
+    }),
+    it("reject a substituted binding", fn() {
+      // Arrange
+      let key = grant_key()
+      let expiry = system_time()
+      let requested = IssueStandIn(key, expiry)
+      let writer =
+        StandInWriter(
+          #(
+            requested,
+            Ok(IssueStandIn(
+              StandInKey(..key, agent: create_agent_ref(max)),
+              expiry,
+            )),
+          ),
+          key.grant,
+          record_consent,
+        )
+
+      // Act
+      let actual = grant_consent(binding(), writer, operator("lab"), expiry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInChanged)))
+      |> or_fail_with("Expected to reject a substituted binding")
+    }),
+    it("propagate a refusal from the live store", fn() {
+      // Arrange
+      let key = grant_key()
+      let expiry = system_time()
+      let requested = IssueStandIn(key, expiry)
+      let writer =
+        StandInWriter(
+          #(requested, Error(problem(OwnershipLost))),
+          key.grant,
+          record_consent,
+        )
+
+      // Act
+      let actual = grant_consent(binding(), writer, operator("lab"), expiry)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with("Expected to propagate a refusal from the live store")
+    }),
+    it("withdraw the exact original grant", fn() {
+      // Arrange
+      let key = grant_key()
+      let requested = WithdrawStandIn(key)
+      let writer =
+        StandInWriter(#(requested, Ok(requested)), key.grant, record_consent)
+
+      // Act
+      let actual = withdraw_consent(key, writer, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Nil))
+      |> or_fail_with("Expected to withdraw the exact original grant")
+    }),
+    it("refuse a different grant identifier", fn() {
+      // Arrange
+      let key = grant_key()
+      let requested = WithdrawStandIn(key)
+      let writer =
+        StandInWriter(
+          #(requested, Error(problem(OwnershipLost))),
+          key.grant,
+          record_consent,
+        )
+
+      // Act
+      let actual =
+        withdraw_consent(
+          StandInKey(..key, grant: GrantId("other")),
+          writer,
+          operator("lab"),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInChanged)))
+      |> or_fail_with("Expected to refuse a different grant identifier")
+    }),
+    it("refuse a foreign owner", fn() {
+      // Arrange
+      let key = grant_key()
+      let requested = WithdrawStandIn(key)
+      let writer =
+        StandInWriter(
+          #(requested, Error(problem(OwnershipLost))),
+          key.grant,
+          record_consent,
+        )
+
+      // Act
+      let actual =
+        withdraw_consent(
+          StandInKey(..key, owner: "other"),
+          writer,
+          operator("lab"),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInChanged)))
+      |> or_fail_with("Expected to refuse a foreign owner")
+    }),
+    it("refuse withdrawal across organizations", fn() {
+      // Arrange
+      let key = grant_key()
+      let requested = WithdrawStandIn(key)
+      let writer =
+        StandInWriter(
+          #(requested, Error(problem(OwnershipLost))),
+          key.grant,
+          record_consent,
+        )
+
+      // Act
+      let actual =
+        withdraw_consent(
+          StandInKey(..key, organization: "other"),
+          writer,
+          operator("lab"),
+        )
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInChanged)))
+      |> or_fail_with("Expected to refuse withdrawal across organizations")
+    }),
+    it("reject a substituted withdrawal receipt", fn() {
+      // Arrange
+      let key = grant_key()
+      let requested = WithdrawStandIn(key)
+      let writer =
+        StandInWriter(
+          #(requested, Ok(WithdrawStandIn(StandInKey(..key, owner: "other")))),
+          key.grant,
+          record_consent,
+        )
+
+      // Act
+      let actual = withdraw_consent(key, writer, operator("lab"))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(StandInChanged)))
+      |> or_fail_with("Expected to reject a substituted withdrawal receipt")
+    }),
     it("hibernate and reactivate with only refreshed committed state", fn() {
       // Arrange
       let runtime = live_runtime()
@@ -2617,5 +2886,20 @@ fn refresh_worker(worker, state) {
     "saved" -> Ok(StillWaiting(worker, "retained"))
     "retained" -> Ok(Reactivated("refreshed"))
     _ -> Error(problem(OwnershipLost))
+  }
+}
+
+fn grant_key() -> StandInKey {
+  StandInKey("lab", GrantId("owner-consent"), "alex", create_agent_ref(nil))
+}
+
+fn record_consent(
+  store: #(StandInChange, Result(StandInChange, Error(AgentError))),
+  owner: Principal,
+  change: StandInChange,
+) -> Result(StandInChange, Error(AgentError)) {
+  case #(owner, change) == #(operator("lab"), store.0) {
+    True -> store.1
+    False -> Error(problem(OwnershipLost))
   }
 }
