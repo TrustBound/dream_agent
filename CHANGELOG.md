@@ -8,6 +8,7 @@
 
 ### Added
 
+- Resolve the active text agent at submission with `create_session_request`. Add the optional speaker callback to `RunStore` and handle the `ActiveSession` target.
 - Validate structured output with an explicit correction count, private field diagnostics and harness-approved feedback.
 - Install migration 48 to preserve the active session speaker during handoff and resolve it under current caller authority.
 - Install migration 47 and update dispatch writers together. Supply the original worker and generation on new dispatches and recheck ownership after child admission.
