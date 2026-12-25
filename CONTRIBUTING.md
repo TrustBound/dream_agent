@@ -4,6 +4,8 @@ Read [AGENTS.md](AGENTS.md) and [STANDARDS.md](STANDARDS.md) before changing cod
 
 ## Checks
 
+On Linux run `python3 scripts/check-bubblewrap.py` with bubblewrap, a C compiler and static libc installed. CI runs this check as an ordinary user. It mounts a synthetic workspace and a fixed probe, keeps settings read-only and checks the writable directory after both a normal exit and a deliberate failure. An unavailable host fails the check. This verifies host behavior only. The managed backend still needs a supervised process and cancellation handling.
+
 On macOS run `escript scripts/check-seatbelt.escript` to verify the host before working on the Seatbelt backend. The fixture copies synthetic files through an Erlang port, checks denied reads and writes and removes its workspace. It requires Apple’s private loader profile and sandbox-exec. An unsupported host fails this explicit check. Linux CI does not verify macOS isolation. This fixture does not run application commands.
 
 Install the versions in [CI](.github/workflows/ci.yml), Python with tomllib, Make and jq. Run `gleam deps download` and `make check`. The build treats warnings as errors, checks all source lines with Dream Test, verifies public examples and builds the documentation.

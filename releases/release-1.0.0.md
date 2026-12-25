@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Check bubblewrap workspace isolation and cleanup on Linux CI with a fixed fixture. The managed Linux backend is still in development.
+
 - Run one input through different registered agents with `run_required_agents`. Check each assignment on replay and recover outputs in branch order. Journal adapters must handle the new `Assigned` position.
 
 - Load authorized skill documents as ordered entries with source identity, metadata and scoped resources.
