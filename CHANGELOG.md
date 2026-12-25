@@ -12,6 +12,8 @@
 
 ### Added
 
+- Run one input through different registered agents with `run_required_agents`. Check each assignment on replay and recover outputs in branch order. Journal adapters must handle the new `Assigned` position.
+
 - Load authorized skill documents as ordered entries with source identity, metadata and scoped resources.
 
 - Require current, attributable policy evidence at dispatch in migration 75. Keep the original reviewer separate from the executing actor.
