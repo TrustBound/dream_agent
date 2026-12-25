@@ -5462,6 +5462,10 @@ The transaction preserves both sides of the transfer, the original reason refere
 
 ## Renew a tree lease
 
+Install migration 44 to claim a released or expired tree. Call `agent_claim_tree` with the organization, root run ID, server ID and explicit duration under authorized writer scope. It locks the tree before reading database time. A live lease blocks any new claim, including one by its owner (SQLSTATE `55000`). Only start work after commit. Pass the returned generation on all worker writes, including those of helpers.
+
+Each claim advances the generation even on the same server. At the maximum PostgreSQL `bigint` generation, a new claim fails with SQLSTATE `22003`. Roll back and surface the error. Never reset the counter or reuse an earlier generation. Keep business action references stable across takeovers.
+
 Apply migration 24. The trusted driver calls `agent_renew_tree` with the organization, root run ID, current server ID, ownership generation and an explicit duration. A parked lead and its active helpers share that one lease. Renewal keeps both the owner and the generation. It cannot claim a tree or wake the lead.
 
 Bind the duration as an exact PostgreSQL `numeric` count of elapsed microseconds. The count must be positive and whole, and the expiry must fit a finite PostgreSQL timestamp. Preserve the exact value through the driver. A floating-point conversion can lose microseconds before PostgreSQL sees the request. An invalid duration raises SQLSTATE `22023`.
