@@ -18,9 +18,14 @@ import dream_agent/message.{
   UserMessage,
 }
 import dream_agent/outcome.{AmbiguousToolCalls, HistoryDenied}
-import dream_agent/provider.{type ModelRequest, ModelRequest}
+import dream_agent/provider.{
+  type Admission, type AttemptResult, type ModelAttempt, type ModelEvent,
+  type ModelRequest, type Provider, ModelAttempt, ModelRequest, NotAdmitted,
+  run_attempt,
+}
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
+import gleam/erlang/process.{type Subject}
 import gleam/json.{type Json}
 import gleam/list.{
   all, append, filter, filter_map, flat_map, map, try_each, unique,
@@ -181,6 +186,74 @@ pub fn load_fallback_request(
       state: None,
     ),
   )
+}
+
+/// Dispatch a harness-selected fallback through normal provider admission.
+/// Supply a fresh attempt identity and destination settings. The harness
+/// reconciles prior exposure, selects the route and records the switch.
+/// Verify current authority and the exact request again during admission.
+/// A failed history read never enters the gate. Return the attempt outcome
+/// unchanged, including terminal failure or an uncertain finalization.
+///
+/// ### Admit a fallback with fresh provider input <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/fallback_dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AudienceAccess}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/history.{type Selection, run_fallback_attempt}
+/// import dream_agent/provider.{
+///   type Admission, type AttemptResult, type ModelAttempt, type ModelEvent,
+///   type Provider,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/erlang/process.{type Subject}
+///
+/// pub fn fallback_dispatch(
+///   destination: ModelAttempt,
+///   provider: Provider,
+///   admission: Admission(turn, budget),
+///   journal: journal,
+///   read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+///   audience: AudienceAccess,
+///   events: Subject(ModelEvent),
+/// ) -> AttemptResult(budget) {
+///   run_fallback_attempt(
+///     destination,
+///     provider,
+///     admission,
+///     journal:,
+///     read:,
+///     for: audience,
+///     events:,
+///   )
+/// }
+/// ```
+pub fn run_fallback_attempt(
+  destination: ModelAttempt,
+  provider: Provider,
+  admission: Admission(turn, budget),
+  journal journal: journal,
+  read read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+  for audience: AudienceAccess,
+  events events: Subject(ModelEvent),
+) -> AttemptResult(budget) {
+  let rebuilt =
+    load_fallback_request(
+      journal,
+      read,
+      for: audience,
+      destination: destination.request,
+    )
+  case rebuilt {
+    Error(reason) -> NotAdmitted(reason)
+    Ok(request) ->
+      run_attempt(
+        ModelAttempt(destination.id, request),
+        provider,
+        admission,
+        events:,
+      )
+  }
 }
 
 /// Return the surviving sourced entries for subsequent context operations.

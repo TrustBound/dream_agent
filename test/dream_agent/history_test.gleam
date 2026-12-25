@@ -756,6 +756,21 @@ pub fn authorized_turn(turn: Message) -> List(Message) {
   messages([entry])
 }
 
+pub fn fallback_journal() -> #(List(Entry), AudienceAccess) {
+  #(conversation(), audience([Some(reader())]))
+}
+
+pub fn read_for_audience(
+  entries: List(Entry),
+  access: AudienceAccess,
+) -> Result(Selection, Error(AgentError)) {
+  case access == SharedAccess(AllRows(author()), []) {
+    True ->
+      Ok(Selection(entries, from_list([source("secret"), ..public_sources()])))
+    False -> read_shared(entries, access)
+  }
+}
+
 fn author() -> Actor {
   Actor(ForPerson(Principal("a", "studio", ["author"])), [])
 }
@@ -808,17 +823,6 @@ fn public_sources() -> List(Source) {
 
 // Deliberately include hostile candidates to check the framework's own
 // source verification even if the integration supplies extra parts.
-fn read_for_audience(
-  entries: List(Entry),
-  access: AudienceAccess,
-) -> Result(Selection, Error(AgentError)) {
-  case access == SharedAccess(AllRows(author()), []) {
-    True ->
-      Ok(Selection(entries, from_list([source("secret"), ..public_sources()])))
-    False -> read_shared(entries, access)
-  }
-}
-
 fn read_shared(
   entries: List(Entry),
   access: AudienceAccess,
