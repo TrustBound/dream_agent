@@ -7949,3 +7949,9 @@ Commit the subscription before the first scan. Retain hints during discovery and
 Use migration 90 and `agent_claim_manual_step` inside the trusted advance transaction. Authenticate the caller, check current access, match the session, reconcile unfinished work and hold eligible capacity. Pass the current server and generation, the caller’s expected run version, a fresh version and the expected agent reference and definition version. Map a null result to `RunChanged`. Treat ownership loss separately. Journal admission and reserve any charges in that transaction. Wait for confirmed commit before dispatching the unit. Reconcile an uncertain commit before proceeding.
 
 An initial manual start consumes its own start wake. A decision wake closes the waiting step and leaves the manual run ready for the caller. Only a new explicit command admits another unit. Even a worker that still owns the tree cannot reuse the previous run version.
+
+## Recover queued session inputs
+
+Keep answer wakes bound to the waiting run and step. A committed answer may resume that run while ordinary starts remain pending at their original acceptance positions. Do not send the answer to the next queued request.
+
+After a handoff, reload the session’s active agent and stored order. For example, if one source owns positions 1 and 3 while another has already processed position 2 under per-source ordering, position 3 still waits for position 1. Redelivery of the first input returns its original acceptance. Processing history records 2, 1, 3 independently of the outbound feed.

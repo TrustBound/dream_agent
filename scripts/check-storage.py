@@ -2335,6 +2335,7 @@ def check_schema(psql, env, restart):
     check_delivery_order(psql, env, support)
     check_delivery_binding(psql, env, support)
     check_combined_feed(psql, env, support, restart)
+    execute(support + (ROOT / "test/sql/reload_pending_order.sql").read_text())
     check_message_caps(psql, env, support)
     check_subject_resolution(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_delivery_order.sql").read_text())
