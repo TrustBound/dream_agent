@@ -20,6 +20,8 @@
 
 - Recover evidence of an unconfirmed claim with `load_claim_receipt` without releasing capacity or dispatching work.
 
+- Transfer a reviewed decision through `save_reassignment` and verify the committed version without returning private details.
+
 - Narrow a skill’s tools to offered bindings by stable tool reference.
 
 - Read skill bodies and named resources from an authorized catalogue on every call.
