@@ -289,6 +289,24 @@ pub type ControlStore(transaction, caller) {
   )
 }
 
+/// A harness-owned transaction boundary and local worker signal.
+/// Keep the worker registry private and scoped to the owning runtime.
+pub type ControlDriver(transaction, caller) {
+  /// Execute the supplied function once under current authority.
+  /// Commit successful results, including review and denial records.
+  /// Return the function's own result only after commit. Roll back
+  /// errors. Report any uncertain commit as an error for reconciliation.
+  /// Signal only workers bound to the supplied organization, run and
+  /// old version. A signal must tolerate absent or already exited workers.
+  ControlDriver(
+    transact: fn(
+      fn(ControlStore(transaction, caller)) ->
+        Result(ManagedResult(Run), Error(AgentError)),
+    ) -> Result(ManagedResult(Run), Error(AgentError)),
+    interrupt: fn(String, RunId, RunVersion) -> Nil,
+  )
+}
+
 /// A new branch can change a displayed value but never an effect or approval.
 pub type StepEdit {
   /// Replace the user input at the cut.
@@ -1104,6 +1122,48 @@ pub fn apply_run_control(
     by: caller,
   ))
   handle_control(decision, store, change)
+}
+
+/// Execute a control transaction and signal the previous version only
+/// after an acknowledged cancellation. The driver owns signal delivery.
+/// A resumed run remains ready until a separate admission.
+///
+/// ### Interrupt a worker after cancellation commits <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/control_worker.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/authorization.{type ManagedResult}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{
+///   type ControlDriver, type Run, type RunControl, run_control,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn control_worker(
+///   run: Run,
+///   driver: ControlDriver(transaction, caller),
+///   by caller: caller,
+///   change change: RunControl,
+/// ) -> Result(ManagedResult(Run), Error(AgentError)) {
+///   run_control(run, driver, by: caller, change:)
+/// }
+/// ```
+pub fn run_control(
+  run: Run,
+  driver: ControlDriver(transaction, caller),
+  by caller: caller,
+  change change: RunControl,
+) -> Result(ManagedResult(Run), Error(AgentError)) {
+  use result <- try(
+    driver.transact(fn(store) {
+      apply_run_control(run, store, by: caller, change:)
+    }),
+  )
+  case change, result {
+    Cancel(_), Applied(_) ->
+      driver.interrupt(run.organization, run.id, run.version)
+    _, _ -> Nil
+  }
+  Ok(result)
 }
 
 /// Select an inclusive cut. Without an edit this creates a plain branch.

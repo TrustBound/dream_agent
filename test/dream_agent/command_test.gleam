@@ -24,10 +24,10 @@ import dream_agent/execution.{
   type Acceptance, type ActionBinding, type InputKey, type InputSource,
   type RecordedInput, type ReturnWhen, type Run, type RunAudience,
   type RunControl, type RunRequest, type RunStore, type Speaker, type Submission,
-  Acceptance, ActionBinding, ActiveSession, Cancel, ControlScope, ControlStore,
-  ExistingSession, FinishedStep, InputKey, InputSource, NewSession, OnFinish,
-  OnPauseOrFinish, PerSourceOrder, ReaderId, RecordedInput, Resume, Run,
-  RunAudience, RunStore, SharedOrder, Speaker, StartCommand, StartedStep,
+  Acceptance, ActionBinding, ActiveSession, Cancel, ControlDriver, ControlScope,
+  ControlStore, ExistingSession, FinishedStep, InputKey, InputSource, NewSession,
+  OnFinish, OnPauseOrFinish, PerSourceOrder, ReaderId, RecordedInput, Resume,
+  Run, RunAudience, RunStore, SharedOrder, Speaker, StartCommand, StartedStep,
   Submission, add_action, add_parts, create_continuation, create_request,
   create_run, run_next_step, set_budget, set_goal, set_input, set_limits,
   set_readers, set_session, set_session_order, set_source, start_run,
@@ -62,6 +62,7 @@ import dream_agent/replay.{
   Effect, MissingDefinition, PendingEffect, Removed, StageInvocation,
   WorkflowInvocation,
 }
+import snippets/control_worker.{control_worker}
 import snippets/recover_branch.{recover_branch}
 import snippets/run_control.{control_snapshot}
 import snippets/session_input.{session_input}
@@ -72,7 +73,7 @@ import dream_uuid.{max, namespace_dns, namespace_oid, namespace_url, nil}
 import gleam/dynamic/decode.{success}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/json.{UnexpectedEndOfInput, string}
-import gleam/option.{type Option, None, Some}
+import gleam/option.{type Option, None, Some, map}
 import gleam/result.{try}
 import snippets/adapter.{adapter}
 import snippets/answer_in_channel.{answer_in_channel}
@@ -102,6 +103,141 @@ type Transcript {
 
 pub fn tests() -> TestSuite {
   describe("Managed run commands", [
+    it("signal only the original run version after commit", fn() {
+      // Arrange
+      let run = automatic()
+      let base = control_store(run, Cancel("private"), CancelRun(run.id))
+      let events = new_subject()
+      let driver =
+        ControlDriver(
+          fn(apply) {
+            let result = apply(base)
+            send(events, #("committed", run.id, run.version))
+            result
+          },
+          fn(organization, id, version) {
+            send(events, #(organization, id, version))
+          },
+        )
+      // Act
+      let actual =
+        control_worker(run, driver, by: caller(), change: Cancel("private"))
+      // Assert
+      send(events, #("returned", run.id, run.version))
+      let observed = #(actual, collect_signals(events))
+      observed
+      |> should
+      |> be_equal(
+        #(Ok(Applied(changed(run, Finished(Cancelled("lee", "private"))))), [
+          #("committed", run.id, run.version),
+          #("studio", run.id, run.version),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected to signal only the original run version after commit",
+      )
+    }),
+    it("withhold interruption when the commit acknowledgement is lost", fn() {
+      // Arrange
+      let run = automatic()
+      let base = control_store(run, Cancel("private"), CancelRun(run.id))
+      let driver =
+        ControlDriver(
+          fn(apply) {
+            let assert Ok(Applied(_)) = apply(base)
+            Error(problem(OwnershipLost))
+          },
+          refuse_signal,
+        )
+      // Act
+      let actual =
+        control_worker(run, driver, by: caller(), change: Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(OwnershipLost)))
+      |> or_fail_with(
+        "Expected to withhold interruption when the commit acknowledgement is lost",
+      )
+    }),
+    it("avoid signaling a resumed worker", fn() {
+      // Arrange
+      let run = cancelled_run()
+      let base = control_store(run, Resume, ResumeRun(run.id))
+      let driver = ControlDriver(fn(apply) { apply(base) }, refuse_signal)
+      // Act
+      let actual = control_worker(run, driver, by: caller(), change: Resume)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Applied(changed(run, Ready))))
+      |> or_fail_with("Expected to avoid signaling a resumed worker")
+    }),
+    it("avoid signaling on stale cancellation", fn() {
+      // Arrange
+      let run = automatic()
+      let base =
+        control_store(
+          changed(run, Running),
+          Cancel("private"),
+          CancelRun(run.id),
+        )
+      let driver = ControlDriver(fn(apply) { apply(base) }, refuse_signal)
+      // Act
+      let actual =
+        control_worker(run, driver, by: caller(), change: Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(RunChanged)))
+      |> or_fail_with("Expected to avoid signaling on stale cancellation")
+    }),
+    it("avoid signaling after revoked cancellation rights", fn() {
+      // Arrange
+      let run = automatic()
+      let store =
+        protected_control(
+          run,
+          CancelRun(run.id),
+          Inactive(Actor(ForPerson(caller()), []), "studio", None, "revoked"),
+        )
+      let driver = ControlDriver(fn(apply) { apply(store) }, refuse_signal)
+      // Act
+      let actual =
+        control_worker(run, driver, by: caller(), change: Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ControlDenied("revoked")))
+      |> or_fail_with(
+        "Expected to avoid signaling after revoked cancellation rights",
+      )
+    }),
+    it("avoid signaling while cancellation awaits review", fn() {
+      // Arrange
+      let run = automatic()
+      let review = ask(answered_by: role("reviewer"))
+      let entry = permission(CancelRun(run.id)) |> add_approval(review)
+      let policy = rules() |> allow(anyone(), to: entry)
+      let store =
+        protected_control(
+          run,
+          CancelRun(run.id),
+          Current(Actor(ForPerson(caller()), []), "studio", None, policy),
+        )
+      let driver = ControlDriver(fn(apply) { apply(store) }, refuse_signal)
+      // Act
+      let actual =
+        control_worker(run, driver, by: caller(), change: Cancel("private"))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ReviewRequired(review)))
+      |> or_fail_with(
+        "Expected to avoid signaling while cancellation awaits review",
+      )
+    }),
+
     it("cancel a running automatic worker under the exact cancel rule", fn() {
       // Arrange
       let run = automatic()
@@ -1973,7 +2109,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         read_run(RunId(nil), commands(stored), by: caller())
-        |> result.map(option.map(_, read_assessment))
+        |> result.map(map(_, read_assessment))
 
       // Assert
       actual
@@ -2001,7 +2137,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         read_run(RunId(nil), commands(stored), by: caller())
-        |> result.map(option.map(_, read_assessment))
+        |> result.map(map(_, read_assessment))
 
       // Assert
       actual
@@ -2032,7 +2168,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         read_run(RunId(nil), commands(stored), by: caller())
-        |> result.map(option.map(_, read_assessment))
+        |> result.map(map(_, read_assessment))
 
       // Assert
       actual
@@ -2064,7 +2200,7 @@ pub fn tests() -> TestSuite {
         // Act
         let actual =
           read_run(RunId(nil), commands(stored), by: caller())
-          |> result.map(option.map(_, read_assessment))
+          |> result.map(map(_, read_assessment))
 
         // Assert
         actual
@@ -2138,7 +2274,7 @@ pub fn tests() -> TestSuite {
         // Act
         let actual =
           read_run(RunId(nil), commands(stored), by: caller())
-          |> result.map(option.map(_, read_assessment))
+          |> result.map(map(_, read_assessment))
 
         // Assert
         actual
@@ -2193,7 +2329,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         read_run(RunId(max), commands(second), by: caller())
-        |> result.map(option.map(_, read_assessment))
+        |> result.map(map(_, read_assessment))
 
       // Assert
       actual
@@ -3728,4 +3864,15 @@ fn cancelled_run() -> Run {
 
 fn apply_control_for(run, store, change) {
   control_snapshot(run, store, by: caller(), change:)
+}
+
+fn collect_signals(events) {
+  case receive_forever(events) {
+    #("returned", _, _) -> []
+    event -> [event, ..collect_signals(events)]
+  }
+}
+
+fn refuse_signal(_, _, _) {
+  panic as "Only a committed cancellation can signal a worker"
 }

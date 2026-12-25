@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Signal the prior worker version after acknowledged cancellation through `run_control`.
+
 - Verify cancellation, stale snapshot rejection and explicit resume across independent VMs and PostgreSQL connections.
 
 - Apply authorized cancellation and explicit resume through `apply_run_control`.

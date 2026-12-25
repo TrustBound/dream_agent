@@ -1580,6 +1580,7 @@ def check_control_driver(psql, env, support):
         if scenario == "stale":
             expect(command, "rollback")
             expect(read_session(db, "ROLLBACK; SELECT 'unchanged';"), "unchanged")
+            expect(read_session(vm, "aborted"), "rejected")
             return
         expect(command, f"save {current}")
         saved = read_session(db, f"""
@@ -1594,7 +1595,11 @@ def check_control_driver(psql, env, support):
         """)
         expect(read_session(vm, saved), "commit")
         expect(read_session(db, "COMMIT; SELECT 'committed';"), "committed")
-        expect(read_session(vm, "committed"), "applied")
+        response = read_session(vm, "committed")
+        if scenario == "cancel":
+            expect(response, "stopped")
+            response = read_session(vm, "confirmed")
+        expect(response, "applied")
 
     for case in [("cancel", 30101, 30102, 30090), ("stale", None, None, None),
                  ("resume", 30103, 30104, 30092)]:
@@ -1619,6 +1624,7 @@ def check_control_driver(psql, env, support):
           'cancel and resume without a stale write or automatic dispatch');
         COMMIT;
     """)
+    print("Verified worker exit after acknowledged PostgreSQL cancellation")
     print("Verified run control across fresh VMs with stale snapshot rejection and durable audit")
 
 
