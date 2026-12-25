@@ -58,11 +58,11 @@ import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
   type Invocation, type Plan, type Progress, type Report, type Snapshot,
   type StepFact, type StepJournal, type StepKey, type StepPlan,
-  type StepSnapshot, type ToolAction, type Work, type Workflow, Begin, Continue,
-  Delay, InvokeTool, ObservedRandom, ObservedTime, Parallel, Plan,
-  QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom, ReadTime, Recorded,
-  Report, Routed, Runner, Single, Snapshot, Stage, Started, StepDone,
-  StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot, TimerDue,
+  type StepSnapshot, type ToolAction, type Work, type Workflow, Begin,
+  BranchReport, Continue, Delay, InvokeTool, ObservedRandom, ObservedTime,
+  Parallel, Plan, QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom,
+  ReadTime, Recorded, Report, Routed, Runner, Single, Snapshot, Stage, Started,
+  StepDone, StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot, TimerDue,
   TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, run_step,
 }
 import dream_errors.{type Error, Invalid}
@@ -91,6 +91,7 @@ import snippets/advance_stage.{advance_stage}
 import snippets/draw_agent.{draw_agent}
 import snippets/order_form.{order_form}
 import snippets/registered.{text_definition}
+import snippets/research_reports.{research_reports}
 import snippets/routed_stage.{routed_stage}
 import snippets/run_research.{run_research}
 import snippets/run_review.{run_review}
@@ -2015,6 +2016,121 @@ pub fn tests() -> TestSuite {
         )
       },
     ),
+    it("recover a failed branch beside an equal input without dispatch", fn() {
+      // Arrange
+      let failed = Recorded(RunId(namespace_oid), Available(Error(failure())))
+      let flow = replay(history([failed, answer(RunId(nil), "safe")]))
+      // Act
+      let actual =
+        research_reports(flow, binding(), definition(), ["same", "same"])
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([
+          BranchReport(RunId(namespace_oid), Error(failure())),
+          BranchReport(RunId(nil), Ok("safe")),
+        ]),
+      )
+      |> or_fail_with("Expected both original outcomes in input order")
+    }),
+    it("resume only an unfinished sibling after a committed failure", fn() {
+      // Arrange
+      let events = new_subject()
+      let failed = Recorded(RunId(nil), Available(Error(failure())))
+      let child = RunId(namespace_oid)
+      let before = history([failed, Started(child)])
+      let after = history([failed, answer(child, "answer")])
+      let flow = script(before, after, events)
+      let plan = before.plan
+      let call =
+        Continue(
+          plan.step,
+          Parallel(1),
+          StoredInput(child_pin(), encode("same")),
+          child,
+        )
+      // Act
+      let actual =
+        observe(
+          research_reports(flow, binding(), definition(), ["same", "same"]),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Ok([
+            BranchReport(RunId(nil), Error(failure())),
+            BranchReport(child, Ok("answer")),
+          ]),
+          [
+            Loaded(plan),
+            Ran(call),
+            Saved(call, report(child, "answer")),
+            Loaded(plan),
+          ],
+        ),
+      )
+      |> or_fail_with("Expected only the pending child to run")
+    }),
+    it(
+      "withhold all reports if a child remains unfinished after scheduling",
+      fn() {
+        // Arrange
+        let before =
+          history([answer(RunId(nil), "done"), Started(RunId(namespace_oid))])
+        let flow = script(before, before, new_subject())
+        // Act
+        let actual =
+          research_reports(flow, binding(), definition(), ["same", "same"])
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(WorkflowIncomplete("research"))))
+        |> or_fail_with("Expected an incomplete group to remain unavailable")
+      },
+    ),
+    it(
+      "withhold failed and successful reports together after access loss",
+      fn() {
+        // Arrange
+        let failed = Recorded(RunId(nil), Available(Error(failure())))
+        let before = history([failed, Started(RunId(namespace_oid))])
+        let after = history([failed, answer(RunId(namespace_oid), "hidden")])
+        let flow =
+          script(before, Snapshot(..after, access: AccessDenied), new_subject())
+        // Act
+        let actual =
+          research_reports(flow, binding(), definition(), ["same", "same"])
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(problem(WorkflowUnavailable("research", AccessDenied))),
+        )
+        |> or_fail_with("Expected a denied read to withhold both reports")
+      },
+    ),
+    it("reject a foreign output pin even after a recorded branch failure", fn() {
+      // Arrange
+      let failed = Recorded(RunId(nil), Available(Error(failure())))
+      let changed =
+        Recorded(
+          RunId(namespace_oid),
+          Available(Ok(StoredOutput(parent().run.pin, encode("other")))),
+        )
+      let flow = replay(history([failed, changed]))
+      // Act
+      let actual =
+        research_reports(flow, binding(), definition(), ["same", "same"])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(invalid_registration()))
+      |> or_fail_with("Expected the definition mismatch to fail the group")
+    }),
     it("record a typed child failure before passing it to the caller", fn() {
       // Arrange
       let events = new_subject()
