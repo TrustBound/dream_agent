@@ -7,8 +7,8 @@ import dream_agent/failure.{ExposedProbe, HiddenProbe, InactivePolicy}
 import dream_agent/migration.{schema_version}
 import dream_agent/outcome.{IsolationFailed, RuntimeNotFound, SchemaOutOfDate}
 import dream_agent/runtime.{
-  type Isolation, Isolated, ParkImmediately, RegistryShutdown, RestartPolicy,
-  RuntimeConfig, Unsafe, create_runtime_name, find_runtime, start_runtime,
+  type Isolation, AllowRestarts, Isolated, ParkImmediately, RuntimeConfig,
+  ShutdownGrace, Unsafe, create_runtime_name, find_runtime, start_runtime,
   stop_runtime,
 }
 import dream_errors.{type Error, get_cause, get_message}
@@ -35,8 +35,8 @@ fn print_validation(version: Charlist, observed: Charlist) -> Nil {
       installed,
       Ok,
       fn(_) { read_isolation(observed) },
-      RestartPolicy(1, 3),
-      RegistryShutdown(7),
+      AllowRestarts(1, 3),
+      ShutdownGrace(7),
       ParkImmediately,
     )
   case result {
@@ -65,8 +65,8 @@ fn print_start(observed: Charlist) -> Nil {
       observed,
       fn(_) { Ok(schema_version) },
       read_isolation,
-      RestartPolicy(1, 3),
-      RegistryShutdown(7),
+      AllowRestarts(1, 3),
+      ShutdownGrace(7),
       ParkImmediately,
     )
   let assert Ok(name) = create_runtime_name(config)

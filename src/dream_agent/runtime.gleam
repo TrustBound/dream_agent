@@ -69,14 +69,18 @@ import gleam/time/timestamp.{
 
 /// Restart intensity for the runtime supervisor. This never retries a call.
 pub type RestartPolicy {
-  /// OTP counts restarts within the given period in seconds.
-  RestartPolicy(restarts: Int, period_seconds: Int)
+  /// Stop this supervisor when a child first needs a restart.
+  StopOnFirstRestart(period_seconds: Int)
+  /// Permit a positive number of restarts within the supplied period.
+  AllowRestarts(restarts: Int, period_seconds: Int)
 }
 
 /// Time for the registry worker to exit on shutdown.
 pub type RegistryShutdown {
-  /// Independent of the deadline for draining a run.
-  RegistryShutdown(milliseconds: Int)
+  /// Send the shutdown signal without allowing a grace interval.
+  NoShutdownGrace
+  /// Give the registry a positive interval independent of the run drain deadline.
+  ShutdownGrace(milliseconds: Int)
 }
 
 /// Policy for a worker after its waiting state is durable.
@@ -1319,25 +1323,41 @@ fn validate_warm_duration(
 
 fn validate_restart(policy: RestartPolicy) -> Result(Nil, Error(AgentError)) {
   case policy {
-    RestartPolicy(count, _) if count < 0 ->
+    AllowRestarts(count, _) if count <= 0 ->
       Error(create_error(ConfigInvalid(InvalidRestartCount(count))))
-    RestartPolicy(_, period) if period <= 0 ->
+    StopOnFirstRestart(period) | AllowRestarts(_, period) if period <= 0 ->
       Error(create_error(ConfigInvalid(InvalidRestartPeriod(period))))
     _ -> Ok(Nil)
+  }
+}
+
+fn get_restart_intensity(policy: RestartPolicy) -> Int {
+  case policy {
+    StopOnFirstRestart(_) -> 0
+    AllowRestarts(count, _) -> count
+  }
+}
+
+fn get_restart_period(policy: RestartPolicy) -> Int {
+  case policy {
+    StopOnFirstRestart(period) | AllowRestarts(_, period) -> period
   }
 }
 
 fn validate_shutdown(
   shutdown: RegistryShutdown,
 ) -> Result(Nil, Error(AgentError)) {
-  case shutdown.milliseconds < 0 {
-    True ->
-      Error(
-        create_error(
-          ConfigInvalid(InvalidRegistryShutdown(shutdown.milliseconds)),
-        ),
-      )
-    False -> Ok(Nil)
+  case shutdown {
+    ShutdownGrace(ms) if ms <= 0 ->
+      Error(create_error(ConfigInvalid(InvalidRegistryShutdown(ms))))
+    _ -> Ok(Nil)
+  }
+}
+
+fn get_shutdown_milliseconds(shutdown: RegistryShutdown) -> Int {
+  case shutdown {
+    NoShutdownGrace -> 0
+    ShutdownGrace(ms) -> ms
   }
 }
 
@@ -1389,12 +1409,14 @@ fn start_tree(
       start: fn() { start_registry(scope, group) },
       restart: Permanent,
       significant: False,
-      child_type: Worker(name.config.registry_shutdown.milliseconds),
+      child_type: Worker(get_shutdown_milliseconds(
+        name.config.registry_shutdown,
+      )),
     )
   new(strategy: RestForOne)
   |> restart_tolerance(
-    intensity: policy.restarts,
-    period: policy.period_seconds,
+    intensity: get_restart_intensity(policy),
+    period: get_restart_period(policy),
   )
   |> add(registry)
   |> start

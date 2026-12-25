@@ -12,6 +12,8 @@
 
 ### Added
 
+- Choose StopOnFirstRestart or AllowRestarts and NoShutdownGrace or ShutdownGrace explicitly. Enabled counts and durations must be positive.
+
 - Verify Seatbelt socket denial and cancellation of a fixed process group on macOS.
 
 - Bind each ordered topic delivery to one recoverable subscriber run under contention with migration 78.

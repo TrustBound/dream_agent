@@ -1024,7 +1024,7 @@ pub fn command_copy(folder: String) -> Result(List(String), Error(AgentError)) {
 
 Use `validate_runtime` for a standalone preflight. It validates the supervision settings and agent registrations before invoking the schema reader. On success it returns the registry without starting a process. Standalone agent steps need no runtime configuration.
 
-Supply both supervision settings. The restart count and period in seconds control how often OTP may restart children. They never authorize replaying a model request or tool action. The registry shutdown duration in milliseconds controls how long OTP gives a registry worker to exit. It is separate from the deadline for draining a run. The [OTP supervisor contract](https://www.erlang.org/doc/apps/stdlib/supervisor.html) describes these settings.
+Supply both supervision settings. Use `StopOnFirstRestart(period_seconds: period)` to shut down the supervisor the first time a child needs a restart. Use `AllowRestarts(restarts: count, period_seconds: period)` to allow a positive count of restarts. Both require a positive period in seconds. They never authorize replaying a model request or tool action. Choose `NoShutdownGrace` to send the shutdown signal without waiting or `ShutdownGrace(milliseconds: duration)` for a positive grace interval. It is separate from the deadline for draining a run. The [OTP supervisor contract](https://www.erlang.org/doc/apps/stdlib/supervisor.html) describes these settings.
 
 Give the schema reader read access to `agent_schema_version`. Read the committed `version` on every start, including after a restart. Return a typed error if the read fails. The startup check never applies migrations.
 

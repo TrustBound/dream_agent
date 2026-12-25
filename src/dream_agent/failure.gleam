@@ -168,7 +168,7 @@ pub type ConfigFault {
   InvalidCorrectionCount(value: Int)
   /// The managed recovery threshold must be a positive stored count.
   InvalidCrashThreshold(value: Int)
-  /// OTP requires a nonnegative restart intensity.
+  /// AllowRestarts requires a positive restart count.
   InvalidRestartCount(value: Int)
   /// The requested minimum is outside the assigned group's positive range.
   InvalidSuccessCount(count: Int, agents: Int)
@@ -178,7 +178,7 @@ pub type ConfigFault {
   InvalidReadCapacity(value: Int)
   /// The restart period in seconds must be positive.
   InvalidRestartPeriod(value: Int)
-  /// A negative duration is not a worker shutdown deadline.
+  /// ShutdownGrace requires a positive duration.
   InvalidRegistryShutdown(value: Int)
   /// Keeping a waiting process warm requires a positive duration.
   InvalidWarmDuration(duration: Duration)

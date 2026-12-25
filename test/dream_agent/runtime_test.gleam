@@ -41,13 +41,13 @@ import dream_agent/runtime.{
   type Activity, type DrainStore, type IdleDriver, type Isolation,
   type LiveAccess, type RegistryShutdown, type RestartPolicy, type Runtime,
   type RuntimeConfig, type RuntimeName, type StandIn, type StandInChange,
-  type WaitingWorker, ApplyingFunction, CallingModel, DrainAuthority,
-  DrainReceipt, DrainStore, Idle, IdleDriver, IgnoreTimer, Isolated,
-  IssueStandIn, KeepWarmFor, LiveAccess, LiveMetrics, MetricTimer,
-  ParkImmediately, ParkWorker, Reactivated, RegistryShutdown, RestartPolicy,
-  RunningTool, RuntimeConfig, StandIn, StandInReader, StandInWriter, StayWarm,
-  StillWaiting, TraceModel, TraceTool, Unsafe, WaitingFor, WaitingWorker,
-  WithdrawStandIn, WorkerReplaced, run_with_activity,
+  type WaitingWorker, AllowRestarts, ApplyingFunction, CallingModel,
+  DrainAuthority, DrainReceipt, DrainStore, Idle, IdleDriver, IgnoreTimer,
+  Isolated, IssueStandIn, KeepWarmFor, LiveAccess, LiveMetrics, MetricTimer,
+  NoShutdownGrace, ParkImmediately, ParkWorker, Reactivated, RunningTool,
+  RuntimeConfig, ShutdownGrace, StandIn, StandInReader, StandInWriter, StayWarm,
+  StillWaiting, StopOnFirstRestart, TraceModel, TraceTool, Unsafe, WaitingFor,
+  WaitingWorker, WithdrawStandIn, WorkerReplaced, run_with_activity,
 }
 import dream_agent/trace.{
   type SpanDescription, AgentRun, CheckedContent, Exporter, ModelCall,
@@ -971,7 +971,7 @@ pub fn tests() -> TestSuite {
 
     it("refuse a negative restart count before any schema read", fn() {
       // Act
-      let actual = invalid(RestartPolicy(-1, 7), RegistryShutdown(3))
+      let actual = invalid(AllowRestarts(-1, 7), ShutdownGrace(3))
 
       // Assert
       actual
@@ -979,6 +979,30 @@ pub fn tests() -> TestSuite {
       |> be_equal(Error(problem(ConfigInvalid(InvalidRestartCount(-1)))))
       |> or_fail_with(
         "Expected the operation to refuse a negative restart count before any schema read",
+      )
+    }),
+    it("reject a zero restart period before any schema read", fn() {
+      // Act
+      let actual = invalid(AllowRestarts(2, 0), ShutdownGrace(3))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ConfigInvalid(InvalidRestartPeriod(0)))))
+      |> or_fail_with(
+        "Expected the operation to reject a zero restart period before any schema read",
+      )
+    }),
+    it("refuse zero enabled restarts before any schema read", fn() {
+      // Act
+      let actual = invalid(AllowRestarts(0, 7), ShutdownGrace(3))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ConfigInvalid(InvalidRestartCount(0)))))
+      |> or_fail_with(
+        "Expected the operation to refuse zero enabled restarts before any schema read",
       )
     }),
     it("reject a zero warm duration before checking the installation", fn() {
@@ -991,8 +1015,8 @@ pub fn tests() -> TestSuite {
           Nil,
           unexpected,
           unexpected_probe,
-          RestartPolicy(2, 1),
-          RegistryShutdown(3),
+          AllowRestarts(2, 1),
+          ShutdownGrace(3),
           KeepWarmFor(zero),
         )
       // Assert
@@ -1032,21 +1056,24 @@ pub fn tests() -> TestSuite {
       |> be_equal(policy)
       |> or_fail_with("Validation must not round the duration")
     }),
-    it("reject a zero restart period before any schema read", fn() {
-      // Act
-      let actual = invalid(RestartPolicy(2, 0), RegistryShutdown(3))
+    it(
+      "reject a zero period when stopping on first restart before any schema read",
+      fn() {
+        // Act
+        let actual = invalid(StopOnFirstRestart(0), ShutdownGrace(3))
 
-      // Assert
-      actual
-      |> should
-      |> be_equal(Error(problem(ConfigInvalid(InvalidRestartPeriod(0)))))
-      |> or_fail_with(
-        "Expected the operation to reject a zero restart period before any schema read",
-      )
-    }),
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(ConfigInvalid(InvalidRestartPeriod(0)))))
+        |> or_fail_with(
+          "Expected the operation to reject a zero period when stopping on first restart before any schema read",
+        )
+      },
+    ),
     it("reject a negative restart period before any schema read", fn() {
       // Act
-      let actual = invalid(RestartPolicy(2, -1), RegistryShutdown(3))
+      let actual = invalid(AllowRestarts(2, -1), ShutdownGrace(3))
 
       // Assert
       actual
@@ -1056,11 +1083,23 @@ pub fn tests() -> TestSuite {
         "Expected the operation to reject a negative restart period before any schema read",
       )
     }),
+    it("reject zero enabled shutdown grace", fn() {
+      // Act
+      let actual = invalid(AllowRestarts(2, 7), ShutdownGrace(0))
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(ConfigInvalid(InvalidRegistryShutdown(0)))))
+      |> or_fail_with(
+        "Expected the operation to reject zero enabled shutdown grace",
+      )
+    }),
     it(
       "reject a negative shutdown instead of letting it become an infinite wait",
       fn() {
         // Act
-        let actual = invalid(RestartPolicy(2, 7), RegistryShutdown(-1))
+        let actual = invalid(AllowRestarts(2, 7), ShutdownGrace(-1))
 
         // Assert
         actual
@@ -1120,8 +1159,8 @@ pub fn tests() -> TestSuite {
           Nil,
           unexpected,
           unexpected_probe,
-          RestartPolicy(1, 6),
-          RegistryShutdown(20),
+          AllowRestarts(1, 6),
+          ShutdownGrace(20),
           ParkImmediately,
         )
 
@@ -1144,8 +1183,8 @@ pub fn tests() -> TestSuite {
           reason,
           fn(error) { Error(error) },
           unexpected_probe,
-          RestartPolicy(1, 7),
-          RegistryShutdown(4),
+          AllowRestarts(1, 7),
+          ShutdownGrace(4),
           ParkImmediately,
         )
 
@@ -1289,7 +1328,7 @@ pub fn tests() -> TestSuite {
       )
     }),
     it(
-      "allow explicitly supplied zero restarts and immediate worker shutdown",
+      "accept explicit stop on first restart and immediate worker shutdown",
       fn() {
         // Arrange
         let assert Ok(empty) = validate_config(create_config())
@@ -1302,7 +1341,7 @@ pub fn tests() -> TestSuite {
         |> should
         |> be_equal(Ok(empty))
         |> or_fail_with(
-          "Expected the operation to allow explicitly supplied zero restarts and immediate worker shutdown",
+          "Expected the operation to accept explicit stop on first restart and immediate worker shutdown",
         )
       },
     ),
@@ -1356,8 +1395,8 @@ pub fn tests() -> TestSuite {
           Nil,
           unexpected,
           unexpected_probe,
-          RestartPolicy(1, 3),
-          RegistryShutdown(7),
+          AllowRestarts(1, 3),
+          ShutdownGrace(7),
           ParkImmediately,
         )
 
@@ -1883,6 +1922,40 @@ pub fn tests() -> TestSuite {
       |> be_equal(Error(problem(RuntimeNotFound)))
       |> or_fail_with(
         "Expected the operation to remove the registry when a direct owner exits normally",
+      )
+    }),
+    it("stop the runtime on the first registry crash when selected", fn() {
+      // Arrange
+      let config =
+        RuntimeConfig(
+          ..settings("one", current_schema),
+          restart: StopOnFirstRestart(3),
+        )
+      let assert Ok(name) = named_definition(config)
+      let host = start_host(name)
+      // Act
+      let actual = crash_registry(host)
+      stop_host(host)
+      // Assert
+      actual
+      |> should
+      |> be_equal(False)
+      |> or_fail_with(
+        "Expected the supervisor to stop before replacing the failed worker",
+      )
+    }),
+    it("replace a crashed worker when a restart is permitted", fn() {
+      // Arrange
+      let host = start_host(named("one"))
+      // Act
+      let actual = crash_registry(host)
+      stop_host(host)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with(
+        "Expected the same supervisor to replace its failed worker",
       )
     }),
     it("restore the same root after restarting its registry worker", fn() {
@@ -2652,6 +2725,26 @@ pub fn tests() -> TestSuite {
         "An exception must unwind the activity scope even if its caller survives",
       )
     }),
+    it("send a shutdown signal with no grace interval when selected", fn() {
+      // Arrange
+      let config =
+        RuntimeConfig(
+          ..settings("one", current_schema),
+          registry_shutdown: NoShutdownGrace,
+        )
+      let assert Ok(name) = named_definition(config)
+      let host = start_host(name)
+      // Act
+      let actual = registry_shutdown(host)
+      stop_host(host)
+      // Assert
+      actual
+      |> should
+      |> be_equal(0)
+      |> or_fail_with(
+        "Expected an explicit zero interval in the OTP child specification",
+      )
+    }),
     it("pass the supplied shutdown interval to the registry worker", fn() {
       // Act
       let actual = worker_shutdown()
@@ -2824,8 +2917,8 @@ fn preflight(
     Nil,
     current_schema,
     fn(_) { observation },
-    RestartPolicy(1, 3),
-    RegistryShutdown(7),
+    AllowRestarts(1, 3),
+    ShutdownGrace(7),
     ParkImmediately,
   )
 }
@@ -2840,8 +2933,8 @@ fn check_schema(version: Int) -> Result(Registry(Int), Error(AgentError)) {
     version,
     Ok,
     healthy,
-    RestartPolicy(0, 1),
-    RegistryShutdown(0),
+    StopOnFirstRestart(1),
+    NoShutdownGrace,
     ParkImmediately,
   )
 }
@@ -2868,8 +2961,8 @@ fn settings(
     Nil,
     reader,
     healthy,
-    RestartPolicy(1, 3),
-    RegistryShutdown(7),
+    AllowRestarts(1, 3),
+    ShutdownGrace(7),
     ParkImmediately,
   )
 }
@@ -3162,3 +3255,6 @@ fn read_consent(
   let assert True = key == grant_key()
   record
 }
+
+@external(erlang, "dream_agent_runtime_fixture", "crash_registry")
+fn crash_registry(host: Pid) -> Bool
