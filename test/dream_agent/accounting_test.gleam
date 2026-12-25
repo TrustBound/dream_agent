@@ -17,11 +17,13 @@ import dream_agent/failure.{type ProviderFailure, ConnectionFailed}
 import dream_agent/identity.{RunId}
 import dream_agent/limit.{
   type Budget, type ResolvedControls, CacheReadTokens, CacheWriteTokens,
-  ConvertedCostCap, ConvertedCostLimit, CostCap, CostLimit, HelperBudget,
-  HelperScope, InputTokens, OrganizationBudget, OrganizationScope, OutputTokens,
-  ReportedSpend, RequestCap, RequestLimit, Reservation, ResolvedControls,
-  TokenCap, TokenLimit, ToolUseCap, ToolUseLimit, TotalTokens, TreeScope,
-  add_cap, apply_limits, create_budget, create_limits,
+  ConvertedCostCap, ConvertedCostLimit, CostCap, CostLimit, CountDeliveries,
+  CountPublications, HelperBudget, HelperScope, InputTokens, MessageCap,
+  NoDeliveries, NoPublications, OrganizationBudget, OrganizationScope,
+  OutputTokens, ReportedSpend, RequestCap, RequestLimit, Reservation,
+  ResolvedControls, TokenCap, TokenLimit, ToolUseCap, ToolUseLimit, TotalTokens,
+  TreeScope, add_cap, apply_limits, create_budget, create_limits, get_caps,
+  get_message_count,
 }
 import dream_agent/mock_model.{
   type ScriptEvent, Closed, Exchange, Received, create_text_reply,
@@ -46,6 +48,7 @@ import script_support.{load_script_events}
 import snippets/adapter.{capabilities}
 import snippets/check_usage.{check_usage}
 import snippets/finish_fixture.{finish_fixture}
+import snippets/message_budget.{checked_count, message_budget}
 import snippets/org_open.{check_scope, new_account}
 import snippets/org_start.{admit_request, admit_tool}
 import snippets/org_usage.{original_record, settle_usage, shared_balances}
@@ -53,6 +56,7 @@ import snippets/rates.{rates}
 import snippets/reconcile_usage.{reconcile_usage}
 import snippets/scenario.{scenario}
 import snippets/scripted_model.{scripted_model}
+import snippets/stored_messages.{stored_messages}
 import snippets/token_budget.{token_budget}
 import snippets/tool_dispatch.{tool_dispatch}
 import snippets/tree_budget.{tree_budget}
@@ -63,6 +67,71 @@ import dream_test/unit.{describe, it}
 
 pub fn tests() -> TestSuite {
   describe("Run tree accounting", [
+    it("serialize exactly the message policies for the root run", fn() {
+      // Arrange
+      let assert Ok(budget) = message_budget(2, 3)
+      let terms =
+        budget
+        |> add_cap(RequestCap(1))
+        |> add_cap(MessageCap(NoDeliveries))
+        |> add_cap(MessageCap(NoPublications))
+      // Act
+      let actual = stored_messages(terms)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        "[{\"unit\":\"publications\",\"count\":2},{\"unit\":\"deliveries\",\"count\":3},{\"unit\":\"no_deliveries\"},{\"unit\":\"no_publications\"}]",
+      )
+      |> or_fail_with("Expected the durable counter units in declaration order")
+    }),
+    it("preserve both units and the declared publication order", fn() {
+      // Arrange
+      let assert Ok(budget) = message_budget(2, 5)
+      // Act
+      let assert [
+        MessageCap(CountPublications(first)),
+        MessageCap(CountDeliveries(second)),
+      ] = get_caps(budget)
+      // Assert
+      #(get_message_count(first), get_message_count(second))
+      |> should
+      |> be_equal(#(2, 5))
+      |> or_fail_with("Expected independently checked message counts")
+    }),
+    it("require a positive number for either counted policy", fn() {
+      // Act
+      let assert Error(_) = message_budget(0, 2)
+      let assert Error(_) = message_budget(2, -1)
+      let actual = checked_count(1)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(1))
+      |> or_fail_with("Expected a checked positive count")
+    }),
+    it("keep message prohibitions separate from model and tool dispatch", fn() {
+      // Arrange
+      let terms =
+        create_budget(MessageCap(NoPublications))
+        |> add_cap(MessageCap(NoDeliveries))
+      let settings = controls(terms)
+      // Act
+      let assert Ok(#(next, entries)) =
+        start_model(
+          create_ledger(RunId(nil)),
+          job(max),
+          settings,
+          prices("empty"),
+          allowances(15),
+        )
+      let assert Ok(_) = start_tool(next, AttemptId(nil), settings)
+      // Assert
+      entries
+      |> should
+      |> be_equal([])
+      |> or_fail_with("Expected no model charge for message caps")
+    }),
     it("refuse work on an unavailable policy", fn() {
       // Arrange
       let loader =

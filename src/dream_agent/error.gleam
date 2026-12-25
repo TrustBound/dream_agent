@@ -15,7 +15,7 @@ import dream_agent/failure.{
   InvalidAgentCapacity, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
   InvalidChallenge, InvalidCopyCommand, InvalidCorrectionCount,
   InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidEvent,
-  InvalidHttpResponse, InvalidIssuerLocation, InvalidPacket,
+  InvalidHttpResponse, InvalidIssuerLocation, InvalidMessageCount, InvalidPacket,
   InvalidPublicationWindow, InvalidReadCapacity, InvalidRecentCount,
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
   InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
@@ -268,6 +268,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid run crash threshold", error)
     ConfigInvalid(InvalidSuccessCount(..)) ->
       Invalid("Invalid success requirement", error)
+    ConfigInvalid(InvalidMessageCount(_)) ->
+      Invalid("Message count must be positive", error)
     ConfigInvalid(InvalidTreeDepth(_)) ->
       Invalid("Maximum depth must be positive", error)
     ConfigInvalid(InvalidAgentCapacity(_)) ->

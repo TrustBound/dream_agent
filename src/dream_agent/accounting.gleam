@@ -14,10 +14,10 @@ import dream_agent/limit.{
   type Budget, type BudgetScope, type Cap, type InheritedBudget, type Limit,
   type ResolvedControls, type SpendMode, type TokenKind, CacheReadTokens,
   CacheWriteTokens, ConvertedCostCap, ConvertedCostLimit, CostCap, CostLimit,
-  HelperBudget, HelperScope, InputTokens, OrganizationBudget, OrganizationScope,
-  OutputTokens, ReportedSpend, RequestCap, RequestLimit, Reservation,
-  ResolvedControls, TokenCap, TokenLimit, ToolUseCap, ToolUseLimit, TotalTokens,
-  TreeScope, get_caps,
+  HelperBudget, HelperScope, InputTokens, MessageCap, MessageLimit,
+  OrganizationBudget, OrganizationScope, OutputTokens, ReportedSpend, RequestCap,
+  RequestLimit, Reservation, ResolvedControls, TokenCap, TokenLimit, ToolUseCap,
+  ToolUseLimit, TotalTokens, TreeScope, get_caps,
 }
 import dream_agent/money.{
   type Conversion, type Microdollars, add_cost, apply_conversion,
@@ -1166,6 +1166,7 @@ fn cap_to_limit(cap: Cap) -> Limit {
     TokenCap(mode, kind, count) -> TokenLimit(kind, count, mode)
     RequestCap(count) -> RequestLimit(count)
     ToolUseCap(count) -> ToolUseLimit(count)
+    MessageCap(policy) -> MessageLimit(policy)
   }
 }
 
@@ -1199,7 +1200,7 @@ fn apply_cap(plan: Plan, line: #(Meter, Cap), work: Work) -> ResultFor(Plan) {
   case work, line.1 {
     ToolWork, ToolUseCap(count) -> apply_dispatch(plan, line.0, count)
     ToolWork, _ -> Ok(plan)
-    ModelWork(..), ToolUseCap(_) -> Ok(plan)
+    ModelWork(..), ToolUseCap(_) | ModelWork(..), MessageCap(_) -> Ok(plan)
     ModelWork(..), RequestCap(count) -> apply_dispatch(plan, line.0, count)
     ModelWork(basis), CostCap(mode, amount) ->
       apply_cost(

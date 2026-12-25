@@ -11,7 +11,7 @@ import dream_agent/compaction.{validate_compactions}
 import dream_agent/error.{type AgentError}
 import dream_agent/failure.{
   DuplicateAgentName, DuplicateProvider, DuplicateReviewPolicy,
-  InvalidAgentCapacity, InvalidTreeDepth,
+  InvalidAgentCapacity, InvalidMessageCount, InvalidTreeDepth,
 }
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
@@ -22,8 +22,9 @@ import dream_agent/internal/agent/stages.{
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/limit.{
   type AgentCapacity, type Budget, type InheritedBudget, type Limits,
-  type PositiveDepth, type ResolvedControls, ResolvedControls, apply_limits,
-  create_limits, validate_capacity, validate_depth,
+  type MessageCount, type PositiveDepth, type ResolvedControls, ResolvedControls,
+  apply_limits, create_limits, validate_capacity, validate_depth,
+  validate_message_count,
 }
 import dream_agent/outcome.{
   AmbiguousAgent, BudgetNotSet, ConfigInvalid, DefinitionUnavailable,
@@ -1206,6 +1207,45 @@ pub fn add_secret_text(
 /// ```
 pub fn get_secrets(registry: Registry(services)) -> Secrets {
   registry.secrets
+}
+
+/// Check a numeric message allowance. Use NoPublications or NoDeliveries to block.
+///
+/// ### Budget publications and deliveries independently <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/message_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{create_message_count}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/limit.{
+///   type Budget, CountDeliveries, CountPublications, MessageCap, add_cap,
+///   create_budget, get_message_count,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn message_budget(
+///   publications: Int,
+///   deliveries: Int,
+/// ) -> Result(Budget, Error(AgentError)) {
+///   use messages <- try(create_message_count(publications))
+///   use recipients <- try(create_message_count(deliveries))
+///   create_budget(MessageCap(CountPublications(messages)))
+///   |> add_cap(MessageCap(CountDeliveries(recipients)))
+///   |> Ok
+/// }
+///
+/// pub fn checked_count(count: Int) -> Result(Int, Error(AgentError)) {
+///   use slots <- try(create_message_count(count))
+///   Ok(get_message_count(slots))
+/// }
+/// ```
+pub fn create_message_count(
+  count: Int,
+) -> Result(MessageCount, Error(AgentError)) {
+  case validate_message_count(count) {
+    Some(value) -> Ok(value)
+    None -> Error(create_error(ConfigInvalid(InvalidMessageCount(count))))
+  }
 }
 
 /// Check the positive depth of a tree that allows descendants. Use RootOnly
