@@ -12,6 +12,8 @@
 
 ### Added
 
+- Reuse the registered reader for each assigned branch through recovery.
+
 - Reject queued HTTP tool calls and listings invalidated before dispatch.
 
 - Compare local and managed tool requests and the manual and automatic pause snapshots.

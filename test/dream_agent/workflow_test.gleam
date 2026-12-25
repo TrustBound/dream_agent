@@ -2967,6 +2967,81 @@ pub fn tests() -> TestSuite {
         |> or_fail_with("Validate the requirement before any work")
       },
     ),
+    it("apply each join rule to the same recovered branch reports", fn() {
+      // Arrange
+      let failed = RunId(namespace_oid)
+      let reports = [
+        answer(RunId(nil), "first"),
+        Recorded(failed, Available(Error(failure()))),
+      ]
+      let policy = AtLeast(1)
+      let required = team(replay(checks(reports)))
+      let partial = team(replay(partial_checks(policy, reports)))
+      let events = new_subject()
+      let stop = fn(owner, change) {
+        send(events, Stopped(owner, change))
+        Ok(Nil)
+      }
+      // Act
+      let actual =
+        observe(
+          #(
+            drive_agents(required, checks_list(), "draft", stop),
+            partial_agents(
+              partial,
+              checks_list(),
+              "draft",
+              policy,
+              unexpected_stop,
+            ),
+          ),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          #(
+            Ok(RequiredFailed([#(failed, failure())], [])),
+            Ok(RequiredComplete(["first"])),
+          ),
+          [Stopped(parent(), GroupStop(checks(reports).plan, [failed], []))],
+        ),
+      )
+      |> or_fail_with("Only the all-required join should fence this group")
+    }),
+    it("decode each recovered branch with its registered output format", fn() {
+      // Arrange
+      let second =
+        Definition(
+          ..text_definition(check_pin().version),
+          output: desk_definition().output,
+        )
+      let assert Ok(registry) =
+        create_config()
+        |> add_provider(adapter())
+        |> add_agent(binding(), definition: definition())
+        |> add_agent(checker(), definition: second)
+        |> validate_config
+      let report = StoredOutput(check_pin(), to_string(envelope("second")))
+      let prior =
+        checks([
+          answer(RunId(nil), "first"),
+          Recorded(RunId(namespace_oid), Available(Ok(report))),
+        ])
+      let flow = Workflow(..replay(prior), registry:)
+      let agents = [#(binding(), definition()), #(checker(), second)]
+      // Act
+      let actual = drive_agents(flow, agents, "draft", unexpected_stop)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RequiredComplete(["first", "second"])))
+      |> or_fail_with(
+        "A text result and a ticket object require different decoders",
+      )
+    }),
     it("retain successes in assignment order when some branches failed", fn() {
       // Arrange
       let policy = AtLeast(1)
