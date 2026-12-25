@@ -1556,6 +1556,7 @@ def check_schema(psql, env):
     check_lost_claim(psql, env, support)
     switches = support + (ROOT / "test/sql/model_switch_support.sql").read_text()
     check_fallback_takeover(psql, env, switches, execute)
+    execute(support + (ROOT / "test/sql/reload_mcp_credentials.sql").read_text())
     check_budget_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_remote_wait(psql, env, support)

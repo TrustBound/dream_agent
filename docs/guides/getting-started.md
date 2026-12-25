@@ -4650,6 +4650,12 @@ Close the session on disconnect. Pending callers observe `ConnectionLost` throug
 
 ## Discover the MCP protocol
 
+Install migration 58 for credential storage. Give a dedicated trusted adapter select, insert and delete on `agent_mcp_credentials` under a role subject to row security. Authenticate the account and authorize the connection before calling `agent_use_mcp_principal` with its organization and account inside each transaction. Keep this role and its SQL separate from the runtime and model tools.
+
+After validating the OAuth callback and token response, bind the grant to its verified issuer, intended resource, client ID, organization, account and granted scopes. Use `agent_mcp_scopes` for the case-sensitive scope set. Seal the token bundle with your application's authenticated encryption before insertion. Authenticate the entire binding and credential UUID as associated data and keep keys outside the database. Supply only sealed bytes to SQL. Keep secrets out of model input, events and logs.
+
+Call `agent_load_mcp_credential` with the full binding and chosen grant UUID. A missing result grants no access. Verify the sealed bundle against the same binding before use. The migration provides storage only. The adapter still owns encryption, sign-in validation and token lifecycle management.
+
 Call `start_discovery` before other methods on a connection that may need legacy initialization. Provide a fresh ID, preferred modern version, client name, client version and authorized capabilities in `Discovery`. Keep each HTTP session bound to the same authorized endpoint and each stdio session bound to its own child. The HTTP sender must mirror the version and method in the headers.
 
 ### Probe a connection before using its tools <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/mcp_discovery.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
