@@ -1153,6 +1153,18 @@ def check_session_race(psql, env, support):
     compete_for_work(psql, env, connection, first, second)
 
 
+def check_park_race(psql, env, support):
+    connection = support + """
+        SET ROLE agent_runtime;
+        SET dream_agent.scope='runtime';
+    """
+    wake = """agent_claim_parked_work('red',pg_temp.id(39000),pg_temp.id(39081),9007199254740993,
+              pg_temp.id(39090),pg_temp.id(39010),pg_temp.id(39016))"""
+    first = f"BEGIN; SELECT ({wake}).claimed_generation=2;"
+    second = f"SELECT pg_temp.reject($q$SELECT {wake.replace('39081','39082')}$q$,'55000');"
+    compete_for_work(psql, env, connection, first, second)
+
+
 def check_schema(psql, env):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -1228,6 +1240,8 @@ def check_schema(psql, env):
     execute(support + (ROOT / "test/sql/reload_dispatch_fence.sql").read_text())
     check_session_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_session_request.sql").read_text())
+    check_park_race(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_park_tree.sql").read_text())
     check_competing_grants(psql, env, support)
     check_competing_exits(psql, env, support)
     check_competing_drain(psql, env, support)

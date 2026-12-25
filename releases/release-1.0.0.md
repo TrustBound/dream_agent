@@ -10,6 +10,7 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Install migration 49 to release fully parked trees and reclaim them with a committed wake-up.
 - Resolve the active text agent at submission with `create_session_request`. Add the optional speaker callback to `RunStore` and handle the `ActiveSession` target.
 - Validate structured output with an explicit correction count, private field diagnostics and harness-approved feedback.
 - Install migration 48 to preserve the active session speaker during handoff and resolve it under current caller authority.
