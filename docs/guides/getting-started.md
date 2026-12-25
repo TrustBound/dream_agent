@@ -7323,3 +7323,33 @@ pub fn check_consent(
 ```
 
 Bind the trusted reader to the original grant ID. Authenticate the caller, check permission and resolve the current owner in the same scoped transaction. Read the database time after locking the grant. Return no record for absent or forbidden reads. Preserve storage failures as errors. The returned snapshot cannot replace the live consent check at dispatch.
+
+### Attribute outward stand-in replies <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/attributed_output.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Actor}
+import dream_agent/disclosure.{
+  type Attributed, type DelegatedWriter, create_attributed_output,
+  create_delegated_writer,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/execution.{type PublicationWriter}
+import dream_errors.{type Error}
+
+pub fn project_reply(
+  checked: value,
+  actor: Actor,
+) -> Result(Attributed(value), Error(AgentError)) {
+  create_attributed_output(checked, by: actor)
+}
+
+pub fn attributed_writer(
+  store: DelegatedWriter(connection),
+) -> PublicationWriter(DelegatedWriter(connection)) {
+  create_delegated_writer(store)
+}
+```
+
+Pass checked content and the authenticated stand-in actor to the projection. HTTP and agent-to-agent adapters carry the AI mark, responsible agent and scoped person identity together. The application controls the display and resolves names for authorized recipients. Keep roles, grant IDs and private helper paths out of the response.
+
+Supply the adapted writer to `create_publisher` and use `save_publication`. Verify live consent and publisher rights in the trusted write transaction. Store the attribution with the message identity, separate from the removable body. Keep the original attribution when recognizing a duplicate.

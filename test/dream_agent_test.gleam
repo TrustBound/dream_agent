@@ -20,6 +20,7 @@ import dream_agent/compaction_test
 import dream_agent/config_test
 import dream_agent/decision_test
 import dream_agent/delegation_test
+import dream_agent/disclosure_test
 import dream_agent/driver_test
 import dream_agent/egress_test
 import dream_agent/error_test
@@ -156,6 +157,7 @@ pub fn main() {
     suspension_test.tests(),
     timer_test.tests(),
     tool_test.tests(),
+    disclosure_test.tests(),
     topic_test.tests(),
     hook_test.tests(),
     trace_test.tests(),

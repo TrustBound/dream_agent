@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Attribute stand-in replies and publications to the responsible agent and person with an explicit AI mark. Keep private authorization evidence separate.
+
 - Load live stand-in consent under the current owner identity. Withhold absent, inaccessible, expired, withdrawn and mismatched grants.
 
 - Recheck the committed work receipt under the current reservation, worker generation, run version and wake-up lock before dispatch.
