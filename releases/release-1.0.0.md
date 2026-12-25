@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Apply migration 85 for transactional message audit events. Match the new publication and delivery cases in tracing adapters.
+
 - Apply migration 84 for typed completion receipts. Named topics with matching text keep their own duplicate history.
 
 - Apply migration 83 for delivery startup and recovery. A successor can resume the original subscriber after takeover.

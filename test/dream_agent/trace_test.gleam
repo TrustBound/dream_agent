@@ -6,10 +6,11 @@ import dream_agent/identity.{RunId}
 import dream_agent/money.{microdollars}
 import dream_agent/protection.{add_text, create_secrets}
 import dream_agent/provider.{type Model, Model, ModelOptions}
+import dream_agent/topic.{MessageId}
 import dream_agent/trace.{
-  type Exporter, AgentRun, CheckedContent, Exporter, Label, Measurement,
-  MetadataOnly, ModelCall, SpanDescription, ToolExecution, build_span, set_cost,
-  set_run, set_usage,
+  type Exporter, AgentRun, CheckedContent, DeliverMessage, DeliveryId, Exporter,
+  Label, Measurement, MetadataOnly, ModelCall, PublishMessage, SpanDescription,
+  ToolExecution, build_span, set_cost, set_run, set_usage,
 }
 import dream_agent/usage.{Usage}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -33,6 +34,63 @@ type Log {
 
 pub fn tests() -> TestSuite {
   describe("OpenTelemetry GenAI span metadata", [
+    it("link only operational identifiers across message spans", fn() {
+      // Arrange
+      let message = MessageId(nil)
+      let attributes = [
+        #("messaging.message.id", Label("00000000-0000-0000-0000-000000000000")),
+      ]
+      // Act
+      let published = build_span(PublishMessage(message))
+      let delivered = build_span(DeliverMessage(message, DeliveryId(max)))
+      // Assert
+      #(published.attributes, delivered.attributes)
+      |> should
+      |> be_equal(#(
+        from_list(attributes),
+        from_list([
+          #(
+            "dream_agent.delivery.id",
+            Label("ffffffff-ffff-ffff-ffff-ffffffffffff"),
+          ),
+          ..attributes
+        ]),
+      ))
+      |> or_fail_with(
+        "Expected one shared publication and a separate delivery identifier",
+      )
+    }),
+    it("exclude checked content from both message operations", fn() {
+      // Arrange
+      let log = new_subject()
+      let root = root_context(recording(log), create_secrets(), CheckedContent)
+      let assert Ok(CheckedText(text)) =
+        create_checked_text(agent(name: "author"), "private")
+      let message = MessageId(nil)
+      // Act
+      let result =
+        trace_work(root, PublishMessage(message), Some(text), fn(parent) {
+          use _ <- trace_work(
+            parent,
+            DeliverMessage(message, DeliveryId(max)),
+            Some(text),
+          )
+          Ok(Nil)
+        })
+      let actual = #(result, collect_log(log))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(Nil), [
+          Opened(None, "publish", None),
+          Opened(Some("publish"), "process", None),
+          Closed("process", True),
+          Closed("publish", True),
+        ]),
+      )
+      |> or_fail_with("Expected private content to stay out of message spans")
+    }),
     it(
       "nest a helper below its spawning operation and close in reverse order",
       fn() {

@@ -13,8 +13,9 @@ import dream_agent/internal/trace/genai_names.{
 import dream_agent/money.{type Microdollars, microdollars_to_int}
 import dream_agent/protection.{type Secrets, remove_secrets}
 import dream_agent/provider.{type Model}
+import dream_agent/topic.{type MessageId, MessageId}
 import dream_agent/usage.{type Usage}
-import dream_uuid.{to_string}
+import dream_uuid.{type Uuid, to_string}
 import gleam/dict.{type Dict, delete, insert, map_values, new}
 
 import gleam/option.{type Option, None, Some}
@@ -48,6 +49,12 @@ pub opaque type Trace(handle) {
   )
 }
 
+/// The durable delivery identity is distinct from its publication and run.
+pub type DeliveryId {
+  /// Use the ID from the authorized delivery record.
+  DeliveryId(Uuid)
+}
+
 /// An operation to describe before applying the harness's instrumentation.
 pub type Operation {
   /// A single agent invocation. An empty name denotes an unnamed agent.
@@ -56,6 +63,10 @@ pub type Operation {
   ModelCall(model: Model)
   /// A tool invocation identified by its registered name.
   ToolExecution(name: String)
+  /// Link an authorized message without its routing fields or body.
+  PublishMessage(message: MessageId)
+  /// Trace one subscriber using the same message ID and its own delivery.
+  DeliverMessage(message: MessageId, delivery: DeliveryId)
 }
 
 /// Typed metadata for a tracing adapter.
@@ -108,6 +119,10 @@ pub fn build_span(operation: Operation) -> SpanDescription {
       create_span(chat, request_model, model.id)
       |> set_attribute(provider_name, Label(model.provider))
     ToolExecution(name) -> create_span(execute_tool, tool_name, name)
+    PublishMessage(message) -> create_message_span("publish", message)
+    DeliverMessage(message, DeliveryId(delivery)) ->
+      create_message_span("process", message)
+      |> set_attribute("dream_agent.delivery.id", Label(to_string(delivery)))
   }
 }
 
@@ -318,10 +333,31 @@ pub fn run_span(
   work work: fn(Trace(handle)) -> Result(value, failure),
 ) -> Result(value, failure) {
   let span = remove_span_secrets(build_span(operation), trace.secrets)
-  let text = get_content(trace.capture, content, trace.secrets)
+  let text = get_operation_content(operation, trace, content)
   let handle = trace.exporter.start(trace.parent, span, text)
   let nested = Trace(..trace, parent: Some(handle))
   run_scope(work, nested, trace.exporter.finish, handle)
+}
+
+fn create_message_span(name: String, message: MessageId) -> SpanDescription {
+  let MessageId(id) = message
+  SpanDescription(
+    revision,
+    name,
+    insert(new(), "messaging.message.id", Label(to_string(id))),
+  )
+}
+
+fn get_operation_content(
+  operation: Operation,
+  trace: Trace(handle),
+  content: Option(ReleasedText),
+) -> Option(String) {
+  case operation {
+    PublishMessage(_) | DeliverMessage(_, _) -> None
+    AgentRun(_) | ModelCall(_) | ToolExecution(_) ->
+      get_content(trace.capture, content, trace.secrets)
+  }
 }
 
 fn get_content(
