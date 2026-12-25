@@ -10,6 +10,8 @@
 
 ### Added
 
+- Dispatch an explicitly selected fallback through `run_fallback_attempt` with fresh history, provider admission and settlement.
+
 - Install migration 56 for durable claim receipts. Grant trusted writers insert and authorized readers select on `agent_work_receipts` in the migration transaction.
 
 - Use `run_claim` to reserve capacity through commit and recover uncertain work claims without reusing a live reservation.

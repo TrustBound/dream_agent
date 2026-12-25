@@ -1541,6 +1541,42 @@ Keep `get_entries` for transformations that need origins. Pass only `get_message
 
 When switching providers, supply the complete journal and freshly authorized destination settings, including instructions, tools, effort and cache scope. The fallback read replaces any supplied messages, clears continuation state and excludes private reasoning and provider blocks. Retain original evidence so an opaque summary is never the only record. The harness chooses when to switch and whether to dispatch after admission checks.
 
+When your policy selects a fallback, reconcile the previous exposure and record the route change. Give `run_fallback_attempt` a fresh attempt ID, the destination's own instructions, tools, cache scope and effort, and the current audience. It replaces supplied messages and clears provider continuation state before entering the destination gate. Recheck authority and charge the applicable budgets at admission. Inspect the returned outcome before taking any further action. A lost completion acknowledgement requires reconciliation by attempt ID.
+
+### Admit a fallback with fresh provider input <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/fallback_dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{type Selection, run_fallback_attempt}
+import dream_agent/provider.{
+  type Admission, type AttemptResult, type ModelAttempt, type ModelEvent,
+  type Provider,
+}
+import dream_errors.{type Error}
+import gleam/erlang/process.{type Subject}
+
+pub fn fallback_dispatch(
+  destination: ModelAttempt,
+  provider: Provider,
+  admission: Admission(turn, budget),
+  journal: journal,
+  read: fn(journal, AudienceAccess) -> Result(Selection, Error(AgentError)),
+  audience: AudienceAccess,
+  events: Subject(ModelEvent),
+) -> AttemptResult(budget) {
+  run_fallback_attempt(
+    destination,
+    provider,
+    admission,
+    journal:,
+    read:,
+    for: audience,
+    events:,
+  )
+}
+```
+
 ### Rebuild input for a different provider <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/fallback_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
