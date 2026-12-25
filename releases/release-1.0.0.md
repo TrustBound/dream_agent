@@ -10,6 +10,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Select a registered fallback from a recorded model failure through harness policy.
+
 - Register optional workflows with the existing agent registry and recover pinned callbacks.
 
 - Settle verified late charges once across cancellation and takeover in migration 60.

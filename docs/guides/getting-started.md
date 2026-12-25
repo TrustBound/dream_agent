@@ -1551,6 +1551,32 @@ If ownership changes before the budget callback receives confirmation, return th
 
 Install migration 57 for managed provider switches. Grant trusted writers select and insert on `agent_model_switches` and authorized recovery readers select in the migration transaction. During budget admission verify the current failure evidence, route policy, prior exposure, audience and exact rebuilt input under lock. Bind the target, pricing catalog and all applicable charges to an `agent_fallback_grant` for the current transaction. Call `agent_start_fallback` with the current owner and generation. Commit before sending. After an uncertain response, recover by organization and destination attempt ID. A switch records admission only. Reconcile dispatch and settlement under current authority before deciding what to do next.
 
+Use `run_fallback` for an authorized, recorded failure. The harness loads the original step and selects a new attempt or declines the switch. The selector receives the scoped key, original attempt ID, model, private failure and guidance. A terminal error, budget refusal or success skips selection. Reconcile a started attempt before making a new routing decision.
+
+The driver resolves the chosen provider from the supplied registry and rebuilds the request under the current audience. At admission verify the source failure, prior exposure, previous switches, live ownership, permissions and destination under lock using `agent_start_fallback`. Keep the destination ID even if settlement fails. The driver schedules no retry.
+
+### Select a fallback for a recorded failure <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/selected_fallback.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/action.{type AttemptId}
+import dream_agent/driver.{type FallbackStore, type ModelKey, run_fallback}
+import dream_agent/error.{type AgentError}
+import dream_agent/provider.{type AttemptResult, type ModelEvent}
+import dream_errors.{type Error}
+import gleam/erlang/process.{type Subject}
+import gleam/option.{type Option}
+
+pub fn selected_fallback(
+  key: ModelKey,
+  store: FallbackStore(services, journal, turn, budget),
+  audience: AudienceAccess,
+  events: Subject(ModelEvent),
+) -> Result(Option(#(AttemptId, AttemptResult(budget))), Error(AgentError)) {
+  run_fallback(key, store, for: audience, events:)
+}
+```
+
 ### Admit a fallback with fresh provider input <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/fallback_dispatch.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
