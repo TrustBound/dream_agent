@@ -36,6 +36,7 @@ import dream_agent/handoff_test
 import dream_agent/hedge_test
 import dream_agent/history_test
 import dream_agent/hook_test
+import dream_agent/host_sandbox_test
 import dream_agent/limit_test
 import dream_agent/managed_test
 import dream_agent/mcp_test
@@ -152,6 +153,7 @@ pub fn main() {
     runtime_test.tests(),
     sandbox_test.tests(),
     container_sandbox_test.tests(),
+    host_sandbox_test.tests(),
     remote_sandbox_test.tests(),
     schema_test.tests(),
     reading(),
