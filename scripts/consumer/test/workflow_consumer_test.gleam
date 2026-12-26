@@ -4,6 +4,7 @@ import dream_agent/agent.{
   type Agent, type AgentBinding, add_publication, add_subscription, agent,
 }
 import dream_agent/config.{type Branch, type Definition, add_route, add_stage}
+import dream_agent/memory.{type Memory, serialize_item}
 import dream_agent/topic.{type Topic}
 import dream_agent/workflow.{type Voter, Voters, add_map_stage, add_vote_stage}
 
@@ -12,6 +13,7 @@ import proposal.{type Decision, type Design, type Findings, Approve, Escalate}
 pub fn main() {
   // Keep the examples type-checked without dispatching anything.
   let _examples = #(
+    encode_note,
     initial_stage,
     merge_reports,
     map_reports,
@@ -84,4 +86,8 @@ fn route_request(
       Escalate -> escalated
     }
   })
+}
+
+fn encode_note(notes: Memory(Nil, String), note: String) -> String {
+  serialize_item(notes, note)
 }

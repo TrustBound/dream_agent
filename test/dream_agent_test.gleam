@@ -51,6 +51,7 @@ import dream_agent/mcp_content_test
 import dream_agent/mcp_input_test
 import dream_agent/mcp_task_test
 import dream_agent/mcp_test
+import dream_agent/memory_test
 import dream_agent/message_test
 import dream_agent/migration_test
 import dream_agent/mock_model_test
@@ -166,6 +167,7 @@ pub fn main() {
     mcp_test.tests(),
     oauth_test.tests(),
     stdio_test.tests(),
+    memory_test.tests(),
     message_test.tests(),
     mode_test.tests(),
     migration_test.tests(),

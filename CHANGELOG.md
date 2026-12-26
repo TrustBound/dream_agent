@@ -12,6 +12,8 @@
 
 ### Added
 
+- Bind a typed memory schema to a store and select an audience for each item.
+
 - Measure journal commits, missed notifications, contested claims and shared reservations with a caller-supplied PostgreSQL test workload.
 
 - Follow the operator guide to inspect a managed runtime, drain a node and recover work under a new owner.
