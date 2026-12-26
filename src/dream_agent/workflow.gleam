@@ -7,26 +7,31 @@ import dream_access.{type Matcher}
 import dream_agent/access.{type ToolRef}
 import dream_agent/action.{type BusinessPrecondition}
 import dream_agent/agent.{
-  type Agent, type AgentBinding, create_workflow_agent, get_agent, get_agent_ref,
-  get_path, validate_content,
+  type Agent, type AgentBinding, add_link, create_workflow_agent, get_agent,
+  get_agent_ref, get_path, validate_content,
 }
 import dream_agent/config.{
   type Definition, type Pin, type Registry, type StoredInput, type StoredOutput,
-  Pin, StoredInput, deserialize_input, deserialize_output, require_contract,
-  require_definition, serialize_input,
+  Pin, StoredInput, create_stage_target, deserialize_input, deserialize_output,
+  parse_output, require_contract, require_definition, serialize_input,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/execution.{type InputKey, type Run, InputKey, InputSource}
 import dream_agent/failure.{
-  type WorkflowFailure, InvalidSuccessCount, WorkflowChanged, WorkflowIncomplete,
-  WorkflowResultMissing, WorkflowUnavailable,
+  type WorkflowFailure, ExpectedRouteChoices, InvalidSuccessCount,
+  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable,
 }
 import dream_agent/guardrail.{InputText, OutputText}
 import dream_agent/identity.{type DecisionId, type RunId, type SessionId, RunId}
 import dream_agent/internal/agent/contract.{create_contract}
-import dream_agent/internal/agent/stages.{type Routing, Destination, Script}
+import dream_agent/internal/agent/stages.{
+  type Branch, type Receipt, type Requirement, type Routing,
+  type Target as StageTarget, AnyOutcome, Batch, Branch, Child, Destination,
+  Every, Minimum, Scatter, Script, Selected,
+}
 import dream_agent/internal/provider/problem.{create_error}
 
 import dream_agent/message.{type ToolResult}
@@ -46,11 +51,13 @@ import dream_agent/replay.{
 import dream_agent/subagent.{type Parent}
 import dream_agent/topic.{type MessageId}
 import dream_agent/turn.{
-  type PublicationWork, type State, apply_reply, create_reply, get_child,
-  get_publication, get_request_input, get_request_position,
+  type ParallelWork, type PublicationWork, type State, apply_reply, create_reply,
+  get_batch, get_child, get_managed_batch, get_publication, get_request_input,
+  get_request_position,
 }
 import dream_errors.{type Error}
 import dream_uuid.{to_string as uuid_to_string}
+import gleam/dict.{type Dict, from_list, get}
 import gleam/json.{type Json, int, null, preprocessed_array, string, to_string}
 import gleam/list.{
   first, index_map, length, map, repeat, reverse, strict_zip, try_fold, try_map,
@@ -60,6 +67,19 @@ import gleam/result.{map_error, try}
 import gleam/set.{type Set, contains, insert, new}
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
+
+type StageBranch(input, output) {
+  StageBranch(target: StageTarget, definition: Definition(input, output))
+}
+
+type ParallelPlan(services, output) {
+  ParallelPlan(
+    plan: Plan,
+    readers: List(BranchReader(#(Int, String))),
+    advance: fn(List(#(Int, String))) ->
+      Result(State(services, output), Error(AgentError)),
+  )
+}
 
 /// The logical call within a particular run and version. Its identity
 /// survives changes of owner. Include loop iterations in the supplied key.
@@ -703,6 +723,251 @@ pub fn invocation_to_key(call: Invocation) -> String {
     position,
   ])
   |> to_string
+}
+
+/// Append a typed group. Register every exact binding and definition.
+/// A list result cannot serve as a finite route classifier.
+///
+/// ### Compose and recover typed checks <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/parallel_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, type AgentBinding, agent}
+/// import dream_agent/config.{type Definition, type StoredInput}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{type Parent}
+/// import dream_agent/turn.{type ParallelWork, type State}
+/// import dream_agent/workflow.{
+///   type AssignmentRule, type GroupStop, type Workflow, add_parallel_stage,
+///   get_parallel_stage, run_parallel_stage, stop_failed_stage,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn parallel_checks(
+///   checks: List(
+///     #(AgentBinding(services, String, String), Definition(String, String)),
+///   ),
+///   rule: AssignmentRule,
+/// ) -> Result(Agent(services, String, List(String)), Error(AgentError)) {
+///   agent(name: "checks") |> add_parallel_stage(checks, rule:)
+/// }
+///
+/// pub fn inspect_checks(
+///   work: ParallelWork,
+/// ) -> #(String, AssignmentRule, List(StoredInput)) {
+///   get_parallel_stage(work)
+/// }
+///
+/// pub fn advance_checks(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(State(services, output), Error(AgentError)) {
+///   run_parallel_stage(state, flow, stop:)
+/// }
+///
+/// pub fn close_checks(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(Nil, Error(AgentError)) {
+///   stop_failed_stage(state, flow, stop:)
+/// }
+/// ```
+pub fn add_parallel_stage(
+  agent: Agent(services, input, middle),
+  agents: List(
+    #(AgentBinding(services, middle, output), Definition(middle, output)),
+  ),
+  rule rule: AssignmentRule,
+) -> Result(Agent(services, input, List(output)), Error(AgentError)) {
+  use policy <- try(get_assignment_policy(rule, length(agents)))
+  let branches = map(agents, create_stage_branch)
+  let definitions = index_map(branches, create_slot)
+  let requirement = create_requirement(policy)
+  // Retain the typed encoders and indexed readers locally for this single stage.
+  Ok(add_link(
+    agent,
+    Child(
+      map(branches, get_target),
+      require_scalar,
+      fn(value) { build_batch(value, branches, requirement) },
+      fn(receipt) { parse_join(receipt, definitions) },
+    ),
+  ))
+}
+
+/// Inspect the original key, success rule and ordered inputs in a local harness.
+/// Resolve current access separately before executing a branch.
+///
+/// ### Compose and recover typed checks <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/parallel_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, type AgentBinding, agent}
+/// import dream_agent/config.{type Definition, type StoredInput}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{type Parent}
+/// import dream_agent/turn.{type ParallelWork, type State}
+/// import dream_agent/workflow.{
+///   type AssignmentRule, type GroupStop, type Workflow, add_parallel_stage,
+///   get_parallel_stage, run_parallel_stage, stop_failed_stage,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn parallel_checks(
+///   checks: List(
+///     #(AgentBinding(services, String, String), Definition(String, String)),
+///   ),
+///   rule: AssignmentRule,
+/// ) -> Result(Agent(services, String, List(String)), Error(AgentError)) {
+///   agent(name: "checks") |> add_parallel_stage(checks, rule:)
+/// }
+///
+/// pub fn inspect_checks(
+///   work: ParallelWork,
+/// ) -> #(String, AssignmentRule, List(StoredInput)) {
+///   get_parallel_stage(work)
+/// }
+///
+/// pub fn advance_checks(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(State(services, output), Error(AgentError)) {
+///   run_parallel_stage(state, flow, stop:)
+/// }
+///
+/// pub fn close_checks(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(Nil, Error(AgentError)) {
+///   stop_failed_stage(state, flow, stop:)
+/// }
+/// ```
+pub fn get_parallel_stage(
+  work: ParallelWork,
+) -> #(String, AssignmentRule, List(StoredInput)) {
+  let #(key, batch) = get_batch(work)
+  #(key, get_rule(batch.rule), map(batch.branches, serialize_stage_input))
+}
+
+/// Advance the registered group from authorized journal evidence. Supply the
+/// same transaction-bound cancellation writer as the group runner.
+///
+/// ### Compose and recover typed checks <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/parallel_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, type AgentBinding, agent}
+/// import dream_agent/config.{type Definition, type StoredInput}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{type Parent}
+/// import dream_agent/turn.{type ParallelWork, type State}
+/// import dream_agent/workflow.{
+///   type AssignmentRule, type GroupStop, type Workflow, add_parallel_stage,
+///   get_parallel_stage, run_parallel_stage, stop_failed_stage,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn parallel_checks(
+///   checks: List(
+///     #(AgentBinding(services, String, String), Definition(String, String)),
+///   ),
+///   rule: AssignmentRule,
+/// ) -> Result(Agent(services, String, List(String)), Error(AgentError)) {
+///   agent(name: "checks") |> add_parallel_stage(checks, rule:)
+/// }
+///
+/// pub fn inspect_checks(
+///   work: ParallelWork,
+/// ) -> #(String, AssignmentRule, List(StoredInput)) {
+///   get_parallel_stage(work)
+/// }
+///
+/// pub fn advance_checks(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(State(services, output), Error(AgentError)) {
+///   run_parallel_stage(state, flow, stop:)
+/// }
+///
+/// pub fn close_checks(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(Nil, Error(AgentError)) {
+///   stop_failed_stage(state, flow, stop:)
+/// }
+/// ```
+pub fn run_parallel_stage(
+  state: State(services, output),
+  flow: Workflow(services),
+  stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(State(services, output), Error(AgentError)) {
+  use stage <- try(create_parallel_plan(state, flow))
+  use joined <- try(run_required_plan(flow, stage.plan, stage.readers, stop))
+  apply_stage_join(stage, joined)
+}
+
+/// Recheck a parallel stage in the transaction saving a branch failure.
+/// The loader and stop writer must share that transaction and its tree lock.
+///
+/// ### Compose and recover typed checks <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/parallel_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, type AgentBinding, agent}
+/// import dream_agent/config.{type Definition, type StoredInput}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{type Parent}
+/// import dream_agent/turn.{type ParallelWork, type State}
+/// import dream_agent/workflow.{
+///   type AssignmentRule, type GroupStop, type Workflow, add_parallel_stage,
+///   get_parallel_stage, run_parallel_stage, stop_failed_stage,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn parallel_checks(
+///   checks: List(
+///     #(AgentBinding(services, String, String), Definition(String, String)),
+///   ),
+///   rule: AssignmentRule,
+/// ) -> Result(Agent(services, String, List(String)), Error(AgentError)) {
+///   agent(name: "checks") |> add_parallel_stage(checks, rule:)
+/// }
+///
+/// pub fn inspect_checks(
+///   work: ParallelWork,
+/// ) -> #(String, AssignmentRule, List(StoredInput)) {
+///   get_parallel_stage(work)
+/// }
+///
+/// pub fn advance_checks(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(State(services, output), Error(AgentError)) {
+///   run_parallel_stage(state, flow, stop:)
+/// }
+///
+/// pub fn close_checks(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+/// ) -> Result(Nil, Error(AgentError)) {
+///   stop_failed_stage(state, flow, stop:)
+/// }
+/// ```
+pub fn stop_failed_stage(
+  state: State(services, output),
+  flow: Workflow(services),
+  stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
+) -> Result(Nil, Error(AgentError)) {
+  use stage <- try(create_parallel_plan(state, flow))
+  use states <- try(load_progress(flow, stage.plan))
+  use _verified <- try(build_pending(flow, stage.plan, states))
+  use status <- try(build_required_result(states, stage.plan, stage.readers))
+  use _closed <- try(apply_group_stop(status, flow.parent, stage.plan, stop))
+  Ok(Nil)
 }
 
 /// Advance a managed child stage from its own committed receipt. Restore
@@ -1554,6 +1819,192 @@ pub fn run_revision_step(
   Ok(Revision(Writer(..receipt.writer, run: report.child), draft))
 }
 
+fn apply_stage_join(
+  stage: ParallelPlan(services, output),
+  joined: RequiredGroup(#(Int, String)),
+) -> Result(State(services, output), Error(AgentError)) {
+  case joined {
+    RequiredComplete(parts) -> stage.advance(parts)
+    RequiredFailed([#(_, reason), ..], _) -> Error(reason)
+    _ ->
+      Error(workflow_error(
+        stage.plan.step,
+        WorkflowIncomplete(stage.plan.step.key),
+      ))
+  }
+}
+
+fn create_stage_branch(
+  pair: #(AgentBinding(services, input, output), Definition(input, output)),
+) -> StageBranch(input, output) {
+  StageBranch(create_stage_target(pair.0, pair.1), pair.1)
+}
+
+fn get_target(branch: StageBranch(input, output)) -> StageTarget {
+  branch.target
+}
+
+fn create_slot(
+  branch: StageBranch(input, output),
+  index: Int,
+) -> #(Int, Definition(input, output)) {
+  #(index, branch.definition)
+}
+
+fn require_scalar() -> Result(List(#(String, List(output))), Error(AgentError)) {
+  Error(create_error(ConfigInvalid(ExpectedRouteChoices)))
+}
+
+fn create_requirement(policy: Option(SuccessPolicy)) -> Requirement {
+  case policy {
+    None -> Every
+    Some(AtLeast(count)) -> Minimum(count)
+    Some(BestEffort) -> AnyOutcome
+  }
+}
+
+fn get_rule(rule: Requirement) -> AssignmentRule {
+  case rule {
+    Every -> AllRequired
+    Minimum(count) -> PartialSuccess(AtLeast(count))
+    AnyOutcome -> PartialSuccess(BestEffort)
+  }
+}
+
+fn build_batch(
+  value: input,
+  branches: List(StageBranch(input, output)),
+  rule: Requirement,
+) {
+  Scatter(Batch(rule, map(branches, create_stage_argument(_, value))))
+}
+
+fn create_stage_argument(
+  branch: StageBranch(input, output),
+  value: input,
+) -> Branch {
+  let selected = Selected(branch.target, branch.definition.input.encode(value))
+  // The journal must validate each available body even while other branches are pending.
+  Branch(selected, fn(body) { validate_body(body, branch.definition) })
+}
+
+fn validate_body(
+  body: String,
+  definition: Definition(input, output),
+) -> Result(Nil, Error(AgentError)) {
+  use _decoded <- try(parse_output(body, definition.output))
+  Ok(Nil)
+}
+
+fn parse_join(
+  receipt: Receipt,
+  definitions: List(#(Int, Definition(input, output))),
+) -> Result(List(output), Error(AgentError)) {
+  // Both paths have already checked every position. Only successes have a body.
+  let bodies = from_list(receipt.parts)
+  use values <- try(
+    try_fold(definitions, [], fn(values, slot) {
+      parse_slot(values, slot, bodies)
+    }),
+  )
+  Ok(reverse(values))
+}
+
+fn parse_slot(
+  values: List(output),
+  slot: #(Int, Definition(input, output)),
+  bodies: Dict(Int, String),
+) -> Result(List(output), Error(AgentError)) {
+  case get(bodies, slot.0) {
+    Error(Nil) -> Ok(values)
+    Ok(body) -> {
+      use value <- try(parse_output(body, slot.1.output))
+      Ok([value, ..values])
+    }
+  }
+}
+
+fn serialize_stage_input(branch: Branch) -> StoredInput {
+  let child = branch.selected.target
+  StoredInput(Pin(child.agent, child.version), to_string(branch.selected.input))
+}
+
+fn create_parallel_plan(
+  state: State(services, output),
+  flow: Workflow(services),
+) -> Result(ParallelPlan(services, output), Error(AgentError)) {
+  use #(parent, execution, work, advance) <- try(get_managed_batch(state))
+  let #(key, batch) = get_batch(work)
+  let run = flow.parent.run
+  let step = StepKey(run.organization, run.id, run.pin, key)
+  use Nil <- try(require_execution(step, execution))
+  use Nil <- try(require_contract(run.pin, flow.registry, parent))
+  use _checked <- try(try_map(batch.branches, require_branch(_, flow.registry)))
+  use policy <- try(get_assignment_policy(
+    get_rule(batch.rule),
+    length(batch.branches),
+  ))
+  let inputs =
+    index_map(batch.branches, fn(branch, index) {
+      create_stage_slot(branch, index, policy)
+    })
+  let readers = index_map(batch.branches, create_stage_reader)
+  Ok(ParallelPlan(Plan(step, run.pin, inputs), readers, advance))
+}
+
+fn require_branch(
+  branch: Branch,
+  registry: Registry(services),
+) -> Result(Nil, Error(AgentError)) {
+  let child = branch.selected.target
+  require_contract(Pin(child.agent, child.version), registry, child.contract)
+}
+
+fn create_stage_slot(
+  branch: Branch,
+  index: Int,
+  policy: Option(SuccessPolicy),
+) -> #(Position, String) {
+  let input = serialize_stage_input(branch)
+  #(create_position(input.pin, index, policy), input.body)
+}
+
+fn create_stage_reader(
+  branch: Branch,
+  index: Int,
+) -> BranchReader(#(Int, String)) {
+  // Preserve slot identity when failed positions are missing from a partial join.
+  BranchReader(fn(progress, step) {
+    deserialize_stage_branch(progress, step, branch, index)
+  })
+}
+
+fn deserialize_stage_branch(
+  progress: Progress,
+  step: StepKey,
+  branch: Branch,
+  index: Int,
+) -> Result(BranchReport(#(Int, String)), Error(AgentError)) {
+  use id, stored <- apply_branch_reader(progress, step)
+  deserialize_stage_success(id, stored, branch, index)
+}
+
+fn deserialize_stage_success(
+  id: RunId,
+  stored: StoredOutput,
+  branch: Branch,
+  index: Int,
+) -> Result(BranchReport(#(Int, String)), Error(AgentError)) {
+  let child = branch.selected.target
+  case stored.pin == Pin(child.agent, child.version) {
+    False -> Error(create_error(DefinitionUnavailable))
+    True -> {
+      use Nil <- try(branch.validate(stored.body))
+      Ok(BranchReport(id, Ok(#(index, stored.body))))
+    }
+  }
+}
+
 fn get_assignment_policy(
   rule: AssignmentRule,
   size: Int,
@@ -2326,11 +2777,20 @@ fn deserialize_branch(
   step: StepKey,
   target: Target(services, input, output),
 ) -> Result(BranchReport(output), Error(AgentError)) {
+  use child, stored <- apply_branch_reader(progress, step)
+  deserialize_success(child, stored, target)
+}
+
+fn apply_branch_reader(
+  progress: Progress,
+  step: StepKey,
+  read: fn(RunId, StoredOutput) ->
+    Result(BranchReport(output), Error(AgentError)),
+) -> Result(BranchReport(output), Error(AgentError)) {
   case progress {
     Recorded(child, Available(Error(cause))) ->
       Ok(BranchReport(child, Error(cause)))
-    Recorded(child, Available(Ok(stored))) ->
-      deserialize_success(child, stored, target)
+    Recorded(child, Available(Ok(stored))) -> read(child, stored)
     _ -> Error(workflow_error(step, WorkflowIncomplete(step.key)))
   }
 }

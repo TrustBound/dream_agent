@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Recover parallel stages in an agent pipeline from the same authorized journal as named assignments.
+
 - Load skill documents and resources from authorized handles and check declarations against registered tool identities.
 
 - Recover registered schedules independently and detect missing or ambiguous plans before delivery.

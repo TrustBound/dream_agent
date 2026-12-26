@@ -8007,3 +8007,13 @@ Pass `create_skill_loader` an authorized snapshot, a folder listing, a file read
 After review, pass an entry and the current offer to `find_skill_tools`. The optional `allowed-tools` field uses the space-separated form in the Agent Skills specification. A missing field returns `None`. An empty declaration returns `Some([])`. A non-text value or resolver failure returns an error. The trusted resolver receives the entry and each complete declaration. Check the original version and reject any syntax or scope the handler cannot enforce. Never strip a qualifier to make a broader tool match.
 
 Only current bindings whose stable references were selected can appear in the result. Preserve the original handler order. The harness still checks authority for each call, including its arguments and revision. No skill content executes while loading.
+
+## Compose parallel checks
+
+Use `workflow.add_parallel_stage` to append checks that accept the preceding output. Pair each binding with its definition. Their input and result types must agree, but each position can have its own codec. Choose `AllRequired`, `PartialSuccess(AtLeast(count))` or `PartialSuccess(BestEffort)`. The next stage receives a list of successes in declaration order. An invalid minimum fails during composition.
+
+A standalone harness handles `NeedParallel`. Read the work with `workflow.get_parallel_stage`. Its list positions start at zero. Authorize the assignments and return one `BranchAnswer` per position, including failures, through the original request. Each answer identifies its index, agent and definition. Raise an uncertain infrastructure failure on the request itself. Keep raw arguments and child reports private.
+
+For a managed stage call `workflow.run_parallel_stage` on the restored state. The original stage position is the assignment group key. The journal checks the complete ordered plan and current access. A finished branch is read with its original decoder. Missing content, a changed definition or an invalid result prevents recovery. Reaching a minimum does not abandon another child.
+
+In the transaction saving a failed branch call `workflow.stop_failed_stage` with the original stage state and transaction-bound workflow. Use the same tree lock for authorization, closure, sibling cancellation and admission. Roll back on uncertainty. The join also checks the group on recovery. If outstanding work remains, the registered driver reports `WorkflowIncomplete`. Keep the state and consult the journal before advancing. The caller controls scheduling and any later attempt.

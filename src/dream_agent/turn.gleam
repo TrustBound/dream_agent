@@ -13,12 +13,14 @@ import dream_agent/error.{
 import dream_agent/failure.{type SchemaFault, InvalidCorrectionCount}
 import dream_agent/guardrail.{InputText, OutputText}
 import dream_agent/identity.{type DefinitionVersion}
-import dream_agent/internal/agent/contract.{type LocalContract}
+import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/stages.{
-  type Bound, type Cursor, type Launch, type Link, type Prepared, type Receipt,
-  type Routing, type Sequence, type Target, Bound, Classifier, Cursor,
-  Destination, Direct, FromModel, Initial, Link, Linked, ModelOnly, Publish,
-  Receipt, Target, build_deliveries, create_cursor,
+  type Batch, type Bound, type Branch, type Cursor, type DispatchInput,
+  type Launch, type Link, type Prepared, type Receipt, type Requirement,
+  type Routing, type Selected, type Sequence, type Target, Bound, Classifier,
+  Cursor, Destination, Direct, Every, FromModel, Initial, Link, Linked, Minimum,
+  ModelOnly, Publish, Receipt, Scatter, Selected, Send, Target, build_deliveries,
+  create_cursor, input_to_json,
 }
 import dream_agent/message.{
   type AssistantPart, type Message, type ToolResult, AssistantMessage,
@@ -42,10 +44,13 @@ import gleam/erlang/reference.{type Reference, new}
 import gleam/function.{identity}
 import gleam/int.{to_string as int_to_string}
 import gleam/json.{type Json, to_string}
-import gleam/list.{append, filter_map, length, map, try_map, unique}
+import gleam/list.{
+  append, filter_map, index_map, length, map, reverse, strict_zip, try_fold,
+  try_map, unique,
+}
 import gleam/option.{type Option, None, Some}
-import gleam/result.{map as map_result, try}
-import gleam/string.{concat}
+import gleam/result.{map as map_result, map_error, try}
+import gleam/string.{concat, join}
 
 /// Choose how a checked turn handles an answer that fails schema validation.
 pub type CorrectionPolicy {
@@ -82,6 +87,12 @@ pub opaque type State(services, output) {
   Pending(Turn(output))
   /// Keep the step key, definition and output reader together.
   Stage(StepRequest(StageWork, StageResult), Reader(output))
+  /// Retain the original join independently of the child result order.
+  Gathering(
+    StepRequest(ParallelWork, List(BranchAnswer)),
+    Cursor(output),
+    Option(LocalContract),
+  )
   /// Resume from the preceding result only after the journal confirms delivery.
   Publishing(
     StepRequest(PublicationWork, MessageId),
@@ -124,6 +135,8 @@ pub type Plan(output) {
   NeedTools(StepRequest(ToolBatch, ToolBatchResult))
   /// Apply a named operation under a versioned codec.
   NeedStage(StepRequest(StageWork, StageResult))
+  /// Read the private assignments with workflow.get_parallel_stage.
+  NeedParallel(StepRequest(ParallelWork, List(BranchAnswer)))
   /// Authorize and journal the exact publication before replying.
   NeedPublication(StepRequest(PublicationWork, MessageId))
   /// Collect data independently from any approval.
@@ -189,6 +202,27 @@ pub type StageWork {
   )
 }
 
+/// A private ordered batch. Its input codecs run before the harness gets it.
+pub opaque type ParallelWork {
+  ParallelWork(key: String, batch: Batch)
+}
+
+/// Return one outcome per declared position, in order. A branch failure
+/// is separate from a failure to retrieve a result.
+pub type BranchAnswer {
+  /// Use the original index, agent and definition even for a failed child.
+  BranchAnswer(
+    index: Int,
+    agent: AgentRef,
+    version: DefinitionVersion,
+    result: Result(Json, Error(AgentError)),
+  )
+}
+
+type Join {
+  Join(parts: List(#(Int, String)), failures: List(Error(AgentError)))
+}
+
 /// The serialized output of the selected stage.
 pub type StageResult {
   /// Check the definition and step before accepting the typed result.
@@ -235,13 +269,21 @@ type Turn(output) {
 
 type Reader(output) {
   Standalone(Schema(output))
-  Composed(cursor: Cursor(output), parent: Option(LocalContract))
+  Composed(
+    target: Target,
+    cursor: Cursor(output),
+    parent: Option(LocalContract),
+  )
 }
 
 type Response(output) {
   Posts(deliveries: List(Prepared), next: Response(output))
   Final(value: output, parent: Option(LocalContract))
-  Dispatch(cursor: Cursor(output), input: Json, parent: Option(LocalContract))
+  Dispatch(
+    cursor: Cursor(output),
+    input: DispatchInput,
+    parent: Option(LocalContract),
+  )
 }
 
 type Observation {
@@ -249,6 +291,7 @@ type Observation {
   FallbackAnswer(ModelWork, ModelResponse)
   ToolAnswers(ToolBatchResult)
   StageAnswer(StageResult)
+  BranchAnswers(List(BranchAnswer))
   Published(MessageId)
   SubmittedData(InputAnswer)
 }
@@ -434,6 +477,7 @@ pub fn get_plan(
     Unprepared(reason) -> Error(reason)
     Pending(turn) -> Ok(get_pending_plan(turn))
     Stage(request, _) -> Ok(NeedStage(request))
+    Gathering(request, ..) -> Ok(NeedParallel(request))
     Publishing(request, ..) | Posting(request, ..) ->
       Ok(NeedPublication(request))
     CollectInput(request, _) -> Ok(NeedInput(request))
@@ -581,7 +625,7 @@ pub fn apply_reply(
 /// ```
 pub fn get_stage_agent(state: State(services, output)) -> Option(AgentRef) {
   case state {
-    Stage(_, Composed(cursor, _)) -> Some(cursor.target.agent)
+    Stage(_, Composed(target, _, _)) -> Some(target.agent)
     _ -> None
   }
 }
@@ -603,22 +647,54 @@ pub fn get_publication(
   }
 }
 
+/// Inspect the prepared group without transferring execution authority.
+@internal
+pub fn get_batch(work: ParallelWork) -> #(String, Batch) {
+  #(work.key, work.batch)
+}
+
+/// Bind managed work to the original registered parent and execution.
+@internal
+pub fn get_managed_batch(
+  state: State(services, output),
+) -> Result(
+  #(
+    LocalContract,
+    String,
+    ParallelWork,
+    fn(List(#(Int, String))) ->
+      Result(State(services, output), Error(AgentError)),
+  ),
+  Error(AgentError),
+) {
+  case state {
+    Gathering(request, cursor, Some(parent) as origin) ->
+      // Resume only this exact cursor after the managed join has validated its results.
+      Ok(
+        #(parent, request.binding.execution, request.work, fn(parts) {
+          apply_join(request, cursor, origin, parts)
+        }),
+      )
+    _ -> Error(create_mismatch(WrongStep))
+  }
+}
+
 /// Resolve a managed stage from the opaque state, never from an operation name.
 @internal
 pub fn get_child(
   state: State(services, output),
 ) -> Result(Bound(State(services, output)), Error(AgentError)) {
   case state {
-    Stage(request, Composed(cursor, Some(parent) as origin)) ->
+    Stage(request, Composed(target, cursor, Some(parent) as origin)) ->
       // Save the same reader and position used by apply_reply with the pinned target.
       Ok(
         Bound(
           parent,
-          cursor.target,
+          target,
           request.work.key,
           request.work.input,
           request.binding.execution,
-          fn(body) { apply_cursor(request, cursor, body, origin) },
+          fn(body) { apply_cursor(request, target, cursor, body, origin) },
         ),
       )
     _ -> Error(create_mismatch(WrongStep))
@@ -905,7 +981,9 @@ fn build_direct_launch(
   cursor: Cursor(mapped),
   parent: Option(LocalContract),
 ) -> State(services, mapped) {
-  case validate_content(agent, InputText(to_string(launch.input))) {
+  case
+    validate_content(agent, InputText(to_string(input_to_json(launch.input))))
+  {
     Error(reason) -> Unprepared(reason)
     Ok(Nil) -> {
       let next = Cursor(..cursor, position: 1 + length(launch.deliveries))
@@ -977,17 +1055,36 @@ fn apply_transform(
 fn create_stage(
   binding: Binding,
   cursor: Cursor(output),
-  input: Json,
+  input: DispatchInput,
   parent: Option(LocalContract),
 ) -> State(services, output) {
+  case input {
+    Send(selected) -> create_child_stage(binding, cursor, selected, parent)
+    Scatter(batch) -> {
+      let work = ParallelWork(int_to_string(cursor.position), batch)
+      Gathering(StepRequest(work, binding, BranchAnswers), cursor, parent)
+    }
+  }
+}
+
+fn create_child_stage(
+  binding: Binding,
+  cursor: Cursor(output),
+  selected: Selected,
+  parent: Option(LocalContract),
+) -> State(services, output) {
+  let Selected(target, input) = selected
   let work =
     StageWork(
-      cursor.target.version,
-      create_stage_key(cursor.position, cursor.target.routing),
-      cursor.target.structure.name,
+      target.version,
+      create_stage_key(cursor.position, target.routing),
+      target.structure.name,
       input,
     )
-  Stage(StepRequest(work, binding, StageAnswer), Composed(cursor, parent))
+  Stage(
+    StepRequest(work, binding, StageAnswer),
+    Composed(target, cursor, parent),
+  )
 }
 
 fn create_stage_key(position: Int, routing: Routing) -> String {
@@ -999,20 +1096,25 @@ fn create_stage_key(position: Int, routing: Routing) -> String {
 
 fn apply_cursor(
   request: StepRequest(StageWork, StageResult),
+  target: Target,
   cursor: Cursor(output),
   body: String,
   parent: Option(LocalContract),
 ) -> Result(State(services, output), Error(AgentError)) {
   let binding = create_successor_binding(request.binding)
-  let target = cursor.target
   case target.routing {
     Classifier(_, choose) -> {
       use selected <- try(choose(body, to_string(request.work.input)))
       let destination = create_destination(selected.target, target)
-      let next = Cursor(..cursor, target: destination)
-      Ok(create_stage(binding, next, selected.input, parent))
+      Ok(create_child_stage(
+        binding,
+        cursor,
+        Selected(destination, selected.input),
+        parent,
+      ))
     }
-    _ -> apply_receipt(binding, cursor, Receipt(target.contract, body), parent)
+    _ ->
+      apply_receipt(binding, cursor, Receipt(target.contract, body, []), parent)
   }
 }
 
@@ -1051,9 +1153,9 @@ fn apply_link(
       let work = PublicationWork(int_to_string(next.position), delivery.build)
       Ok(Publishing(StepRequest(work, binding, Published), next, body, parent))
     }
-    Link(target, convert) -> {
+    Link(_, convert) -> {
       use input <- try(convert(body))
-      Ok(create_stage(binding, Cursor(..next, target:), input, parent))
+      Ok(create_stage(binding, next, input, parent))
     }
   }
 }
@@ -1079,6 +1181,7 @@ fn require_binding(
     Complete(_) -> Error(create_mismatch(WrongStep))
     Pending(turn) -> Ok(turn.binding)
     Stage(request, _) -> Ok(request.binding)
+    Gathering(request, ..) -> Ok(request.binding)
     Publishing(request, ..) | Posting(request, ..) -> Ok(request.binding)
     CollectInput(request, _) -> Ok(request.binding)
   }
@@ -1124,11 +1227,105 @@ fn route_reply(
         body,
         parent,
       )
+    True, Gathering(request, cursor, parent), Ok(BranchAnswers(answers)) ->
+      apply_answers(request, cursor, parent, answers)
     True, Stage(request, schema), Ok(StageAnswer(answer)) ->
       apply_stage_result(request, schema, answer)
     True, CollectInput(_, schema), Ok(SubmittedData(answer)) ->
       apply_data(answer.value, schema)
     _, _, _ -> Error(create_mismatch(WrongBranch))
+  }
+}
+
+fn apply_answers(
+  request: StepRequest(ParallelWork, List(BranchAnswer)),
+  cursor: Cursor(output),
+  parent: Option(LocalContract),
+  answers: List(BranchAnswer),
+) -> Result(State(services, output), Error(AgentError)) {
+  use parts <- try(join_answers(request.work.batch, answers))
+  apply_join(request, cursor, parent, parts)
+}
+
+fn apply_join(
+  request: StepRequest(ParallelWork, List(BranchAnswer)),
+  cursor: Cursor(output),
+  parent: Option(LocalContract),
+  parts: List(#(Int, String)),
+) -> Result(State(services, output), Error(AgentError)) {
+  let body = "[" <> join(map(parts, get_body), ",") <> "]"
+  let receipt = Receipt(create_contract(request.work.batch, Nil), body, parts)
+  apply_receipt(
+    create_successor_binding(request.binding),
+    cursor,
+    receipt,
+    parent,
+  )
+}
+
+fn get_body(part: #(Int, String)) -> String {
+  part.1
+}
+
+fn join_answers(
+  batch: Batch,
+  answers: List(BranchAnswer),
+) -> Result(List(#(Int, String)), Error(AgentError)) {
+  let expected = index_map(batch.branches, create_expected)
+  use pairs <- try(strict_zip(expected, answers) |> map_error(invalid_batch))
+  use joined <- try(try_fold(pairs, Join([], []), add_answer))
+  join_parts(batch.rule, joined, reverse(joined.failures), length(joined.parts))
+}
+
+fn create_expected(branch: Branch, index: Int) -> #(Int, Branch) {
+  #(index, branch)
+}
+
+fn join_parts(
+  rule: Requirement,
+  joined: Join,
+  failures: List(Error(AgentError)),
+  count: Int,
+) -> Result(List(#(Int, String)), Error(AgentError)) {
+  case rule, failures, count {
+    Every, [failure, ..], _ -> Error(failure)
+    Minimum(needed), [failure, ..], successes if successes < needed ->
+      Error(failure)
+    _, _, _ -> Ok(reverse(joined.parts))
+  }
+}
+
+fn invalid_batch(_reason: Nil) -> Error(AgentError) {
+  create_mismatch(IncompatibleAnswer)
+}
+
+fn add_answer(
+  joined: Join,
+  pair: #(#(Int, Branch), BranchAnswer),
+) -> Result(Join, Error(AgentError)) {
+  let #(#(index, branch), answer) = pair
+  let target = branch.selected.target
+  case
+    #(index, target.agent, target.version)
+    == #(answer.index, answer.agent, answer.version)
+  {
+    False -> Error(create_mismatch(IncompatibleAnswer))
+    True -> add_branch_result(joined, branch, answer)
+  }
+}
+
+fn add_branch_result(
+  joined: Join,
+  branch: Branch,
+  answer: BranchAnswer,
+) -> Result(Join, Error(AgentError)) {
+  case answer.result {
+    Error(reason) -> Ok(Join(..joined, failures: [reason, ..joined.failures]))
+    Ok(value) -> {
+      let body = to_string(value)
+      use Nil <- try(branch.validate(body))
+      Ok(Join(..joined, parts: [#(answer.index, body), ..joined.parts]))
+    }
   }
 }
 
@@ -1143,8 +1340,8 @@ fn apply_stage_result(
     reader
   {
     True, Standalone(schema) -> apply_data(answer.value, schema)
-    True, Composed(cursor, parent) ->
-      apply_cursor(request, cursor, to_string(answer.value), parent)
+    True, Composed(target, cursor, parent) ->
+      apply_cursor(request, target, cursor, to_string(answer.value), parent)
     False, _ -> Error(create_mismatch(IncompatibleAnswer))
   }
 }

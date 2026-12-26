@@ -36,6 +36,24 @@ def expect_type_error(root, problem, expression, markers, imports=""):
     print(f"Detected {problem}")
 
 
+def check_parallel_forms(copy):
+    imports = ("import dream_agent/workflow.{AllRequired, add_parallel_stage}\n"
+               "import dream_agent/config.{type Definition}")
+    expect_type_error(copy, "a parallel check whose input differs from the preceding output",
+                      'fn(parent: Agent(Nil, String, Int), codec: Definition(String, String)) { '
+                      'add_parallel_stage(parent, [#(helper, codec)], rule: AllRequired) }',
+                      ["Type mismatch", "Int", "String"], imports)
+    expect_type_error(copy, "a parallel group with incompatible result types",
+                      'fn(other: agent.AgentBinding(Nil, String, Int), codec: Definition(String, String), '
+                      'different: Definition(String, Int)) { add_parallel_stage(definition, '
+                      '[#(helper, codec), #(other, different)], rule: AllRequired) }',
+                      ["Type mismatch", "Int", "String"], imports)
+    expect_type_error(copy, "a parallel check over another service type",
+                      'fn(parent: Agent(Int, String, String), codec: Definition(String, String)) { '
+                      'add_parallel_stage(parent, [#(helper, codec)], rule: AllRequired) }',
+                      ["Type mismatch", "Int", "Nil"], imports)
+
+
 def check_schedule_forms(copy):
     imports = (
         "import dream_agent/config.{add_schedule, create_config}\n"
@@ -77,6 +95,7 @@ def main():
         copy = Path(directory) / package
         shutil.copytree(".", copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
         check_schedule_forms(copy)
+        check_parallel_forms(copy)
         check_agent_capacity(copy)
         guide = copy / "build/dev/docs" / package / "guides/index.html"
         rendered = guide.read_text()

@@ -55,9 +55,10 @@ import dream_agent/schema.{enum_schema, integer_schema}
 import dream_agent/subagent.{type Parent, Parent, TreeClaim}
 import dream_agent/topic.{MessageId, Publication, create_text_topic, topic}
 import dream_agent/turn.{
-  type Plan as PlanResult, type State, NeedModel, NeedPublication, NeedStage,
-  Produced, StageResult, StageWork, StepPosition, apply_reply, create_reply,
-  create_state, get_plan, get_request_input, get_request_position,
+  type Plan as PlanResult, type State, BranchAnswer, NeedModel, NeedParallel,
+  NeedPublication, NeedStage, Produced, StageResult, StageWork, StepPosition,
+  apply_reply, create_reply, create_state, get_plan, get_request_input,
+  get_request_position,
 }
 import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
@@ -90,11 +91,12 @@ import gleam/erlang/process.{
 }
 import gleam/int.{to_string as int_to_string}
 import gleam/json.{
-  type Json, UnexpectedEndOfInput, int, object, string, to_string,
+  type Json, UnexpectedEndOfInput, array, int, object, string, to_string,
 }
 import gleam/list.{each, index_map, reverse, try_fold}
 import gleam/option.{None, Some}
 import gleam/result.{try}
+import gleam/string.{join}
 import gleam/time/duration.{seconds}
 import gleam/time/timestamp.{from_unix_seconds}
 import snippets/adapter.{adapter}
@@ -105,6 +107,9 @@ import snippets/draw_agent.{draw_agent}
 import snippets/drive_agents.{drive_agents}
 import snippets/drive_research.{drive_research}
 import snippets/order_form.{order_form}
+import snippets/parallel_stage.{
+  advance_checks, close_checks, inspect_checks, parallel_checks,
+}
 import snippets/partial_agents.{partial_agents}
 import snippets/publish_count.{publish_count}
 import snippets/registered.{text_definition}
@@ -2967,6 +2972,444 @@ pub fn tests() -> TestSuite {
         |> or_fail_with("Validate the requirement before any work")
       },
     ),
+    it("encode a shared input with both declared codecs", fn() {
+      // Arrange
+      let state = local_checks(AllRequired)
+      let assert Ok(NeedParallel(request)) = get_plan(state)
+      // Act
+      let actual = inspect_checks(get_request_input(request))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #("1", AllRequired, [
+          StoredInput(child_pin(), encode("draft")),
+          StoredInput(check_pin(), to_string(envelope("draft"))),
+        ]),
+      )
+      |> or_fail_with("Both definitions must encode the original typed input")
+    }),
+    it("read the second slot after a failed first check", fn() {
+      // Arrange
+      let state = local_checks(PartialSuccess(AtLeast(1)))
+      let answers = [
+        first_answer(Error(failure())),
+        last_answer(Ok(envelope("passed"))),
+      ]
+      // Act
+      let assert Ok(done) = submit_checks(state, answers)
+      let actual = get_plan(done)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced(["passed"])))
+      |> or_fail_with("The second slot needs its own decoder")
+    }),
+    it("retain the order of all successful checks", fn() {
+      // Arrange
+      let state = local_checks(AllRequired)
+      // Act
+      let assert Ok(done) =
+        submit_checks(state, [
+          first_answer(Ok(string("one"))),
+          last_answer(Ok(envelope("two"))),
+        ])
+      let actual = get_plan(done)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced(["one", "two"])))
+      |> or_fail_with("Read in declaration order")
+    }),
+    it("accept no successful results only for best effort", fn() {
+      // Arrange
+      let state = local_checks(PartialSuccess(BestEffort))
+      let answers = [
+        first_answer(Error(failure())),
+        last_answer(Error(failure())),
+      ]
+      // Act
+      let assert Ok(done) = submit_checks(state, answers)
+      let actual = get_plan(done)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced([])))
+      |> or_fail_with("Best effort can return an empty list")
+    }),
+    it("fail required and impossible minimum joins", fn() {
+      // Arrange
+      let answers = [
+        first_answer(Error(failure())),
+        last_answer(Ok(envelope("ok"))),
+      ]
+      // Act
+      let actual = #(
+        submit_checks(local_checks(AllRequired), answers),
+        submit_checks(local_checks(PartialSuccess(AtLeast(2))), answers),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Error(failure()), Error(failure())))
+      |> or_fail_with("Preserve the first failure")
+    }),
+    it("refuse missing and reordered replies even for best effort", fn() {
+      // Arrange
+      let state = local_checks(PartialSuccess(BestEffort))
+      let first = first_answer(Ok(string("ok")))
+      let last = last_answer(Ok(envelope("ok")))
+      // Act
+      let actual = #(
+        result.is_error(submit_checks(state, [first])),
+        result.is_error(submit_checks(state, [last, first])),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(True, True))
+      |> or_fail_with("An omitted branch is not a failed branch")
+    }),
+    it("check group membership before opening managed work", fn() {
+      // Arrange
+      let root = parallel_root(AllRequired)
+      let missing =
+        create_config()
+        |> add_provider(adapter())
+        |> add_agent(binding(), definition: definition())
+        |> add_agent(
+          create_binding(root, reference: parent().run.pin.agent),
+          definition: group_codec(),
+        )
+      // Act
+      let actual = #(
+        result.is_error(validate_config(missing)),
+        result.is_error(parallel_checks(
+          checks_list(),
+          PartialSuccess(AtLeast(3)),
+        )),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(True, True))
+      |> or_fail_with("Missing definitions and impossible counts cannot start")
+    }),
+    it("preserve a vacuous all-required group without inventing a child", fn() {
+      // Arrange
+      let assert Ok(root) = parallel_checks([], AllRequired)
+      let state = create_state(root, input: "draft", reference: "local")
+      // Act
+      let assert Ok(done) = submit_checks(state, [])
+      let actual = #(draw_agent(root), get_plan(done))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#("flowchart TD\n  n0[\"checks\"]", Ok(Produced([]))))
+      |> or_fail_with("An empty stage has no targets")
+    }),
+    it("join branches before starting a following typed child", fn() {
+      // Arrange
+      let next =
+        agent(name: "finish")
+        |> model(Model("example", "local", ModelOptions([])))
+        |> input(fn(values) { join(values, ",") })
+        |> create_binding(reference: create_agent_ref(max))
+      let codec =
+        Definition(
+          DefinitionVersion("list"),
+          group_codec().output,
+          definition().output,
+        )
+      let root =
+        parallel_root(AllRequired) |> add_stage(next, definition: codec)
+      let state = create_state(root, input: "draft", reference: "local")
+      // Act
+      let assert Ok(after) =
+        submit_checks(state, [
+          first_answer(Ok(string("one"))),
+          last_answer(Ok(envelope("two"))),
+        ])
+      let assert Ok(NeedStage(request)) = get_plan(after)
+      let work = get_request_input(request)
+      let actual = #(work.key, to_string(work.input), draw_agent(root))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        "2",
+        "[\"one\",\"two\"]",
+        "flowchart TD\n  n0[\"checks\"]\n  n1[\"researcher\"]\n  n0 --> n1\n  n2[\"quality\"]\n  n0 --> n2\n  n3[\"finish\"]\n  n1 --> n3\n  n2 --> n3",
+      ))
+      |> or_fail_with("Render both branches and join them in input order")
+    }),
+    it("reject a list as a classifier without finite choices", fn() {
+      // Arrange
+      let classifier =
+        create_binding(
+          parallel_root(AllRequired),
+          reference: create_agent_ref(max),
+        )
+      // Act
+      let actual =
+        config.add_route(
+          agent(name: "router"),
+          using: classifier,
+          definition: group_codec(),
+          to: fn(_) { Branch(binding(), definition()) },
+        )
+        |> result.is_error
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with("A list is not a finite enum")
+    }),
+    it("restore the original typed list without repeating completed work", fn() {
+      // Arrange
+      let rule = PartialSuccess(AtLeast(1))
+      let flow =
+        parallel_flow(rule, [
+          Recorded(RunId(nil), Available(Error(failure()))),
+          second_success(),
+        ])
+      let state = restore(flow.registry)
+      // Act
+      let assert Ok(done) = advance_checks(state, flow, unexpected_stop)
+      let actual = get_plan(done)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced(StoredOutput(parent().run.pin, "[\"second\"]"))))
+      |> or_fail_with("Managed recovery uses the surviving slot")
+    }),
+    it("fence live sibling admission in the failure transaction", fn() {
+      // Arrange
+      let failed = RunId(nil)
+      let sibling = RunId(max)
+      let flow =
+        parallel_flow(AllRequired, [
+          Recorded(failed, Available(Error(failure()))),
+          Started(sibling),
+        ])
+      let state = restore(flow.registry)
+      let events = new_subject()
+      // Act
+      let actual =
+        observe(
+          close_checks(state, flow, fn(owner, change) {
+            send(events, Stopped(owner, change))
+            Ok(Nil)
+          }),
+          events,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(Nil), [
+          Stopped(
+            parent(),
+            GroupStop(parallel_plan(AllRequired), [failed], [sibling]),
+          ),
+        ]),
+      )
+      |> or_fail_with("No branch may be scheduled while closing admission")
+    }),
+    it("propagate committed failure after stopping a required group", fn() {
+      // Arrange
+      let flow =
+        parallel_flow(AllRequired, [
+          Recorded(RunId(nil), Available(Error(failure()))),
+          second_success(),
+        ])
+      // Act
+      let actual =
+        advance_checks(restore(flow.registry), flow, fn(_, _) { Ok(Nil) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure()))
+      |> or_fail_with("Return the journaled failure")
+    }),
+    it("withhold malformed and removed branch results in a partial stage", fn() {
+      // Arrange
+      let rule = PartialSuccess(BestEffort)
+      let flow =
+        parallel_flow(rule, [
+          answer(RunId(nil), "first"),
+          Recorded(RunId(max), Removed),
+        ])
+      let state = restore(flow.registry)
+      let bad =
+        parallel_flow(rule, [
+          answer(RunId(nil), "first"),
+          answer(RunId(max), "substituted"),
+        ])
+      // Act
+      let actual = #(
+        result.is_error(advance_checks(state, flow, unexpected_stop)),
+        result.is_error(advance_checks(state, bad, unexpected_stop)),
+        result.is_error(advance_checks(
+          local_checks(rule),
+          flow,
+          unexpected_stop,
+        )),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(True, True, True))
+      |> or_fail_with(
+        "Best effort must not turn corrupt evidence into a branch failure",
+      )
+    }),
+    it("resume only the unfinished slot after reaching a minimum", fn() {
+      // Arrange
+      let rule = PartialSuccess(AtLeast(1))
+      let saved = second_success()
+      let plan = parallel_plan(rule)
+      let child = RunId(namespace_oid)
+      let other =
+        Recorded(
+          RunId(max),
+          Available(
+            Ok(StoredOutput(check_pin(), to_string(envelope("second")))),
+          ),
+        )
+      let before = snapshot(plan, [Started(child), other])
+      let after = snapshot(plan, [answer(child, "answer"), other])
+      let events = new_subject()
+      let flow =
+        Workflow(
+          ..script(before, after, events),
+          registry: parallel_flow(rule, [Unstarted, saved]).registry,
+        )
+      let position = Partial(0, child_pin(), AtLeast(1))
+      let call =
+        Continue(
+          plan.step,
+          position,
+          StoredInput(child_pin(), encode("draft")),
+          child,
+        )
+      // Act
+      let assert Ok(done) =
+        advance_checks(restore(flow.registry), flow, unexpected_stop)
+      let actual = observe(get_plan(done), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          Ok(
+            Produced(StoredOutput(parent().run.pin, "[\"answer\",\"second\"]")),
+          ),
+          [
+            Loaded(plan),
+            Ran(call),
+            Saved(call, report(child, "answer")),
+            Loaded(plan),
+          ],
+        ),
+      )
+      |> or_fail_with(
+        "A finished check cannot run again and a reachable sibling still finishes",
+      )
+    }),
+    it(
+      "refuse changed authority and a substituted success rule on replay",
+      fn() {
+        // Arrange
+        let moves = [answer(RunId(nil), "first"), second_success()]
+        let flow = parallel_flow(AllRequired, moves)
+        let state = restore(flow.registry)
+        let changed = snapshot(parallel_plan(PartialSuccess(BestEffort)), moves)
+        let lost =
+          Snapshot(
+            ..snapshot(parallel_plan(AllRequired), moves),
+            access: AccessDenied,
+          )
+        // Act
+        let actual = #(
+          advance_checks(
+            state,
+            Workflow(..flow, load: fn(_, _) { Ok(changed) }),
+            unexpected_stop,
+          ),
+          advance_checks(
+            state,
+            Workflow(..flow, load: fn(_, _) { Ok(lost) }),
+            unexpected_stop,
+          ),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Error(problem(WorkflowChanged("1"))),
+          Error(problem(WorkflowUnavailable("1", AccessDenied))),
+        ))
+        |> or_fail_with("Recheck both the plan and access before any recovery")
+      },
+    ),
+    it("apply the parent guardrail to the joined reply", fn() {
+      // Arrange
+      let root =
+        parallel_root(AllRequired)
+        |> add_guardrail(
+          output_guardrail(name: "release", check: fn(_) { Trip("private") }),
+        )
+      let state = create_state(root, input: "draft", reference: "local")
+      // Act
+      let actual =
+        submit_checks(state, [
+          first_answer(Ok(string("one"))),
+          last_answer(Ok(envelope("two"))),
+        ])
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            Some("checks"),
+            GuardrailRejected("release", "private"),
+          )),
+        ),
+      )
+      |> or_fail_with("Do not expose a rejected list")
+    }),
+    it("reject malformed successful output even when the minimum is met", fn() {
+      // Arrange
+      let state = local_checks(PartialSuccess(AtLeast(1)))
+      // Act
+      let actual =
+        submit_checks(state, [
+          first_answer(Ok(string("one"))),
+          last_answer(Ok(string("wrong shape"))),
+        ])
+        |> result.is_error
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with("A bad receipt cannot count as an allowed failure")
+    }),
+    it("preserve pending work when the scheduler returns before a report", fn() {
+      // Arrange
+      let base =
+        parallel_flow(AllRequired, [Started(RunId(nil)), second_success()])
+      let flow = Workflow(..base, schedule: fn(_, _) { Ok(Nil) })
+      // Act
+      let actual = advance_checks(restore(flow.registry), flow, unexpected_stop)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowIncomplete("1"))))
+      |> or_fail_with("Do not manufacture a result")
+    }),
     it("apply each join rule to the same recovered branch reports", fn() {
       // Arrange
       let failed = RunId(namespace_oid)
@@ -6529,4 +6972,75 @@ fn partial_checks(policy, progress) {
     ]),
     progress,
   )
+}
+
+fn second_definition() {
+  Definition(..desk_definition(), version: check_pin().version)
+}
+
+fn parallel_root(rule) {
+  let assert Ok(root) =
+    parallel_checks(
+      [#(binding(), definition()), #(checker(), second_definition())],
+      rule,
+    )
+  root
+}
+
+fn group_codec() {
+  Definition(
+    parent().run.pin.version,
+    definition().input,
+    Codec(array(_, string), decode.list(decode.string)),
+  )
+}
+
+fn local_checks(rule) {
+  create_state(parallel_root(rule), input: "draft", reference: "local")
+}
+
+fn first_answer(result) {
+  BranchAnswer(0, child_pin().agent, child_pin().version, result)
+}
+
+fn last_answer(result) {
+  BranchAnswer(1, check_pin().agent, check_pin().version, result)
+}
+
+fn submit_checks(state, answers) {
+  let assert Ok(NeedParallel(request)) = get_plan(state)
+  apply_reply(state, create_reply(request, result: Ok(answers)))
+}
+
+fn second_success() {
+  Recorded(
+    RunId(namespace_oid),
+    Available(Ok(StoredOutput(check_pin(), to_string(envelope("second"))))),
+  )
+}
+
+fn parallel_plan(rule) {
+  let slot = fn(index, pin) {
+    case rule {
+      AllRequired -> Assigned(index, pin)
+      PartialSuccess(policy) -> Partial(index, pin, policy)
+    }
+  }
+  Plan(step("1"), parent().run.pin, [
+    #(slot(0, child_pin()), encode("draft")),
+    #(slot(1, check_pin()), to_string(envelope("draft"))),
+  ])
+}
+
+fn parallel_flow(rule, progress) {
+  let root =
+    create_binding(parallel_root(rule), reference: parent().run.pin.agent)
+  let assert Ok(registry) =
+    create_config()
+    |> add_provider(adapter())
+    |> add_agent(binding(), definition: definition())
+    |> add_agent(checker(), definition: second_definition())
+    |> add_agent(root, definition: group_codec())
+    |> validate_config
+  Workflow(..replay(snapshot(parallel_plan(rule), progress)), registry:)
 }

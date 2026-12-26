@@ -16,8 +16,9 @@ import dream_agent/failure.{
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/stages.{
-  type Receipt, type Selected, type Target, Child, Classifier, Direct, Fixed,
-  Initial, Linked, Script, Selected, Target, get_targets,
+  type DispatchInput, type Receipt, type Selected, type Target, Child,
+  Classifier, Direct, Fixed, Initial, Linked, Script, Selected, Send, Target,
+  get_targets,
 }
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/limit.{
@@ -235,18 +236,19 @@ pub fn add_route(
 ) -> Result(Agent(services, input, output), Error(AgentError)) {
   use choices <- try(require_choices(get_agent(classifier)))
   let routes = map(choices, create_alternative(_, select))
-  let target = create_target(classifier, definition)
+  let target = create_stage_target(classifier, definition)
   // The classifier retains its typed choice table and input decoder for replay.
   let routing =
     Classifier(map(routes, get_destination), fn(body, original) {
       route_choice(body, original, definition, routes)
     })
+  let destination = Target(..target, routing:)
   // Save the matching decoder for each result type without converting through text.
   let child =
     Child(
-      Target(..target, routing:),
+      [destination],
       fn() { require_route_choices(routes) },
-      definition.input.encode,
+      fn(value) { build_argument(destination, definition.input, value) },
       fn(receipt) { parse_branch(receipt, routes) },
     )
   Ok(add_link(agent, child))
@@ -278,14 +280,14 @@ pub fn add_stage(
   child: AgentBinding(services, middle, output),
   definition definition: Definition(middle, output),
 ) -> Agent(services, input, output) {
-  let target = create_target(child, definition)
+  let target = create_stage_target(child, definition)
   // Retain this exact result codec with the local stage.
   add_link(
     agent,
     Child(
-      target,
+      [target],
       fn() { require_binding_choices(child) },
-      definition.input.encode,
+      fn(value) { build_argument(target, definition.input, value) },
       fn(body) { parse_output(body.body, definition.output) },
     ),
   )
@@ -1637,7 +1639,7 @@ fn create_candidate(
     Pin(get_agent_ref(binding), definition.version),
     get_agent_name(get_agent(binding)),
     validate_execution(get_agent(binding)),
-    get_targets(get_path(get_agent(binding))),
+    flatten(get_targets(get_path(get_agent(binding)))),
     create_entry(binding, definition),
   )
 }
@@ -1863,11 +1865,36 @@ pub fn require_contract(
   }
 }
 
-fn parse_output(
+/// Keep the exact typed codecs on each registered stage.
+@internal
+pub fn create_stage_target(
+  child: AgentBinding(services, input, output),
+  definition: Definition(input, output),
+) -> Target {
+  Target(
+    get_structure(get_agent(child)),
+    get_agent_ref(child),
+    definition.version,
+    create_contract(child, definition),
+    Fixed,
+  )
+}
+
+/// Decode a body under the exact codec already retained at registration.
+@internal
+pub fn parse_output(
   body: String,
   codec: Codec(output),
 ) -> Result(output, Error(AgentError)) {
   parse(body, codec.decode) |> map_error(output_failure_to_error)
+}
+
+fn build_argument(
+  target: Target,
+  codec: Codec(input),
+  value: input,
+) -> DispatchInput {
+  Send(Selected(target, codec.encode(value)))
 }
 
 fn validate_execution(
@@ -1898,19 +1925,6 @@ fn require_provider(
   }
 }
 
-fn create_target(
-  child: AgentBinding(services, input, output),
-  definition: Definition(input, output),
-) -> Target {
-  Target(
-    get_structure(get_agent(child)),
-    get_agent_ref(child),
-    definition.version,
-    create_contract(child, definition),
-    Fixed,
-  )
-}
-
 fn create_alternative(
   item: #(String, choice),
   select: fn(choice) -> Branch(services, input, output),
@@ -1920,7 +1934,7 @@ fn create_alternative(
   Alternative(
     item.0,
     item.1,
-    create_target(branch.agent, branch.definition),
+    create_stage_target(branch.agent, branch.definition),
     branch.definition,
     fn() { require_binding_choices(branch.agent) },
   )
