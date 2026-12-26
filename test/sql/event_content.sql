@@ -29,6 +29,41 @@ SELECT pg_temp.verify((SELECT result='removed' AND event_id=pg_temp.id(341) AND 
   FROM pg_temp.read_projection('reviewer',pg_temp.id(341))), 'a permitted event retains its exact position');
 SELECT pg_temp.verify((SELECT result='absent' AND event_id IS NULL AND placement IS NULL AND body IS NULL
   FROM pg_temp.read_projection('reviewer',pg_temp.id(68999))), 'an authorized miss differs from removal');
+-- Exercise a committed parent and child timeline after server restart.
+CREATE FUNCTION pg_temp.resume_events(cursor_feed uuid, after_position bigint, channel text)
+RETURNS TABLE(cursor_matches boolean,feed_id uuid,placement bigint,event_id uuid,
+ run_id uuid,visibility text,payload_ref uuid,provenance_ref uuid)
+LANGUAGE plpgsql SECURITY INVOKER AS $$
+DECLARE permitted uuid[];
+BEGIN
+ SELECT array_agg(id) INTO permitted
+ FROM unnest(ARRAY[pg_temp.id(341),pg_temp.id(344),pg_temp.id(408),pg_temp.id(411)]) id
+ WHERE EXISTS (SELECT FROM fixture_event_access a WHERE a.person='reviewer'
+  AND a.organization=current_setting('dream_agent.organization')
+  AND a.feed=pg_temp.id(340) AND a.visibility=channel);
+ RETURN QUERY EXECUTE $query$
+:resume
+$query$ USING pg_temp.id(340),cursor_feed,after_position,channel,permitted;
+END
+$$;
+INSERT INTO fixture_event_access VALUES ('red','reviewer',pg_temp.id(340),'public');
+SELECT pg_temp.verify((SELECT array_agg(placement ORDER BY placement)=ARRAY[1,4]::bigint[]
+ AND array_agg(run_id ORDER BY placement)=ARRAY[pg_temp.id(10),pg_temp.id(11)]
+ FROM pg_temp.resume_events(NULL,NULL,'diagnostic')), 'diagnostics preserve parent and child positions');
+SELECT pg_temp.verify((SELECT array_agg(placement ORDER BY placement)=ARRAY[2,3]::bigint[]
+ FROM pg_temp.resume_events(NULL,NULL,'public')), 'public replay excludes both diagnostics');
+SELECT pg_temp.verify((SELECT count(*)=1 AND bool_and(cursor_matches AND placement=3 AND event_id=pg_temp.id(408))
+ FROM pg_temp.resume_events(pg_temp.id(340),2,'public')), 'resume strictly after the committed position');
+SELECT pg_temp.verify((SELECT NOT cursor_matches AND event_id IS NULL
+ FROM pg_temp.resume_events(pg_temp.id(341),2,'public')), 'same position on a different feed is a mismatch');
+SELECT pg_temp.verify((SELECT NOT cursor_matches AND event_id IS NULL
+ FROM pg_temp.resume_events(NULL,2,'public')), 'a bare position has no feed identity');
+DELETE FROM fixture_event_access WHERE visibility='diagnostic';
+SELECT pg_temp.verify((SELECT cursor_matches AND event_id IS NULL
+ FROM pg_temp.resume_events(pg_temp.id(340),1,'diagnostic')), 'revoked diagnostic authority suppresses the child');
+SELECT pg_temp.verify((SELECT event_id=pg_temp.id(408)
+ FROM pg_temp.resume_events(pg_temp.id(340),2,'public')), 'public authority remains independent');
+\echo Verified scoped public and diagnostic feed replay after revocation
 DELETE FROM fixture_event_access;
 SELECT pg_temp.verify((SELECT count(*)=2 AND bool_and(result='denied' AND event_id IS NULL
   AND placement IS NULL AND body IS NULL) FROM unnest(ARRAY[341,68999]) n

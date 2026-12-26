@@ -594,6 +594,46 @@ pub fn tests() -> TestSuite {
         "Expected the operation to prevent a revoked diagnostic from reaching its old reader",
       )
     }),
+    it("withhold a live child diagnostic after a permitted parent replay", fn() {
+      // Arrange
+      let decisions = new_subject()
+      let inbox = new_subject()
+      let parent = entry(DraftDelta("permitted"))
+      let child =
+        Entry(
+          Cursor(feed(), 8),
+          EventId(namespace_url),
+          RunId(max),
+          DraftDelta("private"),
+        )
+      let authorize = fn(_, check) {
+        case check {
+          OpenFeed(_) -> Ok(Nil)
+          DeliverEntry(_) -> receive_forever(decisions)
+        }
+      }
+      let assert Ok(subscription) =
+        developer_diagnostics(feed(), authorize, by: reader(), to: inbox)
+      // Act
+      send(decisions, Ok(Nil))
+      let replay = route_event(subscription, parent)
+      send(decisions, Error(denial()))
+      let live = route_event(subscription, child)
+      let sentinel = entry(DraftDelta("sentinel"))
+      send(inbox, sentinel)
+      send(inbox, sentinel)
+      let actual = #(
+        replay,
+        live,
+        receive_forever(inbox),
+        receive_forever(inbox),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(Nil), Error(denial()), parent, sentinel))
+      |> or_fail_with("Expected only the replayed parent before the end marker")
+    }),
     it("reject a foreign cursor before consulting the delivery policy", fn() {
       // Act
       let actual = foreign_feed()

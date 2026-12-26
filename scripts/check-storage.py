@@ -2638,7 +2638,8 @@ def check_schema(psql, env, restart, load_runs):
         "SELECT pg_temp.verify(NOT EXISTS(SELECT FROM removed),'no duplicate removal');",
     )
     execute(support + (ROOT / "test/sql/reload_content_records.sql").read_text())
-    execute(support + (ROOT / "test/sql/event_content.sql").read_text())
+    events = (ROOT / "test/sql/event_content.sql").read_text()
+    execute(support + events.replace(":resume", (ROOT / "priv/feed/resume.sql").read_text()))
     check_claim_race(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_claim_tree.sql").read_text())
     check_input_race(psql, env, support)
