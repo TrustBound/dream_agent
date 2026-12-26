@@ -8113,3 +8113,17 @@ Migration 92 links each private request to its committed action attempt. Store r
 The package check runs `python3 scripts/check-workflow-types.py` after checking the public interface. The valid examples live in `scripts/consumer/test/workflow_consumer_test.gleam`. The consumer resolves this checkout and checks its dependency sources against the package lock. The script compiles the examples before and after introducing each fault separately in a temporary copy. It checks the diagnostic and its source file. A broken dependency or an unrelated error cannot stand in for the intended type error.
 
 The cases cover a missing stage, a merger with the wrong input, mapping over a scalar, incompatible voter choices, a text veto for a typed choice, publishing and subscribing to incompatible topics, and a missing route.
+
+## Recover a decision on rejected drafts
+
+After `run_revision_stage` returns `ReviewBoundary`, the harness can call `run_review_decision` with the original stage and review key, an explicit reviewer matcher and a `ReviewJournal`. The library checks the registered definitions, original round keys, writer identity, session, receipts, verdicts and review count. With a review key of `review` and a final rejection in round two, the decision key is `review/round-2/decision`. An open question returns `StepPaused(WaitingForDecision(id))`.
+
+Bind `open_or_load` to the current parent transaction. Lock the tree, check the generation and version, and compare each draft, reviewer and verdict with the authorized source. Store the ordered `ReviewRequest` in removable content with its source links. Open the question with `agent_open_decision` and bind that same subject and decision ID with `agent_start_workflow_observation` in one transaction. Read the existing observation on restart. Never open a replacement for a missing body or an inaccessible decision.
+
+Recheck the audience before showing the history. Check the current assignee, authority, exact request and draft position before committing with `agent_save_answer`. Use `agent_take_decision_answer` and finish the named observation together. Return the effective committed version in both the decision and the reply, retaining the version shown in the audit record. A closed question must have its original `ReviewReply` or an error. Do not report cancellation as a pending decision.
+
+- `AcceptDraft(number)` returns `DraftSelected` with the exact draft at that one-based position.
+- `SendFeedback` returns `FeedbackRequested` with the final rejected round. Reconcile that decision and the stable feedback key before admitting the verdict for one more round. Keep this separate from the automatic feedback receipts. Reuse the original writer session and journal the new work under distinct keys.
+- `StopReview` returns `ReviewStopped(StoppedAtLimit(RoundLimit(rounds)))`. Commit that outcome through the normal run completion path.
+
+Replaying a resolution does not dispatch the writer or commit a second outcome. The harness enforces the decision when applying the selected operation.

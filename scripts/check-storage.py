@@ -1962,6 +1962,26 @@ def check_delivery_order(psql, env, support):
     compete_for_work(psql, env, connection, bind + "SELECT true;", bind + "COMMIT;\n")
 
 
+def check_review_decision(psql, env, support):
+    def read(name):
+        return support + (ROOT / f"test/sql/{name}.sql").read_text()
+
+    def execute(name):
+        subprocess.run(psql, input=read(name), text=True, env=env, check=True)
+
+    execute("open_review_decision")
+    execute("resume_review_decision")
+    compete_for_work(psql, env, read("review_respondent"), """
+        BEGIN;
+        SELECT pg_temp.resolve_review('sam',95214,95211)='closed';
+    """, """
+        SELECT pg_temp.verify(pg_temp.resolve_review('lee',95215,95212)='refused',
+          'the losing review must not replace the selected draft');
+    """)
+    execute("reload_review_decision")
+    print("Verified one review decision, ordered history and one committed answer across takeover")
+
+
 def check_review_feedback(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -2394,6 +2414,7 @@ def check_schema(psql, env, restart):
     execute(support + (ROOT / "test/sql/reload_helper_messages.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_workflow_routes.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_workflow_observations.sql").read_text())
+    check_review_decision(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_team_tasks.sql").read_text())
     execute(mail_support + (ROOT / "test/sql/reload_team_mail.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_runtime_drain.sql").read_text())

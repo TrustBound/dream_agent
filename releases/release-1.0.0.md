@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Recover a reviewer’s choice of draft, feedback or stop through the original workflow decision.
+
 - Check stage inputs, voters, vetoes, topic payloads and route coverage from a downstream package.
 
 - Migration 92 links MCP requests and their answers to an original action attempt across restarts.
