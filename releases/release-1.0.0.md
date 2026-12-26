@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Verify oversized format fields report the configured string error under the worker heap fixture.
+
 - Check the active script clock and sampling interval without rounding either duration.
 
 - Test isolated script state, approved host calls and the string control through the fork’s public runner.

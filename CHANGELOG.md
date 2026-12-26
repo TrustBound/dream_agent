@@ -12,6 +12,8 @@
 
 ### Added
 
+- Check mandatory Lua format padding before allocating the result.
+
 - Validate explicit Lua durations and work budgets before starting scripts.
 
 - Verify the pinned TrustBound Luerl workflow sandbox in package CI.
