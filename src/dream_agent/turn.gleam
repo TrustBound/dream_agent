@@ -16,11 +16,12 @@ import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/stages.{
   type Batch, type Bound, type Branch, type Cursor, type DispatchInput,
-  type Launch, type Link, type Prepared, type Receipt, type Requirement,
-  type Routing, type Selected, type Sequence, type Target, Bound, Classifier,
-  Cursor, Destination, Direct, Every, FromModel, Initial, Link, Linked, Minimum,
-  ModelOnly, Publish, Receipt, Scatter, Selected, Send, Target, build_deliveries,
-  create_cursor, input_to_json,
+  type JoinOrder, type Launch, type Link, type Prepared, type Receipt,
+  type Requirement, type Routing, type Selected, type Sequence, type Target,
+  Bound, ByCommit, ByPosition, Classifier, Cursor, Destination, Direct, Every,
+  FromModel, Initial, Link, Linked, Minimum, ModelOnly, Publish, Receipt,
+  Scatter, Selected, Send, Target, build_deliveries, create_cursor,
+  input_to_json,
 }
 import dream_agent/message.{
   type AssistantPart, type Message, type ToolResult, AssistantMessage,
@@ -39,7 +40,7 @@ import dream_agent/provider.{
 import dream_agent/schema.{type Schema, parse_input, schema_to_json}
 import dream_agent/topic.{type MessageId, type Publication, type Topic}
 import dream_errors.{type Error, Invalid}
-import gleam/dict.{type Dict, from_list, get}
+import gleam/dict.{type Dict, delete, from_list, get}
 import gleam/erlang/reference.{type Reference, new}
 import gleam/function.{identity}
 import gleam/int.{to_string as int_to_string}
@@ -1272,9 +1273,39 @@ fn join_answers(
   answers: List(BranchAnswer),
 ) -> Result(List(#(Int, String)), Error(AgentError)) {
   let expected = index_map(batch.branches, create_expected)
-  use pairs <- try(strict_zip(expected, answers) |> map_error(invalid_batch))
+  use pairs <- try(build_answer_pairs(batch.order, expected, answers))
   use joined <- try(try_fold(pairs, Join([], []), add_answer))
   join_parts(batch.rule, joined, reverse(joined.failures), length(joined.parts))
+}
+
+fn build_answer_pairs(
+  order: JoinOrder,
+  expected: List(#(Int, Branch)),
+  answers: List(BranchAnswer),
+) -> Result(List(#(#(Int, Branch), BranchAnswer)), Error(AgentError)) {
+  case order {
+    ByPosition -> strict_zip(expected, answers) |> map_error(invalid_batch)
+    ByCommit(_) -> {
+      use #(_, pairs) <- try(try_fold(
+        answers,
+        #(from_list(expected), []),
+        add_ballot_pair,
+      ))
+      Ok(reverse(pairs))
+    }
+  }
+}
+
+fn add_ballot_pair(
+  pending: #(Dict(Int, Branch), List(#(#(Int, Branch), BranchAnswer))),
+  answer: BranchAnswer,
+) -> Result(
+  #(Dict(Int, Branch), List(#(#(Int, Branch), BranchAnswer))),
+  Error(AgentError),
+) {
+  use branch <- try(get(pending.0, answer.index) |> map_error(invalid_batch))
+  let pair = #(#(answer.index, branch), answer)
+  Ok(#(delete(pending.0, answer.index), [pair, ..pending.1]))
 }
 
 fn create_expected(branch: Branch, index: Int) -> #(Int, Branch) {

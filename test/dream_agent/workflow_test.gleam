@@ -62,11 +62,11 @@ import dream_agent/turn.{
 }
 import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
-  type FeedbackReceipt, type GroupStop, type Invocation, type Plan,
+  type Ballot, type FeedbackReceipt, type GroupStop, type Invocation, type Plan,
   type Progress, type Report, type ReviewRecord, type ReviewRound, type Snapshot,
   type StepFact, type StepJournal, type StepKey, type StepPlan,
   type StepSnapshot, type ToolAction, type Work, type Workflow, type Writer,
-  AcceptedDraft, AllRequired, Assigned, AtLeast, AwaitingRevision, Begin,
+  AcceptedDraft, AllRequired, Assigned, AtLeast, AwaitingRevision, Ballot, Begin,
   BestEffort, BranchReport, Continue, Delay, DraftAccepted, FeedbackPending,
   FeedbackReceipt, GroupStop, InvokeTool, ObservedRandom, ObservedTime, Parallel,
   Partial, PartialSuccess, Plan, QuestionAnswered, QuestionFor, QuestionOpen,
@@ -74,7 +74,7 @@ import dream_agent/workflow.{
   RequiredPending, ReturnFeedback, ReviewRecord, ReviewRound, Reviewing,
   Revising, Revision, Routed, Runner, Single, Snapshot, Stage, Started, StepDone,
   StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot, TimerDue,
-  TimerElapsed, ToolAction, ToolEntry, Unstarted, Workflow, Writer,
+  TimerElapsed, ToolAction, ToolEntry, Unstarted, Voters, Workflow, Writer,
   invocation_to_key, run_review_step, run_step, run_workflow, workflow,
 }
 import dream_errors.{type Error, Invalid}
@@ -127,6 +127,7 @@ import snippets/run_review.{run_review}
 import snippets/stage_reference.{stage_reference}
 import snippets/stop_checks.{stop_checks}
 import snippets/stop_research.{stop_research}
+import snippets/voting_stage.{advance_vote, elect, inspect_vote}
 import snippets/workflow_observations.{ask_owner, follow_up, observed_at, sample}
 import snippets/workflow_position.{journal_position}
 import snippets/workflow_receipt.{check_write}
@@ -3183,6 +3184,323 @@ pub fn tests() -> TestSuite {
         |> or_fail_with("A missing item changes every following position")
       },
     ),
+    it(
+      "count typed choices independently of their reasons and input positions",
+      fn() {
+        // Arrange
+        let votes = [
+          vote_answer(2, Billing),
+          vote_answer(1, Returns),
+          vote_answer(0, Billing),
+        ]
+        // Act
+        let actual = local_vote(panel([]), votes)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(Produced(Billing)))
+        |> or_fail_with(
+          "The same choice with two different reasons has two votes",
+        )
+      },
+    ),
+    it("use the named tie choice for equal highest counts", fn() {
+      // Arrange
+      let root = elect(Voters(member(), [member()]), [], Unknown)
+      // Act
+      let actual =
+        local_vote(root, [vote_answer(0, Billing), vote_answer(1, Returns)])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced(Unknown)))
+      |> or_fail_with("The tie must be explicit")
+    }),
+    it("accept a single voter panel", fn() {
+      // Arrange
+      let root = elect(Voters(member(), []), [], Unknown)
+      // Act
+      let actual = local_vote(root, [vote_answer(0, Returns)])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced(Returns)))
+      |> or_fail_with("One voter can settle a panel")
+    }),
+    it("settle immediately on a lone veto from the final slot", fn() {
+      // Arrange
+      let root = panel([Returns])
+      // Act
+      let actual = local_vote(root, [vote_answer(2, Returns)])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced(Returns)))
+      |> or_fail_with("Earlier slots need not have voted")
+    }),
+    it("refuse a partial tally without a veto", fn() {
+      // Arrange
+      let root = panel([Returns])
+      // Act
+      let actual = local_vote(root, [vote_answer(1, Billing)])
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Step reply does not match the request",
+          AgentError(None, None, InvalidStepReply(IncompatibleAnswer)),
+        )),
+      )
+      |> or_fail_with("An unfinished vote has no winner")
+    }),
+    it("refuse a repeated voter position even with a different answer", fn() {
+      // Arrange
+      let votes = [vote_answer(1, Returns), vote_answer(1, Billing)]
+      // Act
+      let actual = local_vote(panel([Returns]), votes)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Step reply does not match the request",
+          AgentError(None, None, InvalidStepReply(IncompatibleAnswer)),
+        )),
+      )
+      |> or_fail_with("One vote per admitted position")
+    }),
+    it("reconstruct the earliest veto after a competing veto arrived", fn() {
+      // Arrange
+      let earlier = RunId(max)
+      let later = RunId(nil)
+      let flow =
+        election([Billing, Returns], [
+          cast(later, Billing),
+          Unstarted,
+          cast(earlier, Returns),
+        ])
+      // Act
+      let actual = count_saved(flow, [earlier, later])
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(Produced(StoredOutput(parent().run.pin, encode("returns")))),
+      )
+      |> or_fail_with("Commit order wins over panel or veto list order")
+    }),
+    it("recount a fully committed panel exactly once after takeover", fn() {
+      // Arrange
+      let ids = [RunId(nil), RunId(max), RunId(namespace_oid)]
+      let flow =
+        election([], [
+          cast(RunId(nil), Billing),
+          cast(RunId(max), Returns),
+          cast(RunId(namespace_oid), Billing),
+        ])
+      // Act
+      let actual = count_saved(flow, ids)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(Produced(StoredOutput(parent().run.pin, encode("billing")))),
+      )
+      |> or_fail_with("A finished child must never be dispatched again")
+    }),
+    it("refuse a repeated child in the committed voter order", fn() {
+      // Arrange
+      let id = RunId(nil)
+      let flow = election([Billing], [cast(id, Billing), Unstarted, Unstarted])
+      // Act
+      let actual = count_saved(flow, [id, id])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("1"))))
+      |> or_fail_with("Repeated IDs cannot inflate a tally")
+    }),
+    it("reject an order which omits a committed child", fn() {
+      // Arrange
+      let flow =
+        election([Billing], [cast(RunId(nil), Billing), Unstarted, Unstarted])
+      // Act
+      let actual = count_saved(flow, [])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("1"))))
+      |> or_fail_with("Missing evidence cannot become a different result")
+    }),
+    it("observe an undecided panel without dispatching", fn() {
+      // Arrange
+      let flow = election([], [Unstarted, Started(RunId(nil)), Unstarted])
+      // Act
+      let actual =
+        inspect_vote(restore(flow.registry), flow, fn(_, _) { Ok([]) })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(None))
+      |> or_fail_with("An in-transaction observation must not call a child")
+    }),
+    it(
+      "observe the veto at ballot commit without waiting for active siblings",
+      fn() {
+        // Arrange
+        let id = RunId(max)
+        let flow =
+          election([Billing], [
+            Unstarted,
+            Started(RunId(nil)),
+            cast(id, Billing),
+          ])
+        // Act
+        let assert Ok(Some(done)) =
+          inspect_vote(restore(flow.registry), flow, fn(_, _) { Ok([id]) })
+        let actual = get_plan(done)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(Produced(StoredOutput(parent().run.pin, encode("billing")))),
+        )
+        |> or_fail_with("The save transaction can settle the decision")
+      },
+    ),
+    it("run only the final admitted voter after two saved choices", fn() {
+      // Arrange
+      let first = RunId(nil)
+      let second = RunId(max)
+      let child = RunId(namespace_oid)
+      let plan = election_plan()
+      let left = cast(first, Billing)
+      let right = cast(second, Returns)
+      let before = snapshot(plan, [left, right, Started(child)])
+      let after = snapshot(plan, [left, right, cast(child, Billing)])
+      let events = new_subject()
+      let report =
+        Report(
+          child,
+          Ok(StoredOutput(
+            child_pin(),
+            to_string(write_ballot(Ballot(Billing, "because"))),
+          )),
+        )
+      let base = with_report(script(before, after, events), report)
+      let flow = Workflow(..base, registry: vote_registry([]))
+      let order = new_subject()
+      send(order, [second, first])
+      send(order, [second, first, child])
+      let call =
+        Continue(
+          plan.step,
+          Assigned(2, child_pin()),
+          StoredInput(child_pin(), encode("draft")),
+          child,
+        )
+      // Act
+      let assert Ok(done) =
+        advance_vote(restore(flow.registry), flow, fn(_, _) {
+          Ok(receive_forever(order))
+        })
+      let actual = observe(get_plan(done), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(Produced(StoredOutput(parent().run.pin, encode("billing")))), [
+          Loaded(plan),
+          Saved(call, report),
+          Loaded(plan),
+        ]),
+      )
+      |> or_fail_with(
+        "Recount the saved votes once and continue only the remaining child",
+      )
+    }),
+    it("reject a rewritten prefix of the committed vote order", fn() {
+      // Arrange
+      let first = RunId(nil)
+      let second = RunId(max)
+      let flow = waiting_for_voter(first, second)
+      let order = new_subject()
+      send(order, [first, second])
+      send(order, [second, first])
+      // Act
+      let actual =
+        advance_vote(restore(flow.registry), flow, fn(_, _) {
+          Ok(receive_forever(order))
+        })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("1"))))
+      |> or_fail_with("A later read cannot replace the earlier commit order")
+    }),
+    it("keep the vote pending while a required voter is still working", fn() {
+      // Arrange
+      let first = RunId(nil)
+      let second = RunId(max)
+      let flow = waiting_for_voter(first, second)
+      // Act
+      let actual = count_saved(flow, [first, second])
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowIncomplete("1"))))
+      |> or_fail_with("An unfinished ballot cannot be treated as a tie")
+    }),
+    it("reject positional execution for a commit-ordered vote", fn() {
+      // Arrange
+      let flow = election([], [Unstarted, Unstarted, Unstarted])
+      // Act
+      let actual = advance_checks(restore(flow.registry), flow, unexpected_stop)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Step reply does not match the request",
+          AgentError(None, None, InvalidStepReply(WrongStep)),
+        )),
+      )
+      |> or_fail_with("A positional group cannot infer a veto order")
+    }),
+    it("reject the vote driver for a nonvoting group", fn() {
+      // Arrange
+      let flow = parallel_flow(AllRequired, [Unstarted, Unstarted])
+      // Act
+      let actual = count_saved(flow, [])
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Step reply does not match the request",
+          AgentError(None, None, InvalidStepReply(WrongStep)),
+        )),
+      )
+      |> or_fail_with("Voting requires a voting stage")
+    }),
+    it("do not ask for private commit order when access was revoked", fn() {
+      // Arrange
+      let plan = election_plan()
+      let denied =
+        Snapshot(plan, AccessDenied, [Unstarted, Unstarted, Unstarted])
+      let flow = Workflow(..replay(denied), registry: vote_registry([]))
+      // Act
+      let actual =
+        advance_vote(restore(flow.registry), flow, fn(_, _) {
+          panic as "Unauthorized order read"
+        })
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowUnavailable("1", AccessDenied))))
+      |> or_fail_with("Current authority gates every vote observation")
+    }),
     it("encode a shared input with both declared codecs", fn() {
       // Arrange
       let state = local_checks(AllRequired)
@@ -7307,4 +7625,113 @@ fn run_mapped_item(
     Begin(_, Assigned(0, _), _) -> Ok(report(RunId(nil), "N"))
     _ -> panic as "Unexpected item"
   }
+}
+
+fn ballot_codec() {
+  let decoder = {
+    use desk <- field("desk", decode.string)
+    use reason <- field("reason", decode.string)
+    success(Ballot(decode_desk(desk), reason))
+  }
+  Definition(
+    child_pin().version,
+    definition().input,
+    Codec(write_ballot, decoder),
+  )
+}
+
+fn write_ballot(vote: Ballot(Desk, String)) {
+  object([#("desk", encode_desk(vote.choice)), #("reason", string(vote.reason))])
+}
+
+fn member() {
+  let schema =
+    enum_schema(#("invoice", Ballot(Billing, "invoice")), [
+      #("return", Ballot(Returns, "return")),
+    ])
+  let worker =
+    agent(name: "member")
+    |> model(Model("example", "local", ModelOptions([])))
+    |> output(schema)
+    |> create_binding(reference: child_pin().agent)
+  #(worker, ballot_codec())
+}
+
+fn vote_answer(index, choice) {
+  BranchAnswer(
+    index,
+    child_pin().agent,
+    child_pin().version,
+    Ok(write_ballot(Ballot(choice, int_to_string(index)))),
+  )
+}
+
+fn panel(veto) {
+  elect(Voters(member(), [member(), member()]), veto, Unknown)
+}
+
+fn local_vote(root, answers) {
+  let state = create_state(root, input: "draft", reference: "here")
+  use done <- try(submit_checks(state, answers))
+  get_plan(done)
+}
+
+fn election_plan() {
+  Plan(
+    step("1"),
+    parent().run.pin,
+    index_map(["draft", "draft", "draft"], fn(item, index) {
+      #(Assigned(index, child_pin()), encode(item))
+    }),
+  )
+}
+
+fn cast(id, choice) {
+  Recorded(
+    id,
+    Available(
+      Ok(StoredOutput(
+        child_pin(),
+        to_string(write_ballot(Ballot(choice, "because"))),
+      )),
+    ),
+  )
+}
+
+fn vote_registry(veto) {
+  let #(worker, codec) = member()
+  let parent_codec =
+    Definition(
+      parent().run.pin.version,
+      definition().input,
+      desk_codec().output,
+    )
+  let root = create_binding(panel(veto), reference: parent().run.pin.agent)
+  let assert Ok(registry) =
+    create_config()
+    |> add_provider(adapter())
+    |> add_agent(worker, definition: codec)
+    |> add_agent(root, definition: parent_codec)
+    |> validate_config
+  registry
+}
+
+fn election(veto, progress) {
+  Workflow(
+    ..replay(snapshot(election_plan(), progress)),
+    registry: vote_registry(veto),
+  )
+}
+
+fn count_saved(flow: Workflow(String), order) {
+  use done <- try(
+    advance_vote(restore(flow.registry), flow, fn(_, _) { Ok(order) }),
+  )
+  get_plan(done)
+}
+
+fn waiting_for_voter(first, second) {
+  let flow =
+    election([], [cast(first, Billing), cast(second, Returns), Unstarted])
+  Workflow(..flow, schedule: fn(_, _) { Ok(Nil) })
 }

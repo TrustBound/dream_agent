@@ -28,16 +28,17 @@ import dream_agent/guardrail.{InputText, OutputText}
 import dream_agent/identity.{type DecisionId, type RunId, type SessionId, RunId}
 import dream_agent/internal/agent/contract.{create_contract}
 import dream_agent/internal/agent/stages.{
-  type Branch, type Receipt, type Requirement, type Routing,
-  type Target as StageTarget, AnyOutcome, Batch, Branch, Child, Destination,
-  Every, Minimum, Scatter, Script, Selected,
+  type Branch, type JoinOrder, type Receipt, type Requirement, type Routing,
+  type Target as StageTarget, AnyOutcome, Batch, Branch, ByCommit, ByPosition,
+  Child, Destination, Every, Minimum, Scatter, Script, Selected,
 }
 import dream_agent/internal/provider/problem.{create_error}
 
 import dream_agent/message.{type ToolResult}
 import dream_agent/outcome.{
-  type Wait, ConfigInvalid, DefinitionUnavailable, RunChanged, Running,
-  WaitingForDecision, WaitingForTimer, WorkflowFailed,
+  type Wait, ConfigInvalid, DefinitionUnavailable, IncompatibleAnswer,
+  InvalidStepReply, RunChanged, Running, WaitingForDecision, WaitingForTimer,
+  WorkflowFailed, WrongStep,
 }
 import dream_agent/question.{
   type Answer, type Question, FormQuestion, build_question_request,
@@ -57,10 +58,11 @@ import dream_agent/turn.{
 }
 import dream_errors.{type Error}
 import dream_uuid.{to_string as uuid_to_string}
-import gleam/dict.{type Dict, from_list, get}
+import gleam/dict.{type Dict, delete, fold, from_list, get, size, upsert}
 import gleam/json.{type Json, int, null, preprocessed_array, string, to_string}
 import gleam/list.{
-  first, index_map, length, map, repeat, reverse, strict_zip, try_fold, try_map,
+  filter_map, first, index_map, length, map, repeat, reverse, strict_zip, take,
+  try_fold, try_map,
 }
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error, try}
@@ -74,6 +76,7 @@ type StageBranch(input, output) {
 
 type ParallelPlan(services, output) {
   ParallelPlan(
+    order: JoinOrder,
     plan: Plan,
     readers: List(BranchReader(#(Int, String))),
     advance: fn(List(#(Int, String))) ->
@@ -419,6 +422,69 @@ type Pending {
     jobs: List(Work),
   )
 }
+
+/// A voter returns one typed choice and its supporting reason. The entire
+/// encoded ballot remains in the private child result.
+pub type Ballot(choice, reason) {
+  /// Only the choice contributes to the tally.
+  Ballot(choice: choice, reason: reason)
+}
+
+/// Bind one voter and the exact codec for its ballot.
+pub type Voter(services, input, choice, reason) =
+  #(
+    AgentBinding(services, input, Ballot(choice, reason)),
+    Definition(input, Ballot(choice, reason)),
+  )
+
+/// Every panel has at least one voter. The first position has no extra weight.
+pub type Voters(services, input, choice, reason) {
+  /// Keep the declared positions even if a binding occurs again.
+  Voters(
+    first: Voter(services, input, choice, reason),
+    others: List(Voter(services, input, choice, reason)),
+  )
+}
+
+type Election(input, choice, reason) {
+  Election(
+    voters: Dict(Int, Definition(input, Ballot(choice, reason))),
+    veto: Set(choice),
+    tie: choice,
+  )
+}
+
+type Count(choice) {
+  Counting(Dict(choice, Int))
+  Decided(choice)
+}
+
+type Leader(choice) {
+  Leader(count: Int, choice: choice)
+}
+
+/// Read the original durable commit order of the recorded voter children.
+/// Bind this reader and the workflow load to the same authorized snapshot.
+/// Commit the order with each ballot under the tree lock. Close new admissions
+/// on the first veto. Late reports remain part of the ordered evidence.
+pub type VoteOrder =
+  fn(Parent, Plan) -> Result(List(RunId), Error(AgentError))
+
+type VoteRead {
+  VoteRead(
+    states: List(Progress),
+    order: List(RunId),
+    parts: List(#(Int, String)),
+    pending: Pending,
+    decided: Bool,
+  )
+}
+
+type BallotEntry =
+  #(Progress, BranchReader(#(Int, String)))
+
+type BallotCursor =
+  #(Dict(RunId, BallotEntry), List(#(Int, String)))
 
 /// Identify a delay independently of the time the owner restarts.
 ///
@@ -796,6 +862,180 @@ pub fn add_parallel_stage(
   ))
 }
 
+/// Count each ballot once. A configured veto settles the result in commit
+/// order. Without a veto, wait for every ballot and resolve a tied lead with
+/// the caller's choice. The harness owns the voters and approval policy.
+///
+/// ### Count committed ballots <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/voting_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, agent}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/turn.{type State}
+/// import dream_agent/workflow.{
+///   type VoteOrder, type Voters, type Workflow, add_vote_stage, load_vote_stage,
+///   run_vote_stage,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn elect(
+///   panel: Voters(services, input, choice, reason),
+///   veto: List(choice),
+///   tie: choice,
+/// ) -> Agent(services, input, choice) {
+///   agent(name: "panel") |> add_vote_stage(panel, veto:, tie:)
+/// }
+///
+/// pub fn inspect_vote(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   order: VoteOrder,
+/// ) -> Result(Option(State(services, output)), Error(AgentError)) {
+///   load_vote_stage(state, flow, load_order: order)
+/// }
+///
+/// pub fn advance_vote(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   order: VoteOrder,
+/// ) -> Result(State(services, output), Error(AgentError)) {
+///   run_vote_stage(state, flow, load_order: order)
+/// }
+/// ```
+pub fn add_vote_stage(
+  agent: Agent(services, input, middle),
+  voters: Voters(services, middle, choice, reason),
+  veto veto: List(choice),
+  tie tie: choice,
+) -> Agent(services, input, choice) {
+  let branches = map([voters.first, ..voters.others], create_stage_branch)
+  let election =
+    Election(
+      from_list(index_map(branches, create_slot)),
+      set.from_list(veto),
+      tie,
+    )
+  // The stage keeps the panel codecs and policy with the registered definition.
+  add_link(
+    agent,
+    Child(
+      map(branches, get_target),
+      require_scalar,
+      fn(value) { build_vote_batch(value, branches, election) },
+      fn(receipt) { parse_vote(receipt, election) },
+    ),
+  )
+}
+
+/// Check the vote without scheduling. In the ballot transaction, use the
+/// decided result to close admission before publishing any outcome. Return
+/// None while more votes are needed. Never infer commit order from slot order.
+///
+/// ### Count committed ballots <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/voting_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, agent}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/turn.{type State}
+/// import dream_agent/workflow.{
+///   type VoteOrder, type Voters, type Workflow, add_vote_stage, load_vote_stage,
+///   run_vote_stage,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn elect(
+///   panel: Voters(services, input, choice, reason),
+///   veto: List(choice),
+///   tie: choice,
+/// ) -> Agent(services, input, choice) {
+///   agent(name: "panel") |> add_vote_stage(panel, veto:, tie:)
+/// }
+///
+/// pub fn inspect_vote(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   order: VoteOrder,
+/// ) -> Result(Option(State(services, output)), Error(AgentError)) {
+///   load_vote_stage(state, flow, load_order: order)
+/// }
+///
+/// pub fn advance_vote(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   order: VoteOrder,
+/// ) -> Result(State(services, output), Error(AgentError)) {
+///   run_vote_stage(state, flow, load_order: order)
+/// }
+/// ```
+pub fn load_vote_stage(
+  state: State(services, output),
+  flow: Workflow(services),
+  load_order load_order: VoteOrder,
+) -> Result(Option(State(services, output)), Error(AgentError)) {
+  use stage <- try(create_parallel_plan(state, flow))
+  use current <- try(load_votes(stage, flow, load_order))
+  case current.decided {
+    True -> result.map(stage.advance(current.parts), Some)
+    False -> Ok(None)
+  }
+}
+
+/// Resume only unfinished voters. A committed veto can end the stage without
+/// any further dispatch. The scheduler may return at that decision. Retain
+/// later evidence without submitting a second decision.
+///
+/// ### Count committed ballots <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/voting_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, agent}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/turn.{type State}
+/// import dream_agent/workflow.{
+///   type VoteOrder, type Voters, type Workflow, add_vote_stage, load_vote_stage,
+///   run_vote_stage,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn elect(
+///   panel: Voters(services, input, choice, reason),
+///   veto: List(choice),
+///   tie: choice,
+/// ) -> Agent(services, input, choice) {
+///   agent(name: "panel") |> add_vote_stage(panel, veto:, tie:)
+/// }
+///
+/// pub fn inspect_vote(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   order: VoteOrder,
+/// ) -> Result(Option(State(services, output)), Error(AgentError)) {
+///   load_vote_stage(state, flow, load_order: order)
+/// }
+///
+/// pub fn advance_vote(
+///   state: State(services, output),
+///   flow: Workflow(services),
+///   order: VoteOrder,
+/// ) -> Result(State(services, output), Error(AgentError)) {
+///   run_vote_stage(state, flow, load_order: order)
+/// }
+/// ```
+pub fn run_vote_stage(
+  state: State(services, output),
+  flow: Workflow(services),
+  load_order load_order: VoteOrder,
+) -> Result(State(services, output), Error(AgentError)) {
+  use stage <- try(create_parallel_plan(state, flow))
+  use before <- try(load_votes(stage, flow, load_order))
+  case before.decided {
+    True -> stage.advance(before.parts)
+    False -> run_voters(stage, flow, load_order, before)
+  }
+}
+
 /// Apply one pinned worker to each item. Preserve the input positions even
 /// when values repeat. All positions must succeed. Drive the resulting
 /// NeedParallel with the same ordered replies or run_parallel_stage.
@@ -941,6 +1181,7 @@ pub fn run_parallel_stage(
   stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
 ) -> Result(State(services, output), Error(AgentError)) {
   use stage <- try(create_parallel_plan(state, flow))
+  use Nil <- try(require_positional(stage.order))
   use joined <- try(run_required_plan(flow, stage.plan, stage.readers, stop))
   apply_stage_join(stage, joined)
 }
@@ -999,6 +1240,7 @@ pub fn stop_failed_stage(
   stop stop: fn(Parent, GroupStop) -> Result(Nil, Error(AgentError)),
 ) -> Result(Nil, Error(AgentError)) {
   use stage <- try(create_parallel_plan(state, flow))
+  use Nil <- try(require_positional(stage.order))
   use states <- try(load_progress(flow, stage.plan))
   use _verified <- try(build_pending(flow, stage.plan, states))
   use status <- try(build_required_result(states, stage.plan, stage.readers))
@@ -1887,7 +2129,7 @@ fn create_slot(
   #(index, branch.definition)
 }
 
-fn require_scalar() -> Result(List(#(String, List(output))), Error(AgentError)) {
+fn require_scalar() -> Result(List(#(String, output)), Error(AgentError)) {
   Error(create_error(ConfigInvalid(ExpectedRouteChoices)))
 }
 
@@ -1912,11 +2154,235 @@ fn build_batch(
   branches: List(StageBranch(input, output)),
   rule: Requirement,
 ) {
-  Scatter(Batch(rule, map(branches, create_stage_argument(_, value))))
+  Scatter(Batch(
+    rule,
+    map(branches, create_stage_argument(_, value)),
+    ByPosition,
+  ))
+}
+
+fn require_positional(order: JoinOrder) -> Result(Nil, Error(AgentError)) {
+  case order {
+    ByPosition -> Ok(Nil)
+    ByCommit(_) -> Error(create_error(InvalidStepReply(WrongStep)))
+  }
+}
+
+fn run_voters(
+  stage: ParallelPlan(services, output),
+  flow: Workflow(services),
+  load_order: VoteOrder,
+  before: VoteRead,
+) -> Result(State(services, output), Error(AgentError)) {
+  use Nil <- try(run_workers(flow, before.pending.jobs))
+  use after <- try(load_votes(stage, flow, load_order))
+  let step = stage.plan.step
+  use Nil <- try(validate_vote_history(before, after, step))
+  case after.decided {
+    True -> stage.advance(after.parts)
+    False -> Error(workflow_error(step, WorkflowIncomplete(step.key)))
+  }
+}
+
+fn validate_vote_history(
+  before: VoteRead,
+  after: VoteRead,
+  step: StepKey,
+) -> Result(Nil, Error(AgentError)) {
+  use pairs <- try(
+    strict_zip(before.states, after.states) |> map_error(invalid_group(_, step)),
+  )
+  use _valid <- try(try_fold(pairs, step, validate_transition))
+  case take(after.order, length(before.order)) == before.order {
+    True -> Ok(Nil)
+    False -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn load_votes(
+  stage: ParallelPlan(services, output),
+  flow: Workflow(services),
+  load_order: VoteOrder,
+) -> Result(VoteRead, Error(AgentError)) {
+  case stage.order {
+    ByPosition -> Error(create_error(InvalidStepReply(WrongStep)))
+    ByCommit(check) -> load_ballots(stage, flow, load_order, check)
+  }
+}
+
+fn load_ballots(
+  stage: ParallelPlan(services, output),
+  flow: Workflow(services),
+  load_order: VoteOrder,
+  check: fn(List(#(Int, String))) -> Result(Bool, Error(AgentError)),
+) -> Result(VoteRead, Error(AgentError)) {
+  use states <- try(load_progress(flow, stage.plan))
+  use pending <- try(build_pending(flow, stage.plan, states))
+  use order <- try(load_order(flow.parent, stage.plan))
+  use parts <- try(get_ballot_parts(stage, states, order))
+  use decided <- try(check(parts))
+  Ok(VoteRead(states, order, parts, pending, decided))
+}
+
+fn get_ballot_parts(
+  stage: ParallelPlan(services, output),
+  states: List(Progress),
+  order: List(RunId),
+) -> Result(List(#(Int, String)), Error(AgentError)) {
+  let step = stage.plan.step
+  use pairs <- try(
+    strict_zip(states, stage.readers) |> map_error(invalid_group(_, step)),
+  )
+  let entries = from_list(filter_map(pairs, find_ballot))
+  use #(remaining, parts) <- try(
+    try_fold(order, #(entries, []), fn(cursor, id) {
+      add_recorded_ballot(cursor, id, step)
+    }),
+  )
+  case size(remaining) {
+    0 -> Ok(reverse(parts))
+    _ -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn find_ballot(pair: BallotEntry) -> Result(#(RunId, BallotEntry), Nil) {
+  case pair.0 {
+    Recorded(id, _) -> Ok(#(id, pair))
+    _ -> Error(Nil)
+  }
+}
+
+fn add_recorded_ballot(
+  cursor: BallotCursor,
+  id: RunId,
+  step: StepKey,
+) -> Result(BallotCursor, Error(AgentError)) {
+  use #(state, reader) <- try(
+    get(cursor.0, id) |> map_error(invalid_group(_, step)),
+  )
+  use report <- try(reader.read(state, step))
+  use part <- try(report.result)
+  Ok(#(delete(cursor.0, id), [part, ..cursor.1]))
+}
+
+fn build_vote_batch(
+  value: input,
+  branches: List(StageBranch(input, Ballot(choice, reason))),
+  election: Election(input, choice, reason),
+) {
+  // The managed driver can check for a veto before dispatching more voters.
+  let order = ByCommit(fn(parts) { get_vote_status(parts, election) })
+  Scatter(Batch(Every, map(branches, create_stage_argument(_, value)), order))
+}
+
+fn get_vote_status(
+  parts: List(#(Int, String)),
+  election: Election(input, choice, reason),
+) -> Result(Bool, Error(AgentError)) {
+  use result <- try(count_ballots(parts, election))
+  Ok(result != None)
+}
+
+fn parse_vote(
+  receipt: Receipt,
+  election: Election(input, choice, reason),
+) -> Result(choice, Error(AgentError)) {
+  use result <- try(count_ballots(receipt.parts, election))
+  case result {
+    Some(choice) -> Ok(choice)
+    None -> Error(invalid_voter(Nil))
+  }
+}
+
+fn count_ballots(
+  parts: List(#(Int, String)),
+  election: Election(input, choice, reason),
+) -> Result(Option(choice), Error(AgentError)) {
+  use votes <- try(
+    try_fold(parts, Counting(dict.new()), fn(count, part) {
+      add_ballot(count, part, election)
+    }),
+  )
+  case votes {
+    Decided(winner) -> Ok(Some(winner))
+    Counting(totals) -> Ok(get_winner(totals, length(parts), election))
+  }
+}
+
+fn add_ballot(
+  count: Count(choice),
+  part: #(Int, String),
+  election: Election(input, choice, reason),
+) -> Result(Count(choice), Error(AgentError)) {
+  // Both drivers have already checked slot membership. Keep decoding late
+  // evidence under the original definition even after a decision.
+  use definition <- try(
+    get(election.voters, part.0) |> map_error(invalid_voter),
+  )
+  use ballot <- try(parse_output(part.1, definition.output))
+  Ok(add_choice(count, ballot.choice, election.veto))
+}
+
+fn invalid_voter(_reason: Nil) -> Error(AgentError) {
+  create_error(InvalidStepReply(IncompatibleAnswer))
+}
+
+fn add_choice(
+  count: Count(choice),
+  choice: choice,
+  veto: Set(choice),
+) -> Count(choice) {
+  case count, contains(veto, choice) {
+    Decided(_), _ -> count
+    _, True -> Decided(choice)
+    Counting(totals), False -> Counting(upsert(totals, choice, count_choice))
+  }
+}
+
+fn count_choice(previous: Option(Int)) -> Int {
+  case previous {
+    None -> 1
+    Some(total) -> total + 1
+  }
+}
+
+fn get_winner(
+  totals: Dict(choice, Int),
+  finished: Int,
+  election: Election(input, choice, reason),
+) -> Option(choice) {
+  case finished == size(election.voters) {
+    False -> None
+    True -> {
+      let start = Leader(0, election.tie)
+      let winner =
+        fold(totals, start, fn(lead, choice, total) {
+          get_leader(lead, choice, total, election.tie)
+        })
+      Some(winner.choice)
+    }
+  }
+}
+
+fn get_leader(
+  lead: Leader(choice),
+  choice: choice,
+  total: Int,
+  tie: choice,
+) -> Leader(choice) {
+  case total {
+    n if n > lead.count -> Leader(total, choice)
+    n if n == lead.count -> Leader(total, tie)
+    _ -> lead
+  }
 }
 
 fn build_mapped_batch(values: List(item), branch: StageBranch(item, output)) {
-  Scatter(Batch(Every, map(values, create_stage_argument(branch, _))))
+  Scatter(Batch(
+    Every,
+    map(values, create_stage_argument(branch, _)),
+    ByPosition,
+  ))
 }
 
 fn parse_mapped_outputs(
@@ -2004,7 +2470,7 @@ fn create_parallel_plan(
       create_stage_slot(branch, index, policy)
     })
   let readers = index_map(batch.branches, create_stage_reader)
-  Ok(ParallelPlan(Plan(step, run.pin, inputs), readers, advance))
+  Ok(ParallelPlan(batch.order, Plan(step, run.pin, inputs), readers, advance))
 }
 
 fn require_branch(
