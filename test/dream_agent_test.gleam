@@ -39,6 +39,7 @@ import dream_agent/hook_test
 import dream_agent/host_sandbox_test
 import dream_agent/limit_test
 import dream_agent/managed_test
+import dream_agent/mcp_content_test
 import dream_agent/mcp_test
 import dream_agent/message_test
 import dream_agent/migration_test
@@ -137,6 +138,7 @@ pub fn main() {
     limit_test.tests(),
     managed_test.tests(),
     a2a_test.tests(),
+    mcp_content_test.tests(),
     mcp_test.tests(),
     oauth_test.tests(),
     stdio_test.tests(),

@@ -8077,3 +8077,13 @@ Pass `sponsored: Some(writer)` to `RunStore` for independent starts. Use `sponso
 The separate `Start` check evaluates the registered agent as itself. Keep the resulting actor and sponsors in the restricted audit record. Only an allow reaches the writer’s protected acceptance callback. Use the registered definition and the checked actor when starting work. Commit a refusal or required review without starting a run. Sponsor lookup failure records a safe denial and surfaces the original private error. Preserve the refusal separately from any transaction that must roll back.
 
 Call `start_scheduled_agent` in the trusted clock commit callback with the original tick, its publication and an active subscriber pin. It validates the message identity and registered input codec. The occurrence and its authorized work commit together. A policy denial skips this subscriber and relies on the audit of the rule change. A missing or invalid sponsor remains an auditable failure. A schedule cannot supply a person for a personal agent.
+
+## Read content from an MCP server
+
+Bind `mcp_content.ContentServer` to the registered session, a reference for the authenticated audience and a live authorization check. Use `start_content` with `ReadResource`, `GetPrompt` or `GetSkill`. Negotiate the relevant server capabilities first. Select once on the returned request and release its monitor on completion or abandonment. One call requests one observation. A server asking for more input returns `InputRequested` with its private fields.
+
+Check the connection and effective request before sending and on receipt. Check every returned resource URI, including additional files and embedded or linked resources in a prompt. An inaccessible item fails the read. A link never triggers a fetch. The server, session, audience, request ID and operation stay with the result. Keep the original response and any sensitive arguments out of public streams. Recheck the current audience when reusing content.
+
+Use `load_prompt_parts` to review ordered messages for the intended recipient. The callback receives the original speaker and payload. It can release a typed `UserPart` or refuse the projection. Keep the origin and source message with every projected part. A quoted speaker conveys no authority.
+
+A skill offer is unverified metadata. Use `ReadResource` for each authorized file, verify the origin, manifest, byte counts, digests and frontmatter against the exact snapshot, and bind consent to that skill before using the skill loader. Dynamic offers have no stable digest set. Do not trust paths or execute scripts from a reply. Resolve any allowed tools against the harness’s existing grants. The server cannot add permissions.
