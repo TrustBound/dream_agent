@@ -200,6 +200,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Check every reader and transitive source when removing requested memberships from a PostgreSQL collection.
+
 - Scope local memory to the current run before retrieval or deletion.
 
 - Preserve source identity and UTF-8 offsets when splitting Markdown.
