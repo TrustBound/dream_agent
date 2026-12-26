@@ -8819,3 +8819,21 @@ pub fn execute(
   run_step(line, key:, input: value, sources:, for: readers, journal:)
 }
 ```
+
+## Offer a memory collection to the model
+
+Use `add_memory` to append the tools supplied by a store in declaration order. Keep the tool factory pure. Bind each operation to its stable tool reference in the trusted registry. Check `CallTool` before execution, then enforce the corresponding `ReadMemory` or `WriteMemory` decision for the collection and the current audience in the store. A successful save grants no authority to publish instructions. Publication needs its own version-specific decision.
+
+### Offer typed memory operations <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/offer_memory.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent, add_memory}
+import dream_agent/memory.{type Memory}
+
+pub fn offer_memory(
+  agent: Agent(services, input, output),
+  collection: Memory(services, item),
+) -> Agent(services, input, output) {
+  agent |> add_memory(collection)
+}
+```

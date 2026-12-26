@@ -14,6 +14,8 @@
 
 ### Added
 
+- Offer typed memory operations in declaration order through the standard agent tool path.
+
 - Compose typed memory lookups and saves with journaled recovery.
 
 - Discover visible tools by stable reference through a typed memory store.

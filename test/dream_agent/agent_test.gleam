@@ -14,6 +14,7 @@ import dream_agent/execution.{StartCommand}
 import dream_agent/failure.{
   DuplicateChoice, MalformedJson, MissingExecution, SchemaFault,
 }
+import dream_agent/memory.{Store}
 import dream_agent/outcome.{
   AmbiguousAgent, AnswerInvalid, ConfigInvalid, UnknownAgent,
 }
@@ -41,10 +42,12 @@ import snippets/completion_channel.{completion_channel}
 import snippets/draw_agent.{draw_agent}
 import snippets/equipped.{equipped}
 import snippets/inspect_definition.{inspect_definition}
+import snippets/offer_memory.{offer_memory}
 import snippets/question.{question}
 import snippets/registration.{registration}
 import snippets/resolve_agent.{resolve_agent}
 import snippets/standalone.{standalone}
+import snippets/typed_memory.{notes}
 
 type Operation {
   Read
@@ -664,6 +667,44 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "Expected the operation to fail validation on a malformed tool declaration",
       )
+    }),
+    it("offer the store tools in order without invoking memory handlers", fn() {
+      // Arrange
+      let read =
+        tool(
+          name: "find_notes",
+          description: "Read",
+          input: string_schema(),
+          run: unexpected_handler,
+        )
+      let write =
+        tool(
+          name: "save_note",
+          description: "Save",
+          input: integer_schema(),
+          run: unexpected_handler,
+        )
+      let store =
+        Store(
+          fn(_, _) { panic as "read" },
+          fn(_, _, _) { panic as "save" },
+          fn(_, _) { panic as "forget" },
+          fn() { [read, write] },
+        )
+      let collection = notes(store)
+      // Act
+      let actual =
+        assistant()
+        |> offer_memory(collection)
+        |> validate_agent
+        |> map(describe_plan)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(#(["Translate the given sentence."], ["find_notes", "save_note"])),
+      )
+      |> or_fail_with("Expected both typed tools without any store call")
     }),
     it("retain the order of tools with different input types", fn() {
       // Arrange
