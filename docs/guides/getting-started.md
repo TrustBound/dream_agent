@@ -8291,3 +8291,68 @@ Use `transition.validate_mapping` with the full authorized history of completed 
 For example, rename the completed step from `lookup` to `fetch` by linking those two versioned step keys. Link the consuming join as well. Its new dependency list must refer to `fetch` in the corresponding position. A changed receipt, different attempt, or dropped dependency fails validation. An inserted future step has no recorded work to carry over.
 
 `Compatible` means the proposed inventory accounts for the original work. An in-flight attempt still needs reconciliation before dispatch. `Rejected` identifies the step to inspect. `DifferentRun` means the inventories disagree about the tenant or run. Leave the run paused on any conflict. Check current authority, approvals, lease and paused version at commit.
+
+## Record a named application function
+
+Register the named handler with its versioned input and output codecs and a separate description function. Registration returns `None` for anonymous functions, including ones without captures. Refuse that registration before starting the workflow.
+
+### Record a named function <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/record_function.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AgentRef}
+import dream_agent/agent.{type Agent, type AgentBinding}
+import dream_agent/application.{
+  type Application, type Journal, type Progress, apply, create_application,
+  create_application_binding, run_application_step,
+}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/worker.{type WorkerPolicy}
+import dream_agent/workflow.{type StepKey}
+import dream_errors.{type Error}
+import gleam/int.{to_string}
+import gleam/option.{type Option, None}
+import gleam/string.{length}
+
+pub fn register_count(
+  definition: Definition(String, Int),
+) -> Option(Application(String, Int)) {
+  create_application(length, definition:, describe: to_string)
+}
+
+pub fn count(
+  application: Application(String, Int),
+  key: StepKey,
+  text: String,
+  journal: Journal,
+  policy: WorkerPolicy,
+) -> Result(Progress(Int), Error(AgentError)) {
+  run_application_step(
+    application,
+    key:,
+    input: text,
+    journal:,
+    policy:,
+    override: None,
+  )
+}
+
+pub fn bind_count(
+  operation: Application(String, Int),
+  reference: AgentRef,
+) -> AgentBinding(services, String, Int) {
+  create_application_binding(operation, reference:)
+}
+
+pub fn add_count(
+  agent: Agent(services, input, String),
+  operation: Application(String, Int),
+  reference: AgentRef,
+) -> Agent(services, input, Int) {
+  agent |> apply(with: operation, reference:)
+}
+```
+
+The harness binds the journal to the authorized parent. Compare the full invocation under the live ownership claim. Commit fresh admission before returning `Admitted`. Return `Outstanding` while the original attempt needs reconciliation. Return `Recorded` with the authorized receipt only when its content is available. Denied and removed results must remain unavailable.
+
+Use a separate application worker allowance or an explicit override. Keep the exact input, output and display text in removable content. Commit the receipt under the current claim before returning success. Replay decodes the original JSON and never calls the operation or display function. A worker stop does not authorize another attempt.

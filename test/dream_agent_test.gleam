@@ -8,6 +8,7 @@ import dream_agent/agent_test
 import dream_agent/anthropic_schema_test
 import dream_agent/anthropic_stream_test
 import dream_agent/anthropic_test
+import dream_agent/application_test
 import dream_agent/audit_test
 import dream_agent/authorization_guide_test
 import dream_agent/authorization_risk_test
@@ -99,6 +100,7 @@ import dream_test/runner.{exit_on_failure, results_reporters, run}
 pub fn main() {
   runner.new([
     agent_test.tests(),
+    application_test.tests(),
     anthropic_test.tests(),
     anthropic_stream_test.tests(),
     anthropic_schema_test.tests(),
