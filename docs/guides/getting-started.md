@@ -9163,3 +9163,26 @@ fn score(query: #(Float, Float), document: Document) -> Float {
   query.0 *. document.vector.0 +. query.1 *. document.vector.1
 }
 ```
+
+## Inspect earlier goal judgments
+
+Use `RunHistory` for a single run and `SharedHistory` to inspect authorized runs for the same goal. The reader must return each committed snapshot with the judgment effective at that version. Verify the run, definition, evaluator and assessment links in the store. Check current access to every returned reference, including contributors. Resolve basis content separately so a removed payload can stay absent. A completed refund with a failed notification can remain partially achieved even if another run later finishes the notification.
+
+### Inspect the history of a goal <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/read_goal_history.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type Principal}
+import dream_agent/error.{type AgentError}
+import dream_agent/goal_history.{
+  type Entry, type Query, type Reader, load_goal_history,
+}
+import dream_errors.{type Error}
+
+pub fn read_goal_history(
+  query: Query,
+  reader: Reader,
+  person: Principal,
+) -> Result(List(Entry), Error(AgentError)) {
+  load_goal_history(query, using: reader, by: person)
+}
+```

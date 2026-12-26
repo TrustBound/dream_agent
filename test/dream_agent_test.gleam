@@ -40,6 +40,7 @@ import dream_agent/event_test
 import dream_agent/execution_test
 import dream_agent/exposure_test
 import dream_agent/gate_test
+import dream_agent/goal_history_test
 import dream_agent/guardrail_test
 import dream_agent/handoff_test
 import dream_agent/hedge_test
@@ -179,6 +180,7 @@ pub fn main() {
     stdio_test.tests(),
     files_test.tests(),
     memory_test.tests(),
+    goal_history_test.tests(),
     document_evidence_test.tests(),
     passage_test.tests(),
     memory_stage_test.tests(),

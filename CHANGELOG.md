@@ -14,6 +14,8 @@
 
 ### Added
 
+- Read execution and goal histories with the recorded basis for each judgment.
+
 - Trace a renewal question through ranked documents, graph records and a contract tool in the worked retrieval example.
 
 - Follow a handbook revision through authorized memory and retrieval in the tested guide.
