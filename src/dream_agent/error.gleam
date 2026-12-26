@@ -20,23 +20,23 @@ import dream_agent/failure.{
   InvalidPublicationWindow, InvalidReadCapacity, InvalidRecentCount,
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
   InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
-  InvalidSuccessCount, InvalidTokenMeasurement, InvalidTokenResponse,
-  InvalidTokenThreshold, InvalidTreeDepth, InvalidWarmDuration,
-  MissingBrowserState, MissingExecution, MissingFrontmatter, MissingRemoteReply,
-  MissingSkillDescription, MissingSkillDocument, MissingSkillName,
-  NonTextSkillDescription, NonTextSkillName, NonTextSkillTools, OperationDenied,
-  OperationFailed, Overloaded, PackageNotFound, PostFailed, PostInterrupted,
-  ProviderMismatch, RejectedPost, RemoteAttemptChanged, RemoteDisconnected,
-  RemoteEventFailure, RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
-  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
-  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
-  ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
-  ScheduleInvalid, SchedulePrecisionLoss, ScriptExhausted, ScriptStopped,
-  ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed, StateMismatch,
-  TaskChanged, TimestampInUse, ToolListChanged, UnclosedFrontmatter,
-  UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine, UnknownSchedule,
-  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
-  WorkflowUnavailable, WrongResponse,
+  InvalidReviewCount, InvalidSuccessCount, InvalidTokenMeasurement,
+  InvalidTokenResponse, InvalidTokenThreshold, InvalidTreeDepth,
+  InvalidWarmDuration, MissingBrowserState, MissingExecution, MissingFrontmatter,
+  MissingRemoteReply, MissingSkillDescription, MissingSkillDocument,
+  MissingSkillName, NonTextSkillDescription, NonTextSkillName, NonTextSkillTools,
+  OperationDenied, OperationFailed, Overloaded, PackageNotFound, PostFailed,
+  PostInterrupted, ProviderMismatch, RejectedPost, RemoteAttemptChanged,
+  RemoteDisconnected, RemoteEventFailure, RemoteFailure, RemoteJobChanged,
+  RemoteProtocolFailure, RemoteRestrictionsChanged, RemoteScopeChanged,
+  RemoteSetupFailed, RepeatedAuthorizationParameter, RepeatedChallengeParameter,
+  RepeatedMember, ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted,
+  SandboxMismatch, ScheduleInvalid, SchedulePrecisionLoss, ScriptExhausted,
+  ScriptStopped, ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed,
+  StateMismatch, TaskChanged, TimestampInUse, ToolListChanged,
+  UnclosedFrontmatter, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
+  UnknownSchedule, UnmatchedResponse, WorkflowChanged, WorkflowIncomplete,
+  WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -280,6 +280,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid token measurement", error)
     ConfigInvalid(InvalidCrashThreshold(_)) ->
       Invalid("Invalid run crash threshold", error)
+    ConfigInvalid(InvalidReviewCount(_)) ->
+      Invalid("Review count must be positive", error)
     ConfigInvalid(InvalidSuccessCount(..)) ->
       Invalid("Invalid success requirement", error)
     ConfigInvalid(InvalidMessageCount(_)) ->

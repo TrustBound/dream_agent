@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Build a reusable revision stage and return private history after acceptance or a final rejection.
+
 - Inspect ordered MCP prompt parts, embedded resources and skill evidence on the original connection.
 
 - Pass `sponsored` to `RunStore`. A `SponsorWriter` admits independent starts and `None` supports personal starts only.

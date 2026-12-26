@@ -12,6 +12,8 @@
 
 ### Added
 
+- Drive a typed revision stage with an explicit review count and recover committed feedback in the original writer session.
+
 - Read scoped MCP resources, prompts and skill offers without granting tool permissions.
 
 - Select independent agent authority with `set_self_authority` and recheck current sponsorship at admission.

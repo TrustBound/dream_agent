@@ -8087,3 +8087,13 @@ Check the connection and effective request before sending and on receipt. Check 
 Use `load_prompt_parts` to review ordered messages for the intended recipient. The callback receives the original speaker and payload. It can release a typed `UserPart` or refuse the projection. Keep the origin and source message with every projected part. A quoted speaker conveys no authority.
 
 A skill offer is unverified metadata. Use `ReadResource` for each authorized file, verify the origin, manifest, byte counts, digests and frontmatter against the exact snapshot, and bind consent to that skill before using the skill loader. Dynamic offers have no stable digest set. Do not trust paths or execute scripts from a reply. Resolve any allowed tools against the harness’s existing grants. The server cannot add permissions.
+
+## Recover a review and its revisions
+
+Call `workflow.create_revision_stage` with the writer and reviewer as typed `config.Branch` values. The reviewer reads a draft and returns a verdict. The original writer accepts that verdict as feedback and produces another draft. Supply a deterministic acceptance function and an explicit positive review count. Zero and negative counts fail during construction. To ask a person first, use the decision queue directly.
+
+Call `run_revision_stage` with the original authorized `Revision(writer, draft)`, distinct writer and review keys and a `FeedbackJournal`. Pin the keys, acceptance rule, count and both definitions to the parent workflow version. Use the same initial draft and writer identity on restart. The driver reads the original verdict at each round key and returns to the same writer session only for a rejection with reviews remaining.
+
+Bind the journal to the current parent claim. Recheck the complete history, current authority, exact draft, verdict and session at each operation. Return `None` only for a genuinely absent admission. Report inaccessible or removed evidence as an error. On an uncertain commit, recover the original receipt before any new work. The admission transaction must check the round policy and deduplicate the stable feedback key. Use the writer revision transaction to resume an admitted handoff.
+
+Each committed verdict counts once, including the first. `RevisionAccepted` returns the exact accepted draft, even on the final review. A last rejection returns `ReviewBoundary` without another feedback admission or writer start. Both outcomes include ordered private history. The harness controls escalation and must recheck access before showing any draft or verdict.
