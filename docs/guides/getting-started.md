@@ -9221,3 +9221,35 @@ pub fn read_procedure(
 Select the cache policy on each request. Direct Messages maps `ShortCache` to five minutes and `LongCache` to one hour. Both place an explicit mark after the last tool and the last stable instruction when present. A matching top-level mark moves with the last eligible message. `NoCache` sends no marks. Bedrock runtime keeps its explicit prefix marks only. Recheck the audience and source material before constructing any reusable request.
 
 See [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) for eligible content and pricing.
+
+## Load an agent definition
+
+Supply a logical source reference and a reader bound to an authorized snapshot. The Markdown header names the agent, description and approved model alias. The focused reader accepts a space-separated `tools` string. A custom decoder can also return a list of names. Only requested aliases resolve through the current offer. Omitted tools add nothing.
+
+The result contains an unregistered text agent, the description and the optional `max_turns` declaration. Reconcile the declaration with the harness's limit policy before dispatch. File contents cannot change runtime settings by themselves. Report only a safe logical reference to external audiences.
+
+### Load a reviewer from an authorized file <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/reviewer_file.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type AgentFile, load_agent_file}
+import dream_agent/error.{type AgentError}
+import dream_agent/provider.{type Model}
+import dream_agent/skill.{parse_frontmatter}
+import dream_agent/tool.{type Tool}
+import dream_errors.{type Error}
+import gleam/dict.{type Dict}
+
+pub fn reviewer(
+  read: fn(String) -> Result(String, Error(AgentError)),
+  models: Dict(String, Model),
+  offered: Dict(String, Tool(services)),
+) -> Result(AgentFile(services), Error(AgentError)) {
+  load_agent_file(
+    "reviewer",
+    read:,
+    decode: parse_frontmatter,
+    models:,
+    tools: offered,
+  )
+}
+```

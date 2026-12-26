@@ -14,11 +14,11 @@ import dream_agent/failure.{
   DuplicateSkillField, ExposedProbe, FolderNotRead, FutureMigration,
   GrantBindingChanged, GrantScopesChanged, HiddenProbe, InactivePolicy,
   InputChanged, InputPending, InputUnsupported, InterfaceUnavailable,
-  InvalidAgentCapacity, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
-  InvalidChallenge, InvalidCodeVerifier, InvalidCopyCommand,
-  InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
-  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidIssuerLocation,
-  InvalidMessageCount, InvalidPacket, InvalidPollInterval,
+  InvalidAgentCapacity, InvalidAgentFile, InvalidAuthorizationQuery,
+  InvalidAuthorizationResponse, InvalidChallenge, InvalidCodeVerifier,
+  InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
+  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
+  InvalidIssuerLocation, InvalidMessageCount, InvalidPacket, InvalidPollInterval,
   InvalidPublicationWindow, InvalidReadCapacity, InvalidRecentCount,
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
   InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
@@ -258,6 +258,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Failed("Workflow result removed", error)
     WorkflowFailed(WorkflowUnavailable(_, _)) ->
       Failed("Workflow step unavailable", error)
+    ConfigInvalid(InvalidAgentFile(..)) -> Invalid("Invalid agent file", error)
     ConfigInvalid(MissingFrontmatter) ->
       Invalid("Missing skill frontmatter", error)
     ConfigInvalid(UnclosedFrontmatter) ->

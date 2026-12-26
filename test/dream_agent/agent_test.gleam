@@ -12,7 +12,9 @@ import dream_agent/agent.{
 import dream_agent/error.{AgentError}
 import dream_agent/execution.{StartCommand}
 import dream_agent/failure.{
-  DuplicateChoice, MalformedJson, MissingExecution, SchemaFault,
+  DuplicateChoice, InvalidAgentField, InvalidAgentFile, MalformedAgentHeader,
+  MalformedJson, MissingExecution, MissingFileModel, MissingFileTools,
+  SchemaFault,
 }
 import dream_agent/memory.{Store}
 import dream_agent/outcome.{
@@ -31,6 +33,7 @@ import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, nil}
+import gleam/dict.{from_list, new}
 import gleam/json.{UnexpectedEndOfInput, to_string}
 import gleam/list.{try_map}
 import gleam/option.{type Option, None, Some}
@@ -40,12 +43,14 @@ import snippets/assistant.{assistant}
 import snippets/calculator.{calculator}
 import snippets/completion_channel.{completion_channel}
 import snippets/draw_agent.{draw_agent}
+import snippets/echo_tool.{echo_tool}
 import snippets/equipped.{equipped}
 import snippets/inspect_definition.{inspect_definition}
 import snippets/offer_memory.{offer_memory}
 import snippets/question.{question}
 import snippets/registration.{registration}
 import snippets/resolve_agent.{resolve_agent}
+import snippets/reviewer_file.{reviewer}
 import snippets/standalone.{standalone}
 import snippets/typed_memory.{notes}
 
@@ -55,6 +60,102 @@ type Operation {
 
 pub fn tests() -> TestSuite {
   describe("Pure agent definitions and managed inputs", [
+    it("bind a file to the offered tools without invoking them", fn() {
+      // Arrange
+      let file =
+        "---\nname: reviewer\ndescription: Check orders\nmodel: small\ntools: lookup\nmax_turns: 7\n---\nReview.\n"
+      let models = from_list([#("small", example_model())])
+      let offered =
+        from_list([#("lookup", echo_tool()), #("unused", echo_tool())])
+      // Act
+      let assert Ok(loaded) = reviewer(fn(_) { Ok(file) }, models, offered)
+      let assert Ok(definition) = validate_agent(loaded.definition)
+      let actual = #(
+        definition.name,
+        loaded.description,
+        definition.model,
+        describe_plan(definition),
+        loaded.max_turns,
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        "reviewer",
+        "Check orders",
+        example_model(),
+        #(["Review.\n"], ["greet"]),
+        Some(7),
+      ))
+      |> or_fail_with("Retain the declaration and only its approved tool")
+    }),
+    it("leave absent turn settings and tools unset", fn() {
+      // Arrange
+      let file =
+        "---\nname: reviewer\ndescription: Check orders\nmodel: small\n---\nReview."
+      let models = from_list([#("small", example_model())])
+      // Act
+      let assert Ok(loaded) =
+        reviewer(
+          fn(_) { Ok(file) },
+          models,
+          from_list([#("unused", echo_tool())]),
+        )
+      let assert Ok(definition) = validate_agent(loaded.definition)
+      let actual = #(names(definition.tools), loaded.max_turns)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#([], None))
+      |> or_fail_with("Omitted tools never mean all tools")
+    }),
+    it("identify all unoffered tool aliases and unmatched models", fn() {
+      // Arrange
+      let file =
+        "---\nname: reviewer\ndescription: Check orders\nmodel: small\ntools: missing lookup write\n---\nReview."
+      let models = from_list([#("small", example_model())])
+      let offered = from_list([#("lookup", echo_tool())])
+      // Act
+      let actual = #(
+        reviewer(fn(_) { Ok(file) }, models, offered),
+        reviewer(fn(_) { Ok(file) }, new(), offered),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        file_problem(MissingFileTools(["missing", "write"])),
+        file_problem(MissingFileModel("small")),
+      ))
+      |> or_fail_with("Do not return partially bound definitions")
+    }),
+    it("reject invalid fields with the logical file reference", fn() {
+      // Arrange
+      let header =
+        "---\nname: reviewer\ndescription: Check orders\nmodel: small\n"
+      let models = from_list([#("small", example_model())])
+      let texts = [
+        "private",
+        header <> "model: private\n---\n",
+        "---\nname: ' '\n---\n",
+        header <> "max_turns: true\n---\n",
+        header <> "tools: 4\n---\n",
+      ]
+      // Act
+      let actual =
+        list.map(texts, fn(text) { reviewer(fn(_) { Ok(text) }, models, new()) })
+      // Assert
+      actual
+      |> should
+      |> be_equal([
+        file_problem(MalformedAgentHeader),
+        file_problem(MalformedAgentHeader),
+        file_problem(InvalidAgentField("name")),
+        file_problem(InvalidAgentField("max_turns")),
+        file_problem(InvalidAgentField("tools")),
+      ])
+      |> or_fail_with("Do not include the file body in diagnostics")
+    }),
     it("draw a model without evaluating its prompt or tool handler", fn() {
       // Arrange
       let check =
@@ -845,4 +946,11 @@ fn names(tools: List(ToolDefinition)) -> List(String) {
 
 fn describe_plan(definition: ModelDefinition) -> #(List(String), List(String)) {
   #(definition.instructions, names(definition.tools))
+}
+
+fn file_problem(fault) {
+  Error(Invalid(
+    "Invalid agent file",
+    AgentError(None, None, ConfigInvalid(InvalidAgentFile("reviewer", fault))),
+  ))
 }
