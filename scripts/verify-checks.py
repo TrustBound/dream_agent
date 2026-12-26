@@ -103,6 +103,11 @@ def check_schedule_forms(copy):
     expect_type_error(copy, "registration without a time",
                       'add_schedule(create_config(), ' + start + 'message: fn(_) { "now" }' + audience + ')',
                       ["Type mismatch", "schedule.Cadence", "String, Nil)"], imports)
+    expect_type_error(copy, "saving an override without a time",
+                      'fn(writer: ScheduleWriter(Nil, Nil), editor) { save_schedule('
+                      + start + 'message: fn(_) { "now" }' + audience + ', writer, by: editor) }',
+                      ["Type mismatch", "schedule.Cadence", "String, Nil)"],
+                      imports + "\nimport dream_agent/runtime.{type ScheduleWriter, save_schedule}")
     expect_type_error(copy, "a bare number as a schedule interval",
                       start + 'message: fn(_) { "now" }' + audience + ' |> every(1)',
                       ["Type mismatch", "Duration", "Int"], imports)

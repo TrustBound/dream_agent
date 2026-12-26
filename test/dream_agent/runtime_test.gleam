@@ -4,7 +4,7 @@ import dream_access.{
   type Principal, Actor, Allow, ForPerson, GrantId, Principal, StandingInFor,
   add_approval, allow, ask, create_agent_ref, permission, role, rules,
 }
-import dream_agent/access.{Operate}
+import dream_agent/access.{ChangeSchedule, Operate}
 import dream_agent/agent.{type AgentBinding, agent, create_binding, model}
 import dream_agent/authorization.{
   type ManagedAuthority, type StandInKey, AccessDenied, Applied, Current,
@@ -23,7 +23,7 @@ import dream_agent/execution.{type Run, ReaderId, Run, RunAudience, SharedOrder}
 import dream_agent/failure.{
   DuplicateAgentName, DuplicateProvider, DuplicateSchedule, ExposedProbe,
   HiddenProbe, InactivePolicy, InvalidRegistryShutdown, InvalidRestartCount,
-  InvalidRestartPeriod, InvalidWarmDuration, UnknownSchedule,
+  InvalidRestartPeriod, InvalidWarmDuration, ScheduleInvalid, UnknownSchedule,
 }
 import dream_agent/goal.{Assessment, NotAssessed}
 import dream_agent/identity.{DefinitionVersion, RunId, RunVersion, SessionId}
@@ -31,9 +31,9 @@ import dream_agent/migration.{schema_version}
 import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
   type Reason, Automatic, Completed, ConfigInvalid, Finished, IsolationFailed,
-  OwnershipLost, ProviderTurn, RunFinished, Running, RuntimeNotFound,
-  RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate, StandInChanged,
-  StandInUnavailable, TextOutput, WaitingForTask,
+  OwnershipLost, ProviderTurn, RuleScopeMismatch, RunFinished, Running,
+  RuntimeNotFound, RuntimeStartFailed, RuntimeStopFailed, SchemaOutOfDate,
+  StandInChanged, StandInUnavailable, TextOutput, WaitingForTask,
 }
 import dream_agent/protection.{add_text, create_secrets}
 import dream_agent/provider.{Model, ModelOptions}
@@ -41,17 +41,18 @@ import dream_agent/runtime.{
   type Activity, type DrainStore, type IdleDriver, type Isolation,
   type LiveAccess, type RegistryShutdown, type RestartPolicy, type Runtime,
   type RuntimeConfig, type RuntimeName, type StandIn, type StandInChange,
-  type WaitingWorker, AllowRestarts, ApplyingFunction, CallingModel,
+  type WaitingWorker, AllowRestarts, ApplyingFunction, CallingModel, DeleteTime,
   DrainAuthority, DrainReceipt, DrainStore, Idle, IdleDriver, IgnoreTimer,
   Isolated, IssueStandIn, KeepWarmFor, LiveAccess, LiveMetrics, MetricTimer,
   NoShutdownGrace, ParkImmediately, ParkWorker, Reactivated, RunningTool,
-  RuntimeConfig, ScheduleRecovery, ShutdownGrace, StandIn, StandInReader,
-  StandInWriter, StayWarm, StillWaiting, StopOnFirstRestart, TraceModel,
-  TraceTool, Unsafe, WaitingFor, WaitingWorker, WithdrawStandIn, WorkerReplaced,
-  run_with_activity,
+  RuntimeConfig, SaveTime, ScheduleRecovery, ScheduleWriter, ShutdownGrace,
+  StandIn, StandInReader, StandInWriter, StayWarm, StillWaiting,
+  StopOnFirstRestart, TraceModel, TraceTool, Unsafe, WaitingFor, WaitingWorker,
+  WithdrawStandIn, WorkerReplaced, run_with_activity,
 }
 import dream_agent/schedule.{
-  ScheduleClock, Tick, daily_at, one_organization, schedule,
+  DailyAt, Every, ScheduleClock, Tick, daily_at, every, one_organization,
+  schedule,
 }
 import dream_agent/timer.{ArmFailed, Checked, FireFailed, Fired}
 import dream_agent/topic.{type Publication, MessageId, create_text_topic}
@@ -86,9 +87,12 @@ import gleam/otp/static_supervisor.{
   OneForOne, add, new, restart_tolerance, start,
 }
 import gleam/otp/supervision.{Temporary, Transient}
+import gleam/time/calendar.{TimeOfDay}
+import rule_fixture.{current, editor}
 import snippets/adapter.{adapter}
 import snippets/close_intake.{close_intake}
 import snippets/daily_schedule.{build_digest}
+import snippets/edit_schedule.{change_time, restore_time}
 import snippets/host_schedules.{deliver_tick, recover_clock}
 import snippets/hosted_runtime.{hosted_runtime}
 import snippets/idle_policy.{idle_policy}
@@ -130,6 +134,230 @@ type WarmEvent {
 
 pub fn tests() -> TestSuite {
   describe("Managed runtime", [
+    it(
+      "apply the exact allowed cadence and record its authenticated editor",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let writer = time_writer(events)
+        let plan = override_draft("digest") |> daily_at(hour: 21, minute: 5)
+        let actor = Principal("lee", "red", ["stale"])
+        let change = SaveTime("digest", DailyAt(TimeOfDay(21, 5, 0, 0)))
+        // Act
+        let actual = change_time(plan, writer, actor)
+        // Assert
+        let assert #(False, attempted, audit) = receive_forever(events)
+        let assert #(True, applied, proof) = receive_forever(events)
+        #(
+          actual,
+          attempted,
+          applied,
+          audit,
+          proof.actor,
+          proof.action.operation,
+          proof.action.organization,
+          proof.verdict,
+        )
+        |> should
+        |> be_equal(#(
+          Ok(Applied(Nil)),
+          change,
+          change,
+          proof,
+          Actor(ForPerson(editor()), []),
+          ChangeSchedule,
+          "red",
+          Allow,
+        ))
+        |> or_fail_with(
+          "Keep the refreshed identity and one checked time throughout",
+        )
+      },
+    ),
+    it(
+      "replace the period and delete only the authenticated override by name",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let writer = time_writer(events)
+        let draft = override_draft("evening")
+        let plan = draft |> daily_at(hour: 9, minute: 0) |> every(seconds(7))
+        // Act
+        let actual = #(
+          change_time(plan, writer, editor()),
+          restore_time(draft, writer, editor()),
+        )
+        // Assert
+        let assert #(False, saved, proof) = receive_forever(events)
+        let assert #(True, applied, first) = receive_forever(events)
+        let assert #(False, removed, audit) = receive_forever(events)
+        let assert #(True, deleted, second) = receive_forever(events)
+        #(
+          actual,
+          saved,
+          removed,
+          proof,
+          applied,
+          audit,
+          deleted,
+          second.action.operation,
+        )
+        |> should
+        |> be_equal(#(
+          #(Ok(Applied(Nil)), Ok(Applied(Nil))),
+          SaveTime("evening", Every(seconds(7))),
+          DeleteTime("evening"),
+          first,
+          saved,
+          second,
+          removed,
+          ChangeSchedule,
+        ))
+        |> or_fail_with("Both edits require their own check and audit")
+      },
+    ),
+    it("preserve a review request without applying the schedule", fn() {
+      // Arrange
+      let events = new_subject()
+      let required = ask(answered_by: role("admin"))
+      let policy =
+        rules()
+        |> allow(
+          role("admin"),
+          to: permission(ChangeSchedule) |> add_approval(required),
+        )
+      let writer =
+        ScheduleWriter(
+          ..time_writer(events),
+          load_editor: fn(_, _) { Ok(current(policy)) },
+          apply: fn(_, _, _) { panic },
+        )
+      // Act
+      let actual = restore_time(override_draft("digest"), writer, editor())
+      // Assert
+      let assert #(False, target, record) = receive_forever(events)
+      #(actual, target, record.action.operation)
+      |> should
+      |> be_equal(#(
+        Ok(ReviewRequired(required)),
+        DeleteTime("digest"),
+        ChangeSchedule,
+      ))
+      |> or_fail_with("Review grants no write")
+    }),
+    it("audit current revocation before refusing the cadence change", fn() {
+      // Arrange
+      let events = new_subject()
+      let lost =
+        Inactive(Actor(ForPerson(editor()), []), "red", None, "revoked")
+      let writer =
+        ScheduleWriter(
+          ..time_writer(events),
+          load_editor: fn(_, _) { Ok(lost) },
+          apply: fn(_, _, _) { panic },
+        )
+      // Act
+      let actual =
+        change_time(
+          override_draft("digest") |> every(seconds(9)),
+          writer,
+          editor(),
+        )
+      // Assert
+      let assert #(False, target, record) = receive_forever(events)
+      #(actual, target, record.action.operation)
+      |> should
+      |> be_equal(#(
+        Ok(AccessDenied("revoked")),
+        SaveTime("digest", Every(seconds(9))),
+        ChangeSchedule,
+      ))
+      |> or_fail_with("No edit survives loss of authority")
+    }),
+    it("reject the wrong editor and tenant before recording an edit", fn() {
+      // Arrange
+      let draft = override_draft("digest")
+      let writer =
+        ScheduleWriter(
+          ..time_writer(new_subject()),
+          record: fn(_, _, _) { panic },
+          apply: fn(_, _, _) { panic },
+        )
+      let other = Principal("lee", "blue", ["admin"])
+      let stranger = Principal("other", "red", ["admin"])
+      // Act
+      let actual = #(
+        restore_time(draft, writer, other),
+        restore_time(draft, writer, stranger),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        Error(problem(RuleScopeMismatch)),
+        Error(problem(RuleScopeMismatch)),
+      ))
+      |> or_fail_with("Reject substitution of either identity field")
+    }),
+    it(
+      "reject a missing definition or invalid time before accessing the transaction",
+      fn() {
+        // Arrange
+        let writer =
+          ScheduleWriter(..time_writer(new_subject()), load_editor: fn(_, _) {
+            panic
+          })
+        let bad = override_draft("digest") |> daily_at(hour: 24, minute: 0)
+        let absent = override_draft("missing")
+        // Act
+        let actual = #(
+          change_time(bad, writer, editor()),
+          restore_time(absent, writer, editor()),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Error(problem(ConfigInvalid(ScheduleInvalid("digest")))),
+          Error(problem(ConfigInvalid(UnknownSchedule("missing")))),
+        ))
+        |> or_fail_with("Validate the final clock and registration")
+      },
+    ),
+    it(
+      "propagate authority, audit and write failures at their original boundary",
+      fn() {
+        // Arrange
+        let draft = override_draft("digest")
+        let writer = time_writer(new_subject())
+        let failure = problem(RuntimeNotFound)
+        let unreadable =
+          ScheduleWriter(
+            ..writer,
+            load_editor: fn(_, _) { Error(failure) },
+            record: fn(_, _, _) { panic },
+          )
+        let unaudited =
+          ScheduleWriter(
+            ..writer,
+            record: fn(_, _, _) { Error(failure) },
+            apply: fn(_, _, _) { panic },
+          )
+        let rejected =
+          ScheduleWriter(..writer, apply: fn(_, _, _) { Error(failure) })
+        // Act
+        let actual = #(
+          restore_time(draft, unreadable, editor()),
+          restore_time(draft, unaudited, editor()),
+          restore_time(draft, rejected, editor()),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(Error(failure), Error(failure), Error(failure)))
+        |> or_fail_with("Errors must abort the owning transaction")
+      },
+    ),
     it("leave a stopped clock idle until the same registration restarts", fn() {
       // Arrange
       let name = clock_name()
@@ -3542,3 +3770,29 @@ fn read_consent(
 
 @external(erlang, "dream_agent_runtime_fixture", "crash_registry")
 fn crash_registry(host: Pid) -> Bool
+
+fn override_draft(name) {
+  schedule(
+    name: name,
+    to: digest_channel(),
+    message: fn(_) { panic },
+    for: one_organization("unrelated"),
+  )
+}
+
+fn time_writer(events) {
+  let policy = rules() |> allow(role("admin"), to: permission(ChangeSchedule))
+  ScheduleWriter(
+    clock_name(),
+    events,
+    fn(_, _) { Ok(current(policy)) },
+    fn(stream, change, proof) {
+      send(stream, #(False, change, proof))
+      Ok(Nil)
+    },
+    fn(stream, change, proof) {
+      send(stream, #(True, change, proof))
+      Ok(Nil)
+    },
+  )
+}

@@ -5,7 +5,7 @@ import dream_access.{
   type Actor, type AgentRef, type AuditRecord, type GrantId, type Principal,
   Actor, StandingInFor,
 }
-import dream_agent/access.{type Operation, Operate}
+import dream_agent/access.{type Operation, ChangeSchedule, Operate}
 import dream_agent/agent.{type AgentBinding, get_agent_ref}
 import dream_agent/authorization.{
   type ManagedAuthority, type ManagedResult, type StandInKey, Inactive,
@@ -22,6 +22,7 @@ import dream_agent/failure.{
   UnknownSchedule,
 }
 import dream_agent/identity.{type RunId, type RunVersion}
+import dream_agent/internal/access/editor.{validate_editor}
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/migration.{validate_schema}
 import dream_agent/outcome.{
@@ -32,7 +33,8 @@ import dream_agent/outcome.{
 import dream_agent/protection.{type Secrets, remove_secrets}
 import dream_agent/provider.{type Model, Model}
 import dream_agent/schedule.{
-  type ScheduleClock, type SchedulePlan, type Tick, create_schedule_keeper,
+  type Cadence, type Schedule, type ScheduleClock, type SchedulePlan, type Tick,
+  type Timing, create_schedule_keeper, get_timing_name, validate_schedule,
 }
 import dream_agent/subagent.{type TreeClaim}
 import dream_agent/timer.{
@@ -183,6 +185,38 @@ pub opaque type RuntimeName(services) {
     registry: Registry(services),
     config: RuntimeConfig(services),
     schedules: Dict(String, List(SchedulePlan(services))),
+  )
+}
+
+/// The complete change sent to the authorization audit and protected write.
+pub type ScheduleChange {
+  /// Replace the cadence of the registered schedule for the editor's tenant.
+  SaveTime(name: String, cadence: Cadence)
+  /// Remove only the tenant override.
+  DeleteTime(name: String)
+}
+
+/// Bind the registered plans and one transaction for the authenticated editor.
+/// Lock the current membership, registration and organization rules through
+/// commit. The store resolves the schedule reference from the registered name.
+pub type ScheduleWriter(services, transaction) {
+  /// Record every verdict. Apply only an allowed change in the same transaction.
+  ScheduleWriter(
+    runtime: RuntimeName(services),
+    transaction: transaction,
+    load_editor: fn(transaction, Principal) ->
+      Result(ManagedAuthority, Error(AgentError)),
+    record: fn(transaction, ScheduleChange, AuditRecord(Operation)) ->
+      Result(Nil, Error(AgentError)),
+    apply: fn(transaction, ScheduleChange, AuditRecord(Operation)) ->
+      Result(Nil, Error(AgentError)),
+  )
+}
+
+type ScheduleEdit(services, transaction) {
+  ScheduleEdit(
+    store: ScheduleWriter(services, transaction),
+    change: ScheduleChange,
   )
 }
 
@@ -717,6 +751,85 @@ pub fn find_runtime(
   }
 }
 
+/// Save a validated cadence under ChangeSchedule. Only the registered name
+/// and requested time enter the transaction. Derive the tenant from the editor.
+///
+/// ### Save or remove a tenant cadence <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/edit_schedule.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/authorization.{type ManagedResult}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/runtime.{
+///   type ScheduleWriter, delete_schedule_time, save_schedule,
+/// }
+/// import dream_agent/schedule.{type Schedule, type Timing}
+/// import dream_errors.{type Error}
+///
+/// pub fn change_time(
+///   plan: Schedule(services, message),
+///   writer: ScheduleWriter(services, transaction),
+///   admin: Principal,
+/// ) -> Result(ManagedResult(Nil), Error(AgentError)) {
+///   save_schedule(plan, writer, by: admin)
+/// }
+///
+/// pub fn restore_time(
+///   plan: Timing(services, message, state),
+///   writer: ScheduleWriter(services, transaction),
+///   admin: Principal,
+/// ) -> Result(ManagedResult(Nil), Error(AgentError)) {
+///   delete_schedule_time(plan, writer, by: admin)
+/// }
+/// ```
+pub fn save_schedule(
+  plan: Schedule(services, message),
+  writer: ScheduleWriter(services, transaction),
+  by person: Principal,
+) -> Result(ManagedResult(Nil), Error(AgentError)) {
+  use checked <- try(validate_schedule(plan))
+  run_schedule_edit(SaveTime(checked.name, checked.cadence), writer, person)
+}
+
+/// Remove the authenticated editor's override under ChangeSchedule.
+/// The original schedule and previously recorded occurrences stay intact.
+///
+/// ### Save or remove a tenant cadence <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/edit_schedule.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/authorization.{type ManagedResult}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/runtime.{
+///   type ScheduleWriter, delete_schedule_time, save_schedule,
+/// }
+/// import dream_agent/schedule.{type Schedule, type Timing}
+/// import dream_errors.{type Error}
+///
+/// pub fn change_time(
+///   plan: Schedule(services, message),
+///   writer: ScheduleWriter(services, transaction),
+///   admin: Principal,
+/// ) -> Result(ManagedResult(Nil), Error(AgentError)) {
+///   save_schedule(plan, writer, by: admin)
+/// }
+///
+/// pub fn restore_time(
+///   plan: Timing(services, message, state),
+///   writer: ScheduleWriter(services, transaction),
+///   admin: Principal,
+/// ) -> Result(ManagedResult(Nil), Error(AgentError)) {
+///   delete_schedule_time(plan, writer, by: admin)
+/// }
+/// ```
+pub fn delete_schedule_time(
+  plan: Timing(services, message, state),
+  writer: ScheduleWriter(services, transaction),
+  by person: Principal,
+) -> Result(ManagedResult(Nil), Error(AgentError)) {
+  run_schedule_edit(DeleteTime(get_timing_name(plan)), writer, person)
+}
+
 /// Restore registered schedules in declaration order after startup or reconnect.
 /// Inspect every result. A failed load or ambiguous name leaves that plan
 /// unresolved and does not prevent recovery of independent plans.
@@ -1202,6 +1315,48 @@ pub fn stop_metrics(
   source: MetricSource(handle, problem),
 ) -> Result(Nil, problem) {
   source.unregister(source.handle)
+}
+
+fn run_schedule_edit(
+  change: ScheduleChange,
+  writer: ScheduleWriter(services, transaction),
+  person: Principal,
+) -> Result(ManagedResult(Nil), Error(AgentError)) {
+  use _plan <- try(find_schedule(change.name, writer.runtime))
+  let edit = ScheduleEdit(writer, change)
+  let store =
+    ManagedStore(
+      edit,
+      load_schedule_editor,
+      save_schedule_verdict,
+      apply_schedule_edit,
+    )
+  run_authorized(ChangeSchedule, store, by: person)
+}
+
+fn load_schedule_editor(
+  edit: ScheduleEdit(services, transaction),
+  _operation: Operation,
+  person: Principal,
+) -> Result(ManagedAuthority, Error(AgentError)) {
+  let store = edit.store
+  use current <- try(store.load_editor(store.transaction, person))
+  use Nil <- try(validate_editor(current, person))
+  Ok(current)
+}
+
+fn save_schedule_verdict(
+  edit: ScheduleEdit(services, transaction),
+  record: AuditRecord(Operation),
+) -> Result(Nil, Error(AgentError)) {
+  edit.store.record(edit.store.transaction, edit.change, record)
+}
+
+fn apply_schedule_edit(
+  edit: ScheduleEdit(services, transaction),
+  record: AuditRecord(Operation),
+) -> Result(Nil, Error(AgentError)) {
+  edit.store.apply(edit.store.transaction, edit.change, record)
 }
 
 fn get_schedule_name(plan: SchedulePlan(services)) -> String {

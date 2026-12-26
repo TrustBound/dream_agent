@@ -4,8 +4,7 @@
 
 import dream_access.{
   type Actor, type AuditRecord, type Principal, type RuleFault, type RuleNames,
-  type Rules, Actor, ForPerson, add_rule_entries, deserialize_rules,
-  serialize_rules,
+  type Rules, add_rule_entries, deserialize_rules, serialize_rules,
 }
 import dream_agent/access.{type Operation, ChangeRules}
 import dream_agent/authorization.{
@@ -14,6 +13,7 @@ import dream_agent/authorization.{
 }
 import dream_agent/error.{type AgentError}
 import dream_agent/identity.{type RuleId}
+import dream_agent/internal/access/editor.{validate_editor}
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/outcome.{InvalidRule, RuleBindingChanged, RuleScopeMismatch}
 import dream_errors.{type Error, get_cause}
@@ -278,20 +278,6 @@ fn load_editor(
   use authority <- try(store.load_editor(store.transaction, person))
   use Nil <- try(validate_editor(authority, person))
   load_rule_authority(authority, edit.source)
-}
-
-fn validate_editor(
-  authority: ManagedAuthority,
-  person: Principal,
-) -> Result(Nil, Error(AgentError)) {
-  case authority.actor, authority.organization {
-    Actor(ForPerson(current), _), organization
-      if current.id == person.id
-      && current.organization == person.organization
-      && organization == person.organization
-    -> Ok(Nil)
-    _, _ -> Error(create_error(RuleScopeMismatch))
-  }
 }
 
 fn save_verdict(
