@@ -12,6 +12,8 @@
 
 ### Added
 
+- Follow the operator guide to inspect a managed runtime, drain a node and recover work under a new owner.
+
 - Reconcile overlapping requests, held funds and duplicate receipts against a scripted provider ledger.
 
 - Verify independent spending checks for retries, hedges, fallbacks, summaries and embedding batches.

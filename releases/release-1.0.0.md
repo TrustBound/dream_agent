@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Follow the operator guide to inspect a managed runtime, drain a node and recover work under a new owner.
+
 - Run the optional Lua interpreter with monitored cleanup and typed results.
 
 - Verify oversized format fields report the configured string error under the worker heap fixture.
