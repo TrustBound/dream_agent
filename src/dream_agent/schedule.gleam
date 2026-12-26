@@ -4,7 +4,7 @@
 import dream_agent/error.{type AgentError}
 import dream_agent/failure.{ScheduleInvalid, SchedulePrecisionLoss}
 import dream_agent/internal/provider/problem.{create_error}
-import dream_agent/outcome.{ConfigInvalid}
+import dream_agent/outcome.{ConfigInvalid, RuleScopeMismatch}
 import dream_agent/timer.{
   type DecisionTimer, type TimerKeeper, type TimerOutcome, DecisionTimer,
   TimerKeeper,
@@ -73,6 +73,12 @@ pub type SchedulePlan(services) {
     load: fn(services) -> Result(List(String), Error(AgentError)),
     build: fn(Timestamp, MessageId) -> Publication,
   )
+}
+
+/// One saved cadence. Resolve the registered name from the durable reference.
+pub type StoredTime {
+  /// No message data or executable configuration comes from storage.
+  StoredTime(organization: String, name: String, cadence: Cadence)
 }
 
 /// One trusted occurrence loaded from the durable schedule registry.
@@ -485,6 +491,57 @@ pub fn create_schedule_keeper(
       save_tick(plan, services, clock, tick, observed)
     },
   )
+}
+
+@internal
+pub fn get_timing_name(plan: Timing(services, message, state)) -> String {
+  plan.name
+}
+
+/// Resolve a registered plan for one authorized organization before planning
+/// an occurrence. Read under the tenant lock. Only an absent row restores
+/// the code cadence. A failed or inconsistent read must stop planning.
+///
+/// ### Resolve a registered clock for one organization <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tenant_time.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/schedule.{
+///   type SchedulePlan, type StoredTime, load_schedule_time,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn effective_time(
+///   plan: SchedulePlan(services),
+///   tenant: String,
+///   read: fn(String, String) -> Result(Option(StoredTime), Error(AgentError)),
+/// ) -> Result(SchedulePlan(services), Error(AgentError)) {
+///   load_schedule_time(plan, for: tenant, read: read)
+/// }
+/// ```
+pub fn load_schedule_time(
+  plan: SchedulePlan(services),
+  for organization: String,
+  read read: fn(String, String) -> Result(Option(StoredTime), Error(AgentError)),
+) -> Result(SchedulePlan(services), Error(AgentError)) {
+  use row <- try(read(organization, plan.name))
+  case row {
+    None -> Ok(plan)
+    Some(time) -> apply_stored_time(plan, organization, time)
+  }
+}
+
+fn apply_stored_time(
+  plan: SchedulePlan(services),
+  organization: String,
+  time: StoredTime,
+) -> Result(SchedulePlan(services), Error(AgentError)) {
+  use Nil <- try(validate_cadence(plan.name, time.cadence))
+  case #(time.organization, time.name) == #(organization, plan.name) {
+    True -> Ok(SchedulePlan(..plan, cadence: time.cadence))
+    False -> Error(create_error(RuleScopeMismatch))
+  }
 }
 
 fn validate_cadence(

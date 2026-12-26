@@ -8,14 +8,14 @@ import dream_agent/config.{
 import dream_agent/error.{AgentError}
 import dream_agent/failure.{ScheduleInvalid, SchedulePrecisionLoss}
 import dream_agent/identity.{DefinitionVersion}
-import dream_agent/outcome.{ConfigInvalid}
+import dream_agent/outcome.{ConfigInvalid, RuleScopeMismatch}
 import dream_agent/schedule.{
-  DailyAt, Every, ScheduleClock, Tick, daily_at, every, one_organization,
-  schedule, validate_schedule,
+  DailyAt, Every, ScheduleClock, StoredTime, Tick, daily_at, every,
+  one_organization, schedule, validate_schedule,
 }
 import dream_agent/timer.{Armed, Checked, FireFailed, Fired, Inactive}
 import dream_agent/topic.{MessageId, create_text_topic}
-import dream_errors.{Invalid}
+import dream_errors.{Failed, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
@@ -29,9 +29,90 @@ import snippets/daily_schedule.{build_digest}
 import snippets/interval_schedule.{advance_clock, plan_stored_tick, recurring}
 import snippets/registered_schedules.{get_names}
 import snippets/schedule_clock.{restore_schedule}
+import snippets/tenant_time.{effective_time}
 
 pub fn tests() -> TestSuite {
   describe("Scheduled messages", [
+    it(
+      "load one stored cadence while preserving the registered code and audience",
+      fn() {
+        // Arrange
+        let assert Ok(plan) =
+          draft() |> daily_at(hour: 8, minute: 0) |> validate_schedule
+        let period = Every(seconds(9))
+        let read = fn(tenant, name) {
+          Ok(Some(StoredTime(tenant, name, period)))
+        }
+        // Act
+        let assert Ok(updated) = effective_time(plan, "tenant", read)
+        // Assert
+        #(
+          updated.cadence,
+          updated.name,
+          updated.build,
+          updated.load,
+          updated.load(Nil),
+        )
+        |> should
+        |> be_equal(#(period, "clock", plan.build, plan.load, Ok(["tenant"])))
+        |> or_fail_with("A stored time can only replace the clock")
+      },
+    ),
+    it("restore the registered cadence only when a time is absent", fn() {
+      // Arrange
+      let assert Ok(plan) =
+        draft() |> daily_at(hour: 8, minute: 0) |> validate_schedule
+      // Act
+      let actual = #(
+        effective_time(plan, "tenant", fn(_, _) { Ok(None) }),
+        effective_time(plan, "tenant", fn(_, _) { invalid() }),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(plan), invalid()))
+      |> or_fail_with("Storage failures cannot establish absence")
+    }),
+    it("refuse rows for another organization or schedule", fn() {
+      // Arrange
+      let assert Ok(plan) = draft() |> every(seconds(1)) |> validate_schedule
+      let cadence = DailyAt(TimeOfDay(0, 0, 0, 0))
+      let wrong_scope =
+        Error(Failed(
+          "Rule scope mismatch",
+          AgentError(None, None, RuleScopeMismatch),
+        ))
+      // Act
+      let actual = #(
+        effective_time(plan, "tenant", fn(_, name) {
+          Ok(Some(StoredTime("other", name, cadence)))
+        }),
+        effective_time(plan, "tenant", fn(tenant, _) {
+          Ok(Some(StoredTime(tenant, "other", cadence)))
+        }),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(wrong_scope, wrong_scope))
+      |> or_fail_with(
+        "A valid cadence still needs the exact tenant and schedule",
+      )
+    }),
+    it("refuse a malformed saved time without fallback", fn() {
+      // Arrange
+      let assert Ok(plan) = draft() |> every(seconds(1)) |> validate_schedule
+      let read = fn(tenant, name) {
+        Ok(Some(StoredTime(tenant, name, Every(seconds(0)))))
+      }
+      // Act
+      let actual = effective_time(plan, "tenant", read)
+      // Assert
+      actual
+      |> should
+      |> be_equal(invalid())
+      |> or_fail_with("Protect planning against a malformed row")
+    }),
     it("reject a zero period at registration", fn() {
       // Arrange
       let config = create_config() |> add_schedule(draft() |> every(seconds(0)))

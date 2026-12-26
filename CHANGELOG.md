@@ -12,6 +12,8 @@
 
 ### Added
 
+- Save a schedule cadence per organization and restore the registered time by removing its override.
+
 - Count typed ballots with `add_vote_stage` and preserve the first committed veto on recovery.
 
 - Read typed MCP tool offers with their original connection revision using `start_tool_catalog`. A stale prepared request now reports `ToolListChanged`. Check freshness per audience and follow each opaque continuation explicitly.
