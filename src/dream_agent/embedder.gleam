@@ -39,7 +39,33 @@ pub opaque type Embedder(services) {
     call: fn(services, List(String)) ->
       Result(List(IndexedEmbedding), Error(AgentError)),
     dimensions: Int,
+    shape: RequestShape,
   )
+}
+
+type RequestShape {
+  BatchRequest
+  DocumentRequest
+}
+
+/// Mark a multi-document adapter whose transport emits one request per input.
+@internal
+pub fn set_document_requests(
+  adapter: Embedder(services),
+) -> Embedder(services) {
+  Embedder(..adapter, shape: DocumentRequest)
+}
+
+/// A provider turn and attempt ID correspond to one wire request.
+@internal
+pub fn is_single_request(
+  adapter: Embedder(services),
+  documents: List(String),
+) -> Bool {
+  case adapter.shape, documents {
+    BatchRequest, _ | DocumentRequest, [_] -> True
+    DocumentRequest, _ -> False
+  }
 }
 
 /// Declare the exact dimensionality expected from the selected model.
@@ -103,7 +129,7 @@ pub fn create_embedder(
   dimensions dimensions: Int,
 ) -> Option(Embedder(services)) {
   case dimensions > 0 {
-    True -> Some(Embedder(call, dimensions))
+    True -> Some(Embedder(call, dimensions, BatchRequest))
     False -> None
   }
 }

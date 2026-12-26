@@ -291,12 +291,21 @@ pub fn handle_outcome(
   outcome: AttemptOutcome(budget),
   observed_milliseconds observed: Int,
 ) -> Result(Nil, Error(AgentError)) {
-  let reply = new_subject()
-  run_command(
-    turn.gate,
-    reply,
-    Finish(turn.reference, get_feedback(outcome, observed), reply),
-  )
+  handle_turn_feedback(turn, get_feedback(outcome, observed))
+}
+
+/// Release the same provider turn for a dispatched embedding call.
+@internal
+pub fn handle_embedding_outcome(
+  turn: Turn,
+  result: Result(value, Error(AgentError)),
+  observed: Int,
+) -> Result(Nil, Error(AgentError)) {
+  case result {
+    Ok(_) -> handle_turn_feedback(turn, Finished)
+    Error(reason) ->
+      handle_turn_feedback(turn, get_pause(get_cause(reason), observed))
+  }
 }
 
 /// Stop all of this directory's gates and release waiting callers.
@@ -390,6 +399,14 @@ pub fn apply_observation(
       Error(RateLimited(or(delay, report.retry_after_milliseconds)))
     Error(reason) -> Error(reason)
   }
+}
+
+fn handle_turn_feedback(
+  turn: Turn,
+  feedback: Feedback,
+) -> Result(Nil, Error(AgentError)) {
+  let reply = new_subject()
+  run_command(turn.gate, reply, Finish(turn.reference, feedback, reply))
 }
 
 fn add_gate(

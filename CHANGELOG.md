@@ -12,6 +12,8 @@
 
 ### Added
 
+- Apply the provider gate and budget admission to each embedding batch and preserve settlement evidence.
+
 - Sign each authorized Titan V2 InvokeModel request and save reported usage before decoding its vector.
 
 - Send a float-vector batch through the trusted transport and save usage before correlating indexed vectors.
