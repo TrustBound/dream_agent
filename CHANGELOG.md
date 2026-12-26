@@ -14,6 +14,8 @@
 
 ### Added
 
+- Bind supported Responses requests to scoped prompt cache options and explicit stable instruction marks.
+
 - Load agent definitions from authorized Markdown files against explicit model and tool offers.
 
 - Select five-minute or one-hour cache marks for direct Anthropic requests.

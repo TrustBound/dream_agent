@@ -17,15 +17,18 @@ import dream_agent/message.{
 }
 import dream_agent/provider.{
   type Effort, type InstructionBlock, type ModelRequest, type ProviderState,
-  type ToolDefinition, CurrentInstructions, HighEffort, LowEffort, MaximumEffort,
-  MediumEffort, MemoryToolDefinition, ModelOptions, NoCache, ProviderState,
-  ServerContext, StableInstructions, StrictToolDefinition, ToolDefinition,
+  type ToolDefinition, CurrentInstructions, HighEffort, LongCache, LowEffort,
+  MaximumEffort, MediumEffort, MemoryToolDefinition, ModelOptions, NoCache,
+  ProviderState, ServerContext, ShortCache, StableInstructions,
+  StrictToolDefinition, ToolDefinition,
 }
 import gleam/dict.{new}
 import gleam/json.{
   type Json, array, bool, int, object, preprocessed_array, string, to_string,
 }
-import gleam/list.{append, contains, flatten, map, reverse, try_fold, try_map}
+import gleam/list.{
+  append, contains, flatten, map, reverse, split_while, try_fold, try_map,
+}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 
@@ -51,10 +54,11 @@ pub fn serialize_body(
   request: ModelRequest,
   context: Context,
   detail: Option(String),
+  enabled: Bool,
 ) -> Result(String, ProviderFailure) {
   use Nil <- try(validate_settings(request))
   use start <- try(build_start(request, context))
-  let instructions = map(request.instructions, instruction_to_item)
+  use #(instructions, cache) <- try(build_cache_input(request, enabled))
   use complete <- try(try_fold(
     request.messages,
     Transcript([instructions], start.pending, detail),
@@ -71,7 +75,7 @@ pub fn serialize_body(
       object([#("effort", string(effort_to_string(request.effort)))]),
     ),
     #("input", preprocessed_array(input)),
-    ..start.fields
+    ..append(start.fields, cache)
   ]
   fields
   |> add_tools(request.tools)
@@ -116,16 +120,69 @@ fn validate_settings(request: ModelRequest) -> Result(Nil, ProviderFailure) {
   case
     request.model.provider == provider_name,
     request.model.options,
-    request.cache,
     request.context
   {
-    False, _, _, _ -> Error(ProviderMismatch)
-    True, ModelOptions([_, ..]), _, _ ->
+    False, _, _ -> Error(ProviderMismatch)
+    True, ModelOptions([_, ..]), _ ->
       Error(InvalidRequest(UnsupportedModelOptions))
-    True, _, NoCache, ServerContext(False, False) -> Ok(Nil)
-    True, _, NoCache, _ -> Error(InvalidRequest(UnsupportedContext))
-    True, _, _, _ -> Error(InvalidRequest(UnsupportedCache))
+    True, _, ServerContext(False, False) -> Ok(Nil)
+    True, _, _ -> Error(InvalidRequest(UnsupportedContext))
   }
+}
+
+fn build_cache_input(request: ModelRequest, enabled: Bool) {
+  case request.cache, enabled, request.cache_key {
+    NoCache, _, _ -> Ok(#(map(request.instructions, instruction_to_item), []))
+    _, False, _ | _, _, "" -> Error(InvalidRequest(UnsupportedCache))
+    ShortCache, True, _ ->
+      Ok(#(
+        map(request.instructions, instruction_to_item),
+        build_options(request.cache_key, "implicit", "30m"),
+      ))
+    LongCache, True, _ -> build_explicit_input(request)
+  }
+}
+
+fn build_options(scope, mode, lifetime) {
+  [
+    #("prompt_cache_key", string(scope)),
+    #(
+      "prompt_cache_options",
+      object([#("mode", string(mode)), #("ttl", string(lifetime))]),
+    ),
+  ]
+}
+
+fn build_explicit_input(request: ModelRequest) {
+  let #(stable, current) = split_while(request.instructions, is_stable)
+  case reverse(stable) {
+    [] -> Error(InvalidRequest(UnsupportedCache))
+    [last, ..earlier] ->
+      build_marked_input(earlier, last, current, request.cache_key)
+  }
+}
+
+fn is_stable(block: InstructionBlock) -> Bool {
+  case block {
+    StableInstructions(_) -> True
+    CurrentInstructions(_) -> False
+  }
+}
+
+fn build_marked_input(earlier, last, current, scope) {
+  let prefix = reverse([build_mark(last), ..map(earlier, instruction_to_item)])
+  let items = append(prefix, map(current, instruction_to_item))
+  Ok(#(items, build_options(scope, "explicit", "12h")))
+}
+
+fn build_mark(block: InstructionBlock) -> Json {
+  let content =
+    object([
+      #("type", string("input_text")),
+      #("text", string(block.text)),
+      #("prompt_cache_breakpoint", object([#("mode", string("explicit"))])),
+    ])
+  build_message("developer", preprocessed_array([content]))
 }
 
 fn build_start(
