@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Inspect ordered MCP prompt parts, embedded resources and skill evidence on the original connection.
+
 - Pass `sponsored` to `RunStore`. A `SponsorWriter` admits independent starts and `None` supports personal starts only.
 
 - Use migration 91 to store and audit UTC schedule changes under current organization rules.

@@ -6,17 +6,17 @@ import dream_agent/failure.{
   AuthorizationIssuerMissing, AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, BackendCrashed, BackendUnavailable,
   BrowserSessionChanged, BrowserStateChanged, CatalogAudienceChanged,
-  CleanupFailed, ConnectionFailed, ConnectionLost, CorrelationChanged,
-  CredentialChanged, CredentialConnectionChanged, CredentialLoadCrashed,
-  CredentialSendCrashed, DestinationNotWritten, DiscoveryConflict,
-  DuplicateAgentName, DuplicateProvider, DuplicateReviewPolicy,
-  DuplicateReviewSchedule, DuplicateSchedule, ExposedProbe, FolderNotRead,
-  FutureMigration, GrantBindingChanged, GrantScopesChanged, HiddenProbe,
-  InactivePolicy, InterfaceUnavailable, InvalidAgentCapacity,
-  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidChallenge,
-  InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
-  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
-  InvalidIssuerLocation, InvalidMessageCount, InvalidPacket,
+  CleanupFailed, ConnectionFailed, ConnectionLost, ContentUnavailable,
+  CorrelationChanged, CredentialChanged, CredentialConnectionChanged,
+  CredentialLoadCrashed, CredentialSendCrashed, DestinationNotWritten,
+  DiscoveryConflict, DuplicateAgentName, DuplicateProvider,
+  DuplicateReviewPolicy, DuplicateReviewSchedule, DuplicateSchedule,
+  ExposedProbe, FolderNotRead, FutureMigration, GrantBindingChanged,
+  GrantScopesChanged, HiddenProbe, InactivePolicy, InterfaceUnavailable,
+  InvalidAgentCapacity, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
+  InvalidChallenge, InvalidCopyCommand, InvalidCorrectionCount,
+  InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidEvent,
+  InvalidHttpResponse, InvalidIssuerLocation, InvalidMessageCount, InvalidPacket,
   InvalidPublicationWindow, InvalidReadCapacity, InvalidRecentCount,
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
   InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
@@ -206,6 +206,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid MCP HTTP response", error)
     McpFailed(_, InvalidEvent(_)) -> Invalid("Invalid MCP event stream", error)
     McpFailed(_, ConnectionLost) -> Unavailable("MCP connection closed", error)
+    McpFailed(_, ContentUnavailable(_)) ->
+      Failed("MCP content capability unavailable", error)
     McpFailed(_, CatalogAudienceChanged) ->
       Conflict("MCP catalog audience changed", error)
     McpFailed(_, ToolListChanged) -> Conflict("MCP tool list changed", error)

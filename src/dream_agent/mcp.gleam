@@ -8,11 +8,12 @@ import dream_agent/error.{
 }
 import dream_agent/failure.{
   type McpFailure, type SandboxFailure, CatalogAudienceChanged, ConnectionLost,
-  CredentialChanged, CredentialConnectionChanged, CredentialLoadCrashed,
-  CredentialSendCrashed, DiscoveryConflict, InvalidDocument, InvalidEnvelope,
-  InvalidEvent, InvalidHttpResponse, InvalidPacket, PostFailed, PostInterrupted,
-  RejectedPost, RemoteFailure, ReusedRequest, ToolListChanged, UnfinishedLine,
-  UnmatchedResponse, WrongResponse,
+  ContentUnavailable, CredentialChanged, CredentialConnectionChanged,
+  CredentialLoadCrashed, CredentialSendCrashed, DiscoveryConflict,
+  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
+  InvalidPacket, PostFailed, PostInterrupted, RejectedPost, RemoteFailure,
+  ReusedRequest, ToolListChanged, UnfinishedLine, UnmatchedResponse,
+  WrongResponse,
 }
 import dream_agent/identity.{type RpcId, type RunId}
 import dream_agent/internal/agent/authority.{get_organization}
@@ -520,6 +521,7 @@ type Command {
   Discover(Discovery, Subject(Answer))
   ReadToolRevision(Subject(Result(ToolRevision, Error(AgentError))))
   ModernCall(Reference, Call, Subject(Answer))
+  ReadContent(Call, Subject(Answer))
   Initialize(Discovery, Subject(Answer))
   Respond(RpcId, LegacyAnswer, Subject(Result(Nil, Error(AgentError))))
   ReadProtocol(Subject(Result(Protocol, Error(AgentError))))
@@ -550,6 +552,7 @@ type State {
     elicitations: Dict(RpcId, Option(PromptMode)),
     callbacks: Dict(RpcId, PeerStatus),
     offered: Dict(String, Json),
+    capabilities: Dict(String, Dynamic),
   )
 }
 
@@ -796,6 +799,16 @@ pub fn load_protocol(session: Session) -> Result(Protocol, Error(AgentError)) {
 /// ```
 pub fn start_request(session: Session, call: Call) -> Pending {
   start_pending(session, Start(call, _))
+}
+
+@internal
+pub fn start_content_read(session: Session, call: Call) -> Pending {
+  start_pending(session, ReadContent(call, _))
+}
+
+@internal
+pub fn get_server_name(session: Session) -> String {
+  session.server
 }
 
 /// Read the correlation ID and encoded request for a custom wire adapter.
@@ -1481,6 +1494,68 @@ pub fn run_sampling(
   }
 }
 
+fn get_peer_capabilities(
+  state: State,
+  protocol: Protocol,
+  answer: RawAnswer,
+) -> Dict(String, Dynamic) {
+  case state.protocol, protocol, answer {
+    Discovering(..), Modern(..), Ok(fields) -> get_declared_capabilities(fields)
+    Initializing(..), Legacy(_, caps, _), _ -> caps
+    _, _, _ -> state.capabilities
+  }
+}
+
+fn get_declared_capabilities(
+  fields: Dict(String, Dynamic),
+) -> Dict(String, Dynamic) {
+  let document = properties(list.map(to_list(fields), build_property))
+  run(document, field("capabilities", dict(string, dynamic), success))
+  |> unwrap(new())
+}
+
+fn handle_content(state: State, call: Call, reply: Subject(Answer)) -> State {
+  let document =
+    properties(list.map(to_list(state.capabilities), build_property))
+  case run(document, build_content_capability(call.method)) {
+    Ok(_) -> apply_content_protocol(state, call, reply)
+    Error(errors) -> {
+      send(
+        reply,
+        Error(build_error(ContentUnavailable(errors), state.session.server)),
+      )
+      state
+    }
+  }
+}
+
+fn apply_content_protocol(
+  state: State,
+  call: Call,
+  reply: Subject(Answer),
+) -> State {
+  // Only a completed handshake installs server capabilities.
+  case state.protocol {
+    Legacy(..) -> handle_start(state, call, reply)
+    _ -> handle_modern(state, state.stamp, call, reply)
+  }
+}
+
+fn build_content_capability(method: String) -> Decoder(Dict(String, Dynamic)) {
+  case method {
+    "prompts/get" -> field("prompts", dict(string, dynamic), success)
+    "skills/get" -> build_skill_capability()
+    _ -> field("resources", dict(string, dynamic), success)
+  }
+}
+
+fn build_skill_capability() -> Decoder(Dict(String, Dynamic)) {
+  use _resources <- field("resources", dict(string, dynamic))
+  let skill =
+    field("io.modelcontextprotocol/skills", dict(string, dynamic), success)
+  field("extensions", skill, success)
+}
+
 fn handle_modern(
   state: State,
   stamp: Reference,
@@ -2042,6 +2117,7 @@ fn start_router(
       new(),
       new(),
       new(),
+      new(),
     ),
   )
 }
@@ -2065,6 +2141,8 @@ fn run_router(selector: Selector(Command), state: State) -> Nil {
       run_router(selector, handle_decision(state, id, answer, reply))
     ReadToolRevision(reply) ->
       run_router(selector, handle_revision(state, reply))
+    ReadContent(call, reply) ->
+      run_router(selector, handle_content(state, call, reply))
     ModernCall(stamp, call, reply) ->
       run_router(selector, handle_modern(state, stamp, call, reply))
     Discover(probe, reply) ->
@@ -2507,7 +2585,12 @@ fn route_response(
         handle_handshake(state, id, Observation(answer, SharedWire))
       send(recipient.caller, get_current_answer(state, recipient, answer))
       #(
-        State(..state, protocol:, requests: insert(state.requests, id, None)),
+        State(
+          ..state,
+          protocol:,
+          capabilities: get_peer_capabilities(state, protocol, answer),
+          requests: insert(state.requests, id, None),
+        ),
         Ok(Matched(id)),
       )
     }
@@ -2586,7 +2669,12 @@ fn handle_finish(
     Ok(_) -> Ok(Nil)
     Error(reason) -> Error(reason)
   })
-  State(..state, protocol:, posts: delete(state.posts, claim.watch))
+  State(
+    ..state,
+    protocol:,
+    capabilities: get_peer_capabilities(state, protocol, observation.answer),
+    posts: delete(state.posts, claim.watch),
+  )
 }
 
 fn handle_interruption(

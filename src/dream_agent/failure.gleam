@@ -115,6 +115,8 @@ pub type McpFailure {
   ConnectionLost
   /// A probe is pending or the connection's protocol era is already known.
   DiscoveryConflict
+  /// This session has no negotiated support for the requested content.
+  ContentUnavailable(errors: List(TypeError))
   /// A tool list was invalidated before its response arrived.
   ToolListChanged
   /// The caller changed authorization contexts between pages.
