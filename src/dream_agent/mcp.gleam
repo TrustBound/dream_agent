@@ -329,7 +329,7 @@ pub type LegacyAnswer {
 /// A transport-local revision captured before resolving the authorized catalog.
 pub opaque type ToolRevision {
   /// A list-change notification invalidates outstanding reads and prepared calls.
-  ToolRevision(session: Session, stamp: Reference)
+  ToolRevision(session: Session, stamp: Reference, modes: ElicitationModes)
 }
 
 /// The harness resolves the current trusted declaration for the selected server.
@@ -1391,13 +1391,35 @@ pub fn start_tool_call(
   revision: ToolRevision,
   tool: ToolCall(value),
 ) -> Result(Pending, Error(AgentError)) {
+  start_tool_exchange(revision, tool, [], fn() { Ok(Nil) })
+}
+
+@internal
+pub fn get_tool_session(revision: ToolRevision) -> Session {
+  revision.session
+}
+
+@internal
+pub fn get_input_modes(revision: ToolRevision) -> ElicitationModes {
+  revision.modes
+}
+
+@internal
+pub fn start_tool_exchange(
+  revision: ToolRevision,
+  tool: ToolCall(value),
+  inputs: List(#(String, Json)),
+  admit: fn() -> Result(Nil, Error(AgentError)),
+) -> Result(Pending, Error(AgentError)) {
   let encoded_arguments = json_dict(tool.arguments, identity, identity)
   use input <- try(parse_input(json_text(encoded_arguments), using: tool.schema))
   use _ <- try(tool.authorize(tool.name, input))
+  use Nil <- try(admit())
   let params =
     from_list([
       #("name", json_string(tool.name)),
       #("arguments", encoded_arguments),
+      ..inputs
     ])
   let call = Call(tool.id, "tools/call", Some(params))
   Ok(start_pending(revision.session, ModernCall(revision.stamp, call, _)))
@@ -1580,9 +1602,17 @@ fn handle_revision(
   state: State,
   reply: Subject(Result(ToolRevision, Error(AgentError))),
 ) -> State {
-  case state.protocol {
-    Modern(_, _) -> send(reply, Ok(ToolRevision(state.session, state.stamp)))
-    _ ->
+  case state.protocol, state.client {
+    Modern(_, _), Some(client) ->
+      send(
+        reply,
+        Ok(ToolRevision(
+          state.session,
+          state.stamp,
+          get_modes(client.capabilities),
+        )),
+      )
+    _, _ ->
       send(reply, Error(build_error(DiscoveryConflict, state.session.server)))
   }
   state

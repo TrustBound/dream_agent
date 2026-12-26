@@ -119,6 +119,12 @@ pub type McpFailure {
   ContentUnavailable(errors: List(TypeError))
   /// A tool list was invalidated before its response arrived.
   ToolListChanged
+  /// The durable call, evidence or reviewed version no longer matches.
+  InputChanged
+  /// The journal does not hold a complete set of responses.
+  InputPending
+  /// No matching elicitation mode was negotiated for this input.
+  InputUnsupported
   /// The caller changed authorization contexts between pages.
   CatalogAudienceChanged
   /// An outbound ID was already used by this client on this connection.
