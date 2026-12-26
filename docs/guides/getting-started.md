@@ -8418,3 +8418,32 @@ pub fn encode_registered(
 Use `run_registered_embedder` to check the binding and decode a stored request. Use `run_embedder` with a typed list in a caller-controlled loop. The adapter supplies the original zero-based position of each returned vector. Repeated documents keep distinct positions. Missing, duplicate, out-of-range or incompatible results reject the batch before any vector is returned.
 
 The direct callback receives the harness services. Authorize each operation and enforce provider admission and accounting in the caller. The offline fixture needs no external service.
+
+## Stop a pipeline on a recorded refusal
+
+Register the named check with `create_application`. Give its definition a reversible codec for both accepted and refused values. Store the verdict separately from display text. A refused document can stay refused after a restart even when the handler is no longer available for execution.
+
+### Continue only with an accepted value <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/check_document.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/application.{type Application, type Journal}
+import dream_agent/check.{type CheckResult, type Refusal, run_check}
+import dream_agent/error.{type AgentError}
+import dream_agent/worker.{type WorkerPolicy}
+import dream_agent/workflow.{type StepKey}
+import dream_errors.{type Error}
+import gleam/option.{None}
+
+pub fn check_document(
+  rule: Application(String, Result(String, Refusal)),
+  text: String,
+  key: StepKey,
+  journal: Journal,
+  policy: WorkerPolicy,
+  next: fn(String) -> Result(value, Error(AgentError)),
+) -> Result(CheckResult(value), Error(AgentError)) {
+  run_check(rule, input: text, key:, journal:, policy:, override: None, next:)
+}
+```
+
+Use a recorded successor for `next` so an accepted verdict can revisit the same position safely. A refusal returns `Declined(Refused(message))` and skips the successor. Commit that execution outcome under the current lease. A pending attempt, worker stop or failed save never supplies an accepted input.
