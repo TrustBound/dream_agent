@@ -11,6 +11,8 @@ CONSUMER = ROOT / "scripts/consumer"
 
 # One mutation per row in the workflow design. No invalid Gleam is checked in.
 CASES = (
+    ("wrong stored item", "note: String) -> String", "note: Int) -> String",
+     ("Type mismatch", "String", "Int")),
     ("missing stage", "fn initial_stage() {\n  review()",
      "fn initial_stage() {\n  missing_reviewer()", ("Unknown variable", "missing_reviewer")),
     ("incompatible merger", "merger: AgentBinding(Nil, List(Findings), String),\n"

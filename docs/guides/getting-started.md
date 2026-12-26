@@ -8555,3 +8555,55 @@ The offline tests record each attempt at admission. The retry and embedding test
 Compare provider records with accepted attempts by organization and attempt identity. A missing receipt leaves exposure unresolved. A reservation continues to hold its bound until settlement. Under reported spending, concurrent requests may both be accepted before either reports usage. Retain both actual charges even if their sum exceeds the budget. The new owner can reconcile a late receipt while a stale owner cannot write. Repeated delivery of the same evidence returns the first receipt.
 
 The storage check races sibling runs for one tree reservation and independent roots for one organization budget. It checks that a refused dispatch rolls back, a missing upper bound prevents reservation, and committed cost plus outstanding reservations account for the remaining capacity.
+
+## Define a memory collection
+
+Give a collection a name, a schema, a writer and a description function. Bind it to a store and choose the audience of each item. Only the finished definition supports a save. The writer preserves the JSON representation. The description is text for authorized display or retrieval.
+
+### Declare an owner-scoped memory <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/typed_memory.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{type Origin}
+import dream_agent/memory.{
+  type Memory, type Store, item_to_text, memory, owner_audience, parse_item,
+  save_item, serialize_item, set_audience, set_store,
+}
+import dream_agent/schema.{string_schema}
+import dream_errors.{type Error}
+import gleam/function.{identity}
+import gleam/json.{string}
+
+pub fn notes(store: Store(services, String)) -> Memory(services, String) {
+  memory(
+    name: "notes",
+    schema: string_schema(),
+    to_json: string,
+    describe: identity,
+  )
+  |> set_store(store)
+  |> set_audience(owner_audience)
+}
+
+pub fn round_trip(
+  definition: Memory(services, String),
+  note: String,
+) -> Result(String, Error(AgentError)) {
+  let encoded = serialize_item(definition, note)
+  parse_item(definition, encoded)
+}
+
+pub fn record(
+  definition: Memory(services, String),
+  note: String,
+  source: Origin,
+) -> Result(Nil, Error(AgentError)) {
+  save_item(definition, note, origin: source)
+}
+
+pub fn preview(definition: Memory(services, String), note: String) -> String {
+  item_to_text(definition, note)
+}
+```
+
+The store binds the trusted writer and tenant. Save the exact item together with its evaluated audience and original source. An owner must still have permission to read. For a shared read, apply every reader’s current permission and the item audience in the same query. Distinct readers may qualify through different roles. A memory save grants no authority to publish a procedure.
