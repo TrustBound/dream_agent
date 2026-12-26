@@ -200,6 +200,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Preserve source identity and UTF-8 offsets when splitting Markdown.
+
 - Check the spelling and folder identity of portable skill names on request.
 
 - Show how to register a scoped file store with an agent and verify state across authorized and denied commands.
