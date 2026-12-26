@@ -200,6 +200,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Serialize paused workflow migration with resume and retain prior receipts and review history.
+
 - Resume a PostgreSQL feed after a scoped cursor and verify diagnostic access again during live delivery.
 
 - Resolve and record the effective policy for each procedure publication.
