@@ -8031,3 +8031,9 @@ Before calling `agent_plan_tick`, use `get_postgres_occurrence` with the same ar
 When a planner produces a list, append `workflow.add_map_stage(worker, definition: codec)`. The worker accepts one item. A successful stage returns one output for each input, in the same order, even if the workers finish in a different order. Equal values have distinct positions. An empty list starts no children. A failed item fails the required group.
 
 Use the same `NeedParallel` interface as for parallel checks. A local driver returns a `BranchAnswer` for each original position. A managed driver calls `run_parallel_stage` and uses `stop_failed_stage` in the failure transaction. Recovery compares the ordered inputs and the worker pin, reuses completed results and continues previously admitted children under current authority.
+
+## Use one agent in different harnesses
+
+Start with an agent and a local driver. The driver can call `create_state`, inspect `get_plan` and supply a checked reply without starting the runtime. To use the same definition as a child, register its binding and codecs. The admission transaction checks the parent, current tree claim and inherited budgets.
+
+An external scheduler can supply an authorized publication to an existing subscriber. Resolve the subscribers, prepare the input with `serialize_delivery` and use `restore_state` for the admitted run. A subscription never grants permission. Leave the schedule registry empty when the host owns the clock. If the host chooses a Dream schedule, the resulting publication goes through the same delivery path.

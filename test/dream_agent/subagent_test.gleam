@@ -5,10 +5,14 @@ import dream_access.{
   type Principal, Actor, ForPerson, Principal, create_agent_ref,
 }
 import dream_agent/action.{ActionRef, ActionRevision, AttemptId}
-import dream_agent/agent.{type AgentBinding, agent, create_binding, model}
+import dream_agent/agent.{
+  type AgentBinding, add_subscription, agent, create_binding, get_agent, model,
+}
 import dream_agent/config.{
-  type Definition, type StoredInput, Pin, StoredInput, add_agent,
-  add_historical_agent, add_provider, create_config, validate_config,
+  type Definition, type Registry, type StoredInput, Pin, StoredInput,
+  StoredOutput, add_agent, add_historical_agent, add_provider, add_schedule,
+  create_config, find_subscribers, get_schedules, restore_state,
+  serialize_delivery, validate_config,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
@@ -25,6 +29,8 @@ import dream_agent/limit.{
   AgentLimit, CountExecuting, HelperBudget, RequestCap, ResolvedControls, Shape,
   create_budget, get_agent_capacity,
 }
+import dream_agent/message.{UserMessage, UserText}
+import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
   type Driver, type Reason, Automatic, Cancelled, Completed,
   DefinitionUnavailable, Finished, HistoryDenied, InvalidHelperId, LimitReached,
@@ -33,6 +39,7 @@ import dream_agent/outcome.{
   WaitingForAgent,
 }
 import dream_agent/provider.{Model, ModelOptions}
+import dream_agent/schedule.{daily_at, one_organization, schedule}
 import dream_agent/subagent.{
   type BackgroundStore, type Child, type ForkAdapter, type HelperAddress,
   type HelperMessage, type HelperSelector, type HelperStore, type MessageStore,
@@ -46,6 +53,15 @@ import dream_agent/tool.{
   type ToolCall, Rejected, Returned, ToolCall, ToolFailure, run_tool,
   text_output,
 }
+import dream_agent/topic.{
+  type Publication, MessageId, Named, NamedSource, build_message,
+  create_text_topic, get_source, serialize_publication,
+}
+import dream_agent/turn.{
+  NeedModel, Produced, apply_reply, create_reply, create_state, get_plan,
+  get_request_input,
+}
+import dream_agent/usage.{Usage}
 import dream_errors.{type Error}
 import dream_uuid.{
   WrongLength, max, namespace_dns, namespace_oid, namespace_url, nil, to_string,
@@ -53,6 +69,7 @@ import dream_uuid.{
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map}
+import gleam/time/timestamp.{from_unix_seconds}
 import snippets/adapter.{adapter}
 import snippets/background_reports.{park_if_idle, take_report}
 import snippets/branch_tool.{branch_tool}
@@ -79,6 +96,140 @@ type BranchTrace {
 
 pub fn tests() -> TestSuite {
   describe("Helper journals", [
+    it("drive the researcher with the local step interface alone", fn() {
+      // Arrange
+      let worker = get_agent(binding())
+      // Act
+      let actual =
+        run_definition(create_state(
+          worker,
+          input: "question",
+          reference: "direct",
+        ))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#([UserMessage([UserText("question")])], "answer"))
+      |> or_fail_with("Direct driving needs no registry or orchestration")
+    }),
+    it(
+      "inherit the helper budget, tree claim and parent when composing the researcher",
+      fn() {
+        // Arrange
+        let worker = binding()
+        let codec = definition()
+        let source = parent()
+        let admissions = new_subject()
+        let base = commands(child())
+        let store =
+          HelperStore(..base, start: fn(snapshot, owner, input) {
+            use admitted <- map(accept(snapshot, owner, input))
+            send(admissions, #(owner, input))
+            admitted
+          })
+        // Act
+        let assert Ok(helper) =
+          start_helper(
+            source,
+            store,
+            agent: worker,
+            definition: codec,
+            input: "question",
+          )
+        let admitted = get_child(helper)
+        let #(owner, input) = receive_forever(admissions)
+        let RunId(id) = admitted.run.id
+        let assert Ok(nested) =
+          restore_state(input, store.registry, reference: to_string(id))
+        let actual = #(
+          run_definition(nested),
+          owner.claim,
+          admitted.root,
+          admitted.parent,
+          admitted.controls,
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          research_answer(),
+          source.claim,
+          source.claim.root,
+          source.run.id,
+          source.controls,
+        ))
+        |> or_fail_with(
+          "The authorized child runs under the existing tree and budget chain",
+        )
+      },
+    ),
+    it(
+      "deliver an external scheduler message without registering an internal schedule",
+      fn() {
+        // Arrange
+        let channel =
+          create_text_topic(name: "request", version: DefinitionVersion("v1"))
+        let subscribed = add_subscription(binding(), to: channel)
+        let assert Ok(registry) =
+          create_config()
+          |> add_provider(adapter())
+          |> add_agent(subscribed, definition: definition())
+          |> validate_config
+        let assert Named(codec) = get_source(channel)
+        let message =
+          build_message(channel, "question", id: MessageId(nil))
+          |> serialize_publication(using: codec)
+        // Act
+        let actual = #(
+          drive_delivery(message, registry),
+          get_schedules(registry),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(research_answer(), []))
+        |> or_fail_with(
+          "A host can submit an authorized publication without mirroring its schedule",
+        )
+      },
+    ),
+    it(
+      "use the optional schedule adapter with the same researcher and subscription",
+      fn() {
+        // Arrange
+        let channel =
+          create_text_topic(name: "request", version: DefinitionVersion("v1"))
+        let subscribed = add_subscription(binding(), to: channel)
+        let trigger =
+          schedule(
+            name: "ask",
+            to: channel,
+            message: fn(_) { "question" },
+            for: one_organization("studio"),
+          )
+          |> daily_at(hour: 0, minute: 0)
+        let assert Ok(registry) =
+          create_config()
+          |> add_provider(adapter())
+          |> add_agent(subscribed, definition: definition())
+          |> add_schedule(trigger)
+          |> validate_config
+        let assert [plan] = get_schedules(registry)
+        // Act
+        let actual =
+          drive_delivery(
+            plan.build(from_unix_seconds(0), MessageId(nil)),
+            registry,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(research_answer())
+        |> or_fail_with(
+          "Using the optional clock must preserve the same typed delivery",
+        )
+      },
+    ),
     it(
       "link the permitted prefix and execute only in the separate session",
       fn() {
@@ -2010,4 +2161,35 @@ fn branch_store(
 
 fn branch_editor() -> Principal {
   Principal("lee", "studio", [])
+}
+
+fn run_definition(state) {
+  let assert Ok(NeedModel(request)) = get_plan(state)
+  let response =
+    create_text_reply(
+      "answer",
+      message_id: "reply",
+      usage: Usage(1, 2, 0, 0, 1, 0),
+    )
+  let assert Ok(next) =
+    apply_reply(state, create_reply(request, result: Ok(response)))
+  let assert Ok(Produced(output)) = get_plan(next)
+  #(get_request_input(request).messages, output)
+}
+
+fn drive_delivery(message: Publication, registry: Registry(String)) {
+  let assert [pin] =
+    find_subscribers(NamedSource(message.name, message.version), registry)
+  let assert Ok(delivery) =
+    serialize_delivery(message, to: pin, using: registry)
+  let assert Ok(external) =
+    restore_state(delivery, registry, reference: to_string(namespace_url))
+  run_definition(external)
+}
+
+fn research_answer() {
+  #(
+    [UserMessage([UserText("question")])],
+    StoredOutput(child().run.pin, "\"answer\""),
+  )
 }
