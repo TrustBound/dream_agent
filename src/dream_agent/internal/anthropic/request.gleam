@@ -3,8 +3,7 @@
 
 import dream_agent/failure.{
   type ProviderFailure, InvalidRequest, ProviderMismatch, StateMismatch,
-  UnsupportedCache, UnsupportedContext, UnsupportedModelOptions,
-  UnsupportedTools,
+  UnsupportedContext, UnsupportedModelOptions, UnsupportedTools,
 }
 import dream_agent/internal/anthropic/binding.{
   type Endpoint, Bedrock, Direct, get_provider_name,
@@ -101,11 +100,13 @@ fn build_body(
   ))
   use _ <- try(require_complete(transcript.pending))
   let messages = append(prefix, reverse(add_user_message(transcript)))
+  let checkpoint = build_checkpoint(request.cache, endpoint)
   let fields = [
     #("output_config", build_output_config(request.effort, request.output)),
-    ..build_fields(request, messages)
+    ..build_fields(request, messages, checkpoint)
   ]
-  Ok(to_string(object(append(parameters, fields))))
+  let prefix = append(parameters, get_automatic(endpoint, checkpoint))
+  Ok(to_string(object(append(prefix, fields))))
 }
 
 fn build_parameters(request: ModelRequest, endpoint: Endpoint) -> Fields {
@@ -126,28 +127,24 @@ fn validate_request(
 ) -> Result(Nil, ProviderFailure) {
   case request.model.provider == get_provider_name(endpoint) {
     False -> Error(ProviderMismatch)
-    True -> validate_settings(request, endpoint)
+    True -> validate_settings(request)
   }
 }
 
-fn validate_settings(
-  request: ModelRequest,
-  endpoint: Endpoint,
-) -> Result(Nil, ProviderFailure) {
-  case
-    request.state,
-    request.model.options,
-    endpoint,
-    request.cache,
-    request.context
-  {
-    Some(_), _, _, _, _ -> Error(StateMismatch)
-    _, ModelOptions([_, ..]), _, _, _ ->
+fn validate_settings(request: ModelRequest) -> Result(Nil, ProviderFailure) {
+  case request.state, request.model.options, request.context {
+    Some(_), _, _ -> Error(StateMismatch)
+    _, ModelOptions([_, ..]), _ ->
       Error(InvalidRequest(UnsupportedModelOptions))
-    _, _, Direct, ShortCache, _ | _, _, Direct, LongCache, _ ->
-      Error(InvalidRequest(UnsupportedCache))
-    _, _, _, _, ServerContext(False, False) -> Ok(Nil)
-    _, _, _, _, _ -> Error(InvalidRequest(UnsupportedContext))
+    _, _, ServerContext(False, False) -> Ok(Nil)
+    _, _, _ -> Error(InvalidRequest(UnsupportedContext))
+  }
+}
+
+fn get_automatic(endpoint: Endpoint, checkpoint: Fields) -> Fields {
+  case endpoint {
+    Direct -> checkpoint
+    Bedrock -> []
   }
 }
 
@@ -175,21 +172,28 @@ fn effort_to_string(effort: Effort) -> String {
   }
 }
 
-fn build_fields(request: ModelRequest, messages: List(Json)) -> Fields {
+fn build_fields(
+  request: ModelRequest,
+  messages: List(Json),
+  checkpoint: Fields,
+) -> Fields {
   [#("messages", preprocessed_array(messages))]
-  |> add_instructions(request.instructions, request.cache)
-  |> add_tools(request.tools, request.cache)
+  |> add_instructions(request.instructions, checkpoint)
+  |> add_tools(request.tools, checkpoint)
 }
 
 fn add_tools(
   fields: Fields,
   tools: List(ToolDefinition),
-  cache: CachePolicy,
+  checkpoint: Fields,
 ) -> Fields {
   case tools {
     [] -> fields
     _ -> [
-      #("tools", preprocessed_array(build_prefix(tools, cache, build_tool))),
+      #(
+        "tools",
+        preprocessed_array(build_prefix(tools, checkpoint, build_tool)),
+      ),
       ..fields
     ]
   }
@@ -235,20 +239,20 @@ fn build_function(tool: ToolDefinition, settings: Fields) {
 fn add_instructions(
   fields: Fields,
   instructions: List(InstructionBlock),
-  cache: CachePolicy,
+  checkpoint: Fields,
 ) -> Fields {
   case instructions {
     [] -> fields
-    _ -> [#("system", build_system(instructions, cache)), ..fields]
+    _ -> [#("system", build_system(instructions, checkpoint)), ..fields]
   }
 }
 
 fn build_system(
   instructions: List(InstructionBlock),
-  cache: CachePolicy,
+  checkpoint: Fields,
 ) -> Json {
   let #(stable, current) = partition(instructions, is_stable)
-  let prefix = build_prefix(stable, cache, build_instruction)
+  let prefix = build_prefix(stable, checkpoint, build_instruction)
   preprocessed_array(append(prefix, map(current, build_instruction(_, []))))
 }
 
@@ -256,26 +260,27 @@ fn build_system(
 // on the changing suffix, a user message or an empty section.
 fn build_prefix(
   items: List(item),
-  cache: CachePolicy,
+  checkpoint: Fields,
   encode: fn(item, Fields) -> Json,
 ) -> List(Json) {
   case reverse(items) {
     [] -> []
     [last, ..rest] ->
-      reverse([
-        encode(last, build_checkpoint(cache)),
-        ..map(rest, encode(_, []))
-      ])
+      reverse([encode(last, checkpoint), ..map(rest, encode(_, []))])
   }
 }
 
-fn build_checkpoint(cache: CachePolicy) -> Fields {
-  case cache {
-    NoCache -> []
-    ShortCache | LongCache -> [
-      #("cache_control", object([#("type", string("ephemeral"))])),
-    ]
+fn build_checkpoint(cache: CachePolicy, endpoint: Endpoint) -> Fields {
+  case cache, endpoint {
+    NoCache, _ -> []
+    _, Bedrock -> build_mark([])
+    ShortCache, Direct -> build_mark([#("ttl", string("5m"))])
+    LongCache, Direct -> build_mark([#("ttl", string("1h"))])
   }
+}
+
+fn build_mark(lifetime: Fields) -> Fields {
+  [#("cache_control", object([#("type", string("ephemeral")), ..lifetime]))]
 }
 
 fn build_instruction(block: InstructionBlock, checkpoint: Fields) -> Json {

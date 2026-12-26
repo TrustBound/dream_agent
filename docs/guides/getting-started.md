@@ -9215,3 +9215,9 @@ pub fn read_procedure(
   )
 }
 ```
+
+## Choose direct Anthropic cache marks
+
+Select the cache policy on each request. Direct Messages maps `ShortCache` to five minutes and `LongCache` to one hour. Both place an explicit mark after the last tool and the last stable instruction when present. A matching top-level mark moves with the last eligible message. `NoCache` sends no marks. Bedrock runtime keeps its explicit prefix marks only. Recheck the audience and source material before constructing any reusable request.
+
+See [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) for eligible content and pricing.
