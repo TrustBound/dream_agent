@@ -7,6 +7,7 @@ import dream_agent/bedrock_stream.{
 }
 import dream_agent/embedder.{
   type Embedder, Embedding, IndexedEmbedding, create_embedder,
+  set_document_requests,
 }
 import dream_agent/error.{type AgentError}
 import dream_agent/failure.{
@@ -550,6 +551,7 @@ pub fn create_bedrock_embedding(
     },
     dimensions:,
   )
+  |> option.map(set_document_requests)
 }
 
 fn run_embeddings(documents, service, model, dimensions, normalize) {

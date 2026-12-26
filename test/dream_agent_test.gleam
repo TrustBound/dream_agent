@@ -31,6 +31,7 @@ import dream_agent/disclosure_test
 import dream_agent/driver_test
 import dream_agent/egress_test
 import dream_agent/embedder_test
+import dream_agent/embedding_batch_test
 import dream_agent/error_test
 import dream_agent/evaluation_test
 import dream_agent/event_stream_test
@@ -112,6 +113,7 @@ pub fn main() {
     check_test.tests(),
     config_test.tests(),
     embedder_test.tests(),
+    embedding_batch_test.tests(),
     error_test.tests(),
     evaluation_test.tests(),
     execution_test.tests(),

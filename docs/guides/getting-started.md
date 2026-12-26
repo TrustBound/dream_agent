@@ -8511,3 +8511,35 @@ pub fn vectors(
   )
 }
 ```
+
+## Admit embedding requests and settle spend
+
+Partition the inputs according to the selected provider and give each emitted request its own attempt ID. An OpenAI batch can contain multiple documents. Titan sends each document separately. The batch runner validates Titan partitions and duplicate attempt IDs before requesting any turns. Custom adapters must emit one request per supplied batch. Bind the provider gate to the correct quota identity. Admit all applicable budgets atomically before dispatch. Pass the service a usage writer tied to the same attempt. Save reported usage even for a malformed result. Keep unsettled exposure when a receipt is missing.
+
+### Admit each embedding batch <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/embedding_batches.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/embedder.{type Embedder, type Embedding}
+import dream_agent/embedding_batch.{
+  type Accounting, type Batch, type BatchFailure, run_batches,
+}
+import dream_agent/gate.{type Gate}
+
+pub fn embed_batches(
+  batches: List(Batch),
+  adapter: Embedder(services),
+  gate: Gate,
+  accounting: Accounting(services, budget),
+  organization: String,
+  now: fn() -> Int,
+) -> Result(List(Embedding), BatchFailure) {
+  run_batches(
+    batches,
+    adapter:,
+    gate:,
+    accounting:,
+    organization:,
+    observed_milliseconds: now,
+  )
+}
+```
