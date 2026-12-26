@@ -1095,6 +1095,8 @@ pub fn serialize_input(
 /// Decode with the exact registered version before constructing the initial
 /// local turn. No user-supplied agent, adapter or formatter runs on lookup.
 /// Replay committed steps separately before considering any new effect.
+/// Retain historical route dependencies and their codecs in this registry.
+/// Only active registrations participate in delivery of new messages.
 ///
 /// ### Restore a turn under its original registration <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recover_turn.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 ///

@@ -12,6 +12,8 @@
 
 ### Added
 
+- Verify recovery of historical routes after a destination codec changes without activating another subscription.
+
 - Pass a required worker memory policy to batch controls and use per-tool or application overrides. Lua keeps its separate mandatory heap allowance.
 
 - Bind typed script helpers and validate stored reports before presenting their results to Lua.

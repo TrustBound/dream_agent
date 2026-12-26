@@ -6,13 +6,14 @@ import dream_agent/access.{create_tool_ref}
 import dream_agent/action.{ActionRef, ActionRevision, Inconclusive}
 import dream_agent/agent.{
   type Agent, type AgentBinding, add_guardrail, add_handoff, add_publication,
-  agent, create_binding, get_completion_topic, input, model, output,
+  add_subscription, agent, create_binding, get_completion_topic, input, model,
+  output,
 }
 import dream_agent/config.{
   type Branch, type Config, type Definition, type Pin, type Registry,
   type StoredOutput, Branch, Codec, Definition, Pin, StoredInput, StoredOutput,
   add_agent, add_historical_agent, add_provider, add_stage, create_config,
-  find_active_pin, restore_state, validate_config,
+  find_active_pin, find_subscribers, restore_state, validate_config,
 }
 import dream_agent/decision.{Decision, DecisionVersion}
 import dream_agent/error.{
@@ -59,7 +60,9 @@ import dream_agent/replay.{
 }
 import dream_agent/schema.{enum_schema, integer_schema}
 import dream_agent/subagent.{type Parent, Parent, TreeClaim}
-import dream_agent/topic.{MessageId, Publication, create_text_topic, topic}
+import dream_agent/topic.{
+  MessageId, NamedSource, Publication, create_text_topic, topic,
+}
 import dream_agent/turn.{
   type Plan as PlanResult, type State, BranchAnswer, NeedModel, NeedParallel,
   NeedPublication, NeedStage, Produced, StageResult, StageWork, StepPosition,
@@ -3780,6 +3783,44 @@ pub fn tests() -> TestSuite {
         )
         |> or_fail_with(
           "Expected the route to recover a committed selection after losing the owner before admission",
+        )
+      },
+    ),
+    it(
+      "restore a historical route and codec without reactivating its subscription",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let saved =
+          completed_stage(selected(), RunId(max), to_string(envelope("done")))
+        let flow = stage_flow([classified(), saved], events)
+        let wire = DefinitionVersion("dispatch")
+        let latest = DefinitionVersion("writer-v2")
+        let registered = get_versioned_routes(wire, latest)
+        let active = Pin(parent().run.pin.agent, latest)
+        // Act
+        let restored =
+          observe(sequence(Workflow(..flow, registry: registered)), events)
+        let recipients =
+          find_subscribers(NamedSource("reports", wire), registered)
+        let actual = #(
+          restored,
+          recipients,
+          find_active_pin(create_agent_ref(max), registered),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          #(Ok(Produced(StoredOutput(parent().run.pin, encode("done")))), [
+            Loaded(classification()),
+            Loaded(selected()),
+          ]),
+          [active],
+          Ok(Pin(create_agent_ref(max), latest)),
+        ))
+        |> or_fail_with(
+          "Expected the old branch envelope and just the current subscriber",
         )
       },
     ),
@@ -10485,4 +10526,28 @@ fn get_desk_report(message, pin) {
 fn get_desk_group(key, pin) {
   let assert True = key == step("demo/lua/2")
   [StoredOutput(pin, encode("billing")), StoredOutput(pin, encode("returns"))]
+}
+
+fn get_versioned_routes(wire, latest) {
+  let channel = create_text_topic(name: "reports", version: wire)
+  let pin = parent().run.pin
+  let original =
+    create_binding(route(), reference: pin.agent)
+    |> add_subscription(to: channel)
+  let active =
+    agent(name: "current")
+    |> model(Model("example", "local", ModelOptions([])))
+    |> create_binding(reference: pin.agent)
+    |> add_subscription(to: channel)
+  let assert Ok(registry) =
+    create_config()
+    |> add_provider(adapter())
+    |> add_historical_agent(original, definition: text_definition(pin.version))
+    |> add_historical_agent(classifier(), definition: desk_codec())
+    |> add_historical_agent(billing(), definition: desk_definition())
+    |> add_agent(binding(), definition: definition())
+    |> add_agent(active, definition: text_definition(latest))
+    |> add_agent(billing(), definition: text_definition(latest))
+    |> validate_config
+  registry
 }
