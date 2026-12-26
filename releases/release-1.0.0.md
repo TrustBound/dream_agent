@@ -200,6 +200,10 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Trace a renewal question through ranked documents, graph records and a contract tool in the worked retrieval example.
+
+- Follow a handbook revision through authorized memory and retrieval in the tested guide.
+
 - Decode simple skill headers with the optional YAML reader.
 
 - Serialize paused workflow migration with resume and retain prior receipts and review history.

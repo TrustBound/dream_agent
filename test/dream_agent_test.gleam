@@ -28,6 +28,7 @@ import dream_agent/decision_test
 import dream_agent/delegation_test
 import dream_agent/destination_test
 import dream_agent/disclosure_test
+import dream_agent/document_evidence_test
 import dream_agent/driver_test
 import dream_agent/egress_test
 import dream_agent/embedder_test
@@ -178,6 +179,7 @@ pub fn main() {
     stdio_test.tests(),
     files_test.tests(),
     memory_test.tests(),
+    document_evidence_test.tests(),
     passage_test.tests(),
     memory_stage_test.tests(),
     recall_test.tests(),

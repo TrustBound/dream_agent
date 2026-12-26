@@ -12,6 +12,7 @@ links = [
 pages = [
   { title = "Guides", path = "guides/index.html", source = "./docs/guides/index.md" },
   { title = "Getting started", path = "guides/getting-started.html", source = "./docs/guides/getting-started.md" },
+  { title = "Memory and retrieval", path = "guides/memory.html", source = "./docs/guides/memory.md" },
   { title = "Operate the BEAM runtime", path = "guides/operations.html", source = "./docs/guides/operations.md" },
   { title = "Combine agents", path = "guides/composition.html", source = "./docs/guides/composition.md" },
   { title = "Event-driven agents", path = "guides/events.html", source = "./docs/guides/events.md" },
