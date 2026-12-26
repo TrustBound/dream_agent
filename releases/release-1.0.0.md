@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Test isolated script state, approved host calls and the string control through the fork’s public runner.
+
 - Verify the original review and evidence survive a worker change under both review paths.
 
 - Verify one closure and one wake after an escalation wins a concurrent review.
