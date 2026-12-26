@@ -8758,3 +8758,64 @@ pub fn matches(
   find_matches(index, Search(query), for: readers)
 }
 ```
+
+## Journal a memory stage
+
+Register a pinned binding for each stage and pass the returned origins alongside the typed values. Open one transaction for both the memory store and the journal. Lock the step key and recheck authority for the operation and all sources, including any existing receipt. Return an error for inaccessible or removed results. Only a fresh key may return no receipt. Commit the receipt and all writes together, rolling everything back on any failure. Separate nontransactional callbacks cannot guarantee atomic bulk writes. The local test store does not provide rollback.
+
+### Compose search and save stages <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/memory_lines.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AgentRef, type AudienceAccess}
+import dream_agent/agent.{type Agent, type AgentBinding, agent}
+import dream_agent/config.{type Definition}
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{type Origin}
+import dream_agent/memory.{type Memory}
+import dream_agent/memory_stage.{
+  type Journal, type Line, add_memory_stage, create_bulk_line,
+  create_memory_binding, find, remember, run_step,
+}
+import dream_agent/workflow.{type StepKey}
+import dream_errors.{type Error}
+
+pub fn copy_notes(
+  source: Memory(services, item),
+  target: Memory(services, item),
+  lookup: AgentRef,
+  save: AgentRef,
+  read: Definition(String, List(item)),
+  write: Definition(List(item), List(item)),
+) -> Agent(services, String, List(item)) {
+  let search = find(source, reference: lookup, definition: read)
+  let copy = create_bulk_line(target, reference: save, definition: write)
+  agent(name: "copy")
+  |> add_memory_stage(search)
+  |> add_memory_stage(copy)
+}
+
+pub fn save_note(
+  memory: Memory(services, item),
+  reference: AgentRef,
+  definition: Definition(item, item),
+) -> Line(services, item, item) {
+  remember(memory, reference:, definition:)
+}
+
+pub fn binding(
+  line: Line(services, input, output),
+) -> AgentBinding(services, input, output) {
+  create_memory_binding(line)
+}
+
+pub fn execute(
+  line: Line(services, input, output),
+  key: StepKey,
+  value: input,
+  sources: List(Origin),
+  readers: AudienceAccess,
+  journal: Journal,
+) -> Result(#(output, List(Origin)), Error(AgentError)) {
+  run_step(line, key:, input: value, sources:, for: readers, journal:)
+}
+```
