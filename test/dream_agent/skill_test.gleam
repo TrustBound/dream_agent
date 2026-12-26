@@ -4,10 +4,10 @@ import dream_agent/access.{create_tool_ref}
 import dream_agent/error.{AgentError, agent_error_to_dream_error}
 import dream_agent/failure.{
   InvalidSkillCompatibilityLength, InvalidSkillDescriptionLength,
-  InvalidSkillNameLength, MissingFrontmatter, MissingSkillDescription,
-  MissingSkillDocument, MissingSkillName, NonTextSkillCompatibility,
-  NonTextSkillDescription, NonTextSkillName, NonTextSkillTools,
-  UnclosedFrontmatter,
+  InvalidSkillNameLength, InvalidSkillSpelling, MissingFrontmatter,
+  MissingSkillDescription, MissingSkillDocument, MissingSkillName,
+  NonTextSkillCompatibility, NonTextSkillDescription, NonTextSkillName,
+  NonTextSkillTools, SkillFolderMismatch, UnclosedFrontmatter,
 }
 import dream_agent/outcome.{ConfigInvalid, DefinitionUnavailable, HistoryDenied}
 import dream_agent/skill.{
@@ -26,6 +26,7 @@ import dream_test/unit.{describe, it}
 import dream_uuid.{max, nil}
 import gleam/dict.{type Dict, from_list, insert, new}
 import gleam/dynamic.{int, list, string}
+import gleam/list.{map}
 import gleam/option.{None, Some}
 import gleam/string.{repeat}
 import snippets/declared_tools.{declared_tools}
@@ -37,10 +38,52 @@ import snippets/skill_document.{skill_document}
 import snippets/skill_fields.{skill_fields}
 import snippets/skill_folders.{read_folders}
 import snippets/skill_lengths.{portable_fields}
+import snippets/skill_name.{check_folder}
 import snippets/skill_resources.{skill_resources}
 
 pub fn tests() -> TestSuite {
   describe("Skill resources", [
+    it(
+      "match normalized folder basenames while retaining original metadata",
+      fn() {
+        // Arrange
+        let metadata = SkillMetadata("  ｃafé-京2  ", "example")
+        // Act
+        let result = check_folder(metadata, "cafe\u{301}-京2")
+        let mismatch = check_folder(metadata, "private-folder")
+        // Assert
+        #(result, mismatch, metadata.name)
+        |> should
+        |> be_equal(#(
+          Ok(Nil),
+          Error(Invalid(
+            "Skill name and folder differ",
+            AgentError(None, None, ConfigInvalid(SkillFolderMismatch)),
+          )),
+          "  ｃafé-京2  ",
+        ))
+        |> or_fail_with(
+          "Use the folder basename without overwriting source text",
+        )
+      },
+    ),
+    it("report spelling errors without exposing the skill name", fn() {
+      // Arrange
+      let names = ["-a", "b-", "a--b", "a_b", "Écho", "a b", "a/b", "🙂"]
+      let invalid =
+        Error(Invalid(
+          "Invalid skill name spelling",
+          AgentError(None, None, ConfigInvalid(InvalidSkillSpelling)),
+        ))
+      // Act
+      let results =
+        map(names, fn(name) { check_folder(SkillMetadata(name, "ok"), name) })
+      // Assert
+      results
+      |> should
+      |> be_equal(map(names, fn(_) { invalid }))
+      |> or_fail_with("Reject invalid portable names")
+    }),
     it(
       "read root documents and relative resources from the same authorized snapshot",
       fn() {

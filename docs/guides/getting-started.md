@@ -8911,3 +8911,22 @@ pub fn offer_files(
   add_memory(agent, files)
 }
 ```
+
+## Check portable skill names
+
+Pass an authorized folder basename to `validate_skill_name`. It trims the declared name, applies Unicode NFKC normalization to both values and checks the normalized name length, lowercase letters and numbers, single interior hyphens and folder equality. The check does not edit the catalogue, open a path or authorize tools.
+
+### Check a skill folder <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_name.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/skill.{type SkillMetadata, validate_skill_name}
+import dream_errors.{type Error}
+
+pub fn check_folder(
+  metadata: SkillMetadata,
+  folder: String,
+) -> Result(Nil, Error(AgentError)) {
+  validate_skill_name(metadata, folder: folder)
+}
+```

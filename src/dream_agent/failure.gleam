@@ -222,6 +222,10 @@ pub type ConfigFault {
   NonTextSkillName
   /// The normalized name falls outside the Agent Skills character range.
   InvalidSkillNameLength
+  /// The normalized name has unsupported spelling.
+  InvalidSkillSpelling
+  /// The normalized folder basename differs from the normalized name.
+  SkillFolderMismatch
   /// The decoded header has no description entry.
   MissingSkillDescription
   /// The decoded description is not text.

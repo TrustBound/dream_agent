@@ -4,10 +4,10 @@ import dream_agent/access.{type ToolBinding, type ToolRef, get_skill_tools}
 import dream_agent/error.{type AgentError}
 import dream_agent/failure.{
   type ConfigFault, InvalidSkillCompatibilityLength,
-  InvalidSkillDescriptionLength, InvalidSkillNameLength, MissingFrontmatter,
-  MissingSkillDescription, MissingSkillDocument, MissingSkillName,
-  NonTextSkillCompatibility, NonTextSkillDescription, NonTextSkillName,
-  NonTextSkillTools, UnclosedFrontmatter,
+  InvalidSkillDescriptionLength, InvalidSkillNameLength, InvalidSkillSpelling,
+  MissingFrontmatter, MissingSkillDescription, MissingSkillDocument,
+  MissingSkillName, NonTextSkillCompatibility, NonTextSkillDescription,
+  NonTextSkillName, NonTextSkillTools, SkillFolderMismatch, UnclosedFrontmatter,
 }
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/outcome.{ConfigInvalid}
@@ -25,7 +25,8 @@ import gleam/option.{type Option, None, Some}
 import gleam/result.{replace_error, try}
 import gleam/set
 import gleam/string.{
-  concat, is_empty, split, split_once, to_utf_codepoints, trim, trim_end,
+  concat, is_empty, lowercase, split, split_once, to_utf_codepoints, trim,
+  trim_end,
 }
 
 /// Untrusted parts of a skill source before YAML validation or publication.
@@ -288,6 +289,36 @@ pub fn validate_skill_lengths(
   Ok(metadata)
 }
 
+/// Check the normalized name against an authorized folder basename.
+/// Preserve the source strings. Supply the folder name without a parent path.
+///
+/// ### Check a skill folder <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_name.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/skill.{type SkillMetadata, validate_skill_name}
+/// import dream_errors.{type Error}
+///
+/// pub fn check_folder(
+///   metadata: SkillMetadata,
+///   folder: String,
+/// ) -> Result(Nil, Error(AgentError)) {
+///   validate_skill_name(metadata, folder: folder)
+/// }
+/// ```
+pub fn validate_skill_name(
+  metadata: SkillMetadata,
+  folder folder: String,
+) -> Result(Nil, Error(AgentError)) {
+  use Nil <- try(check_name(metadata))
+  let name = get_normalized_name(trim(metadata.name))
+  use Nil <- try(validate_spelling(name))
+  case get_normalized_name(folder) == name {
+    True -> Ok(Nil)
+    False -> Error(create_error(ConfigInvalid(SkillFolderMismatch)))
+  }
+}
+
 /// Use a trusted reader to supply the current caller’s permitted skills
 /// on each invocation. Load only reviewed content and return safe failures.
 /// Both tools use exact catalogue keys. They never open paths or run scripts.
@@ -345,6 +376,20 @@ fn check_environment(value) {
     length(to_utf_codepoints(text)) <= 500,
     InvalidSkillCompatibilityLength,
   )
+}
+
+@external(erlang, "dream_agent_skill_ffi", "valid_name")
+fn is_alphanumeric_name(name: String) -> Bool
+
+fn validate_spelling(name) {
+  case is_valid_spelling(name) {
+    True -> Ok(Nil)
+    False -> Error(create_error(ConfigInvalid(InvalidSkillSpelling)))
+  }
+}
+
+fn is_valid_spelling(name) -> Bool {
+  lowercase(name) == name && is_alphanumeric_name(name)
 }
 
 fn check_name(metadata: SkillMetadata) {
