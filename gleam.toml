@@ -13,6 +13,7 @@ pages = [
   { title = "Guides", path = "guides/index.html", source = "./docs/guides/index.md" },
   { title = "Getting started", path = "guides/getting-started.html", source = "./docs/guides/getting-started.md" },
   { title = "Event-driven agents", path = "guides/events.html", source = "./docs/guides/events.md" },
+  { title = "Authorization for people and agents", path = "guides/authorization.html", source = "./docs/guides/authorization.md" },
 ]
 
 [erlang]
