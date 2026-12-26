@@ -192,6 +192,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Validate a workflow migration against recorded invocation identities and original receipts before committing any change.
+
 - Show how to drive one agent and combine optional stages in the composition guide.
 
 - Run managed callbacks with a separate heap allowance and record confirmed memory stops without a crash restart.
