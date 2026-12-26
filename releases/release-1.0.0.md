@@ -192,6 +192,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Register a typed embedding adapter or offline fixture and restore vector order by input position.
+
 - Register named application functions and restore their typed results from the workflow journal.
 
 - Validate a workflow migration against recorded invocation identities and original receipts before committing any change.

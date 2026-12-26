@@ -3,9 +3,9 @@
 
 import dream_access.{type AgentRef, type Approval, type RuleFault}
 import dream_agent/failure.{
-  type ConfigFault, type IsolationFault, type McpFailure, type MigrationFault,
-  type ProviderFailure, type RemoteAgentFailure, type SandboxFailure,
-  type SchemaFault, type WorkflowFailure,
+  type ConfigFault, type EmbeddingFailure, type IsolationFault, type McpFailure,
+  type MigrationFault, type ProviderFailure, type RemoteAgentFailure,
+  type SandboxFailure, type SchemaFault, type WorkflowFailure,
 }
 import dream_agent/identity.{type DecisionId, type RuleId, type RunId}
 import dream_agent/limit.{type BudgetScope, type Limit}
@@ -189,6 +189,8 @@ pub type Reason {
   McpFailed(server: String, failure: McpFailure)
   /// A failed agent-to-agent exchange.
   RemoteAgentFailed(RemoteAgentFailure)
+  /// A response did not match the embedding request.
+  EmbeddingFailed(EmbeddingFailure)
   /// A workflow journal or replay failure.
   WorkflowFailed(WorkflowFailure)
   /// Invalid schema definition.

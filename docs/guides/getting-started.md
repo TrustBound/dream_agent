@@ -8356,3 +8356,65 @@ pub fn add_count(
 The harness binds the journal to the authorized parent. Compare the full invocation under the live ownership claim. Commit fresh admission before returning `Admitted`. Return `Outstanding` while the original attempt needs reconciliation. Return `Recorded` with the authorized receipt only when its content is available. Denied and removed results must remain unavailable.
 
 Use a separate application worker allowance or an explicit override. Keep the exact input, output and display text in removable content. Commit the receipt under the current claim before returning success. Replay decodes the original JSON and never calls the operation or display function. A worker stop does not authorize another attempt.
+
+## Embed a list of documents
+
+Create an adapter for a particular vector space. Declare its dimensions explicitly. Give the agent a stable binding and register both codecs under a version that identifies that space. The fixture receives the exact expected input list and a scripted response. It can test reordered output and private failures offline.
+
+### Register a document embedder <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/embed_documents.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent}
+import dream_agent/config.{type Definition, type Registry, type StoredInput}
+import dream_agent/embedder.{
+  type Embedder, type Embedding, type IndexedEmbedding, create_embedder,
+  create_mock_embedder, embedder, run_embedder, run_registered_embedder,
+}
+import dream_agent/error.{type AgentError}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn adapter(
+  call: fn(services, List(String)) ->
+    Result(List(IndexedEmbedding), Error(AgentError)),
+  dimensions: Int,
+) -> Option(Embedder(services)) {
+  create_embedder(call, dimensions:)
+}
+
+pub fn fixture(
+  input: List(String),
+  response: Result(List(IndexedEmbedding), Error(AgentError)),
+  dimensions: Int,
+) -> Option(Embedder(services)) {
+  create_mock_embedder(input, response:, dimensions:)
+}
+
+pub fn documents(
+  adapter: Embedder(services),
+) -> Agent(services, List(String), List(Embedding)) {
+  embedder(adapter)
+}
+
+pub fn encode_documents(
+  adapter: Embedder(services),
+  services: services,
+  documents: List(String),
+) -> Result(List(Embedding), Error(AgentError)) {
+  run_embedder(adapter, documents, services:)
+}
+
+pub fn encode_registered(
+  adapter: Embedder(services),
+  registry: Registry(services),
+  definition: Definition(List(String), List(Embedding)),
+  input: StoredInput,
+  services: services,
+) -> Result(List(Embedding), Error(AgentError)) {
+  run_registered_embedder(adapter, input, registry:, definition:, services:)
+}
+```
+
+Use `run_registered_embedder` to check the binding and decode a stored request. Use `run_embedder` with a typed list in a caller-controlled loop. The adapter supplies the original zero-based position of each returned vector. Repeated documents keep distinct positions. Missing, duplicate, out-of-range or incompatible results reject the batch before any vector is returned.
+
+The direct callback receives the harness services. Authorize each operation and enforce provider admission and accounting in the caller. The offline fixture needs no external service.

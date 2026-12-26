@@ -28,6 +28,7 @@ import dream_agent/destination_test
 import dream_agent/disclosure_test
 import dream_agent/driver_test
 import dream_agent/egress_test
+import dream_agent/embedder_test
 import dream_agent/error_test
 import dream_agent/evaluation_test
 import dream_agent/event_stream_test
@@ -105,6 +106,7 @@ pub fn main() {
     anthropic_stream_test.tests(),
     anthropic_schema_test.tests(),
     config_test.tests(),
+    embedder_test.tests(),
     error_test.tests(),
     evaluation_test.tests(),
     execution_test.tests(),
