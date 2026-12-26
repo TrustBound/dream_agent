@@ -14,6 +14,8 @@
 
 ### Added
 
+- Resolve and record the effective policy for each procedure publication.
+
 - Check every reader and transitive source when removing requested memberships from a PostgreSQL collection.
 
 - Scope local memory to the current run before retrieval or deletion.
