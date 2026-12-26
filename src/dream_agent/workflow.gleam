@@ -64,6 +64,7 @@ import dream_agent/turn.{
   get_batch, get_child, get_managed_batch, get_publication, get_request_input,
   get_request_position,
 }
+import dream_agent/worker.{is_valid_heap}
 import dream_errors.{type Error}
 import dream_uuid.{to_string as uuid_to_string}
 import gleam/dict.{
@@ -3052,11 +3053,8 @@ fn validate_wait(milliseconds: Int, remainder: Int) {
   }
 }
 
-@external(erlang, "dream_agent_script_ffi", "get_minimum_heap")
-fn get_minimum_heap() -> Int
-
 fn validate_script_heap(words: Int) {
-  case words >= get_minimum_heap() {
+  case is_valid_heap(words) {
     True -> Ok(words)
     False -> Error(create_error(ConfigInvalid(InvalidScriptHeap(words))))
   }

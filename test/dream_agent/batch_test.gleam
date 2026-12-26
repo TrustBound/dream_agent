@@ -8,7 +8,7 @@ import dream_agent/action.{ActionRef, ActionRevision, AttemptId}
 import dream_agent/agent.{add_tool, agent, model}
 import dream_agent/batch.{
   type Controls, Answered, Controls, Deferred, NeedsReview, NotDispatched,
-  Observation, OutcomeUnknown, Refused, Stored, Unconfirmed,
+  Observation, OutcomeUnknown, Refused, Stored, Unconfirmed, WorkerStopped,
 }
 import dream_agent/error.{AgentError, agent_error_to_dream_error}
 import dream_agent/failure.{InvalidReadCapacity}
@@ -21,7 +21,7 @@ import dream_agent/provider.{ModelResponse, ToolUseRequested}
 import dream_agent/schema.{string_schema}
 import dream_agent/tool.{
   type Tool, type ToolCall, type ToolFailure, type ToolOutput, Rejected,
-  Returned, ToolCall, ToolFailure, set_read_only, text_output, tool,
+  Returned, ToolCall, ToolFailure, set_memory, set_read_only, text_output, tool,
 }
 import dream_agent/turn.{
   type StepRequest, type ToolBatch, type ToolBatchResult, type ToolProposal,
@@ -29,6 +29,9 @@ import dream_agent/turn.{
   get_plan,
 }
 import dream_agent/usage.{Usage}
+import dream_agent/worker.{
+  HeapWords, WorkerKilled, WorkerPolicy, create_memory_budget,
+}
 import dream_errors.{get_cause}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
@@ -67,6 +70,33 @@ type Service {
 
 pub fn tests() -> TestSuite {
   describe("Protected tool batches", [
+    it("apply a read override and the harness budget on a write", fn() {
+      // Arrange
+      let parts = [read("read-budget"), write("write-budget")]
+      // Act
+      let #(actual, _) = run(parts, 1)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok([success("read", "read-budget"), success("write", "write-budget")]),
+      )
+      |> or_fail_with("Expected both worker flags to match")
+    }),
+    it("keep a worker crash distinct from a kill", fn() {
+      // Arrange
+      let parts = [write("exception")]
+      // Act
+      let assert #(
+        Ok([Stored(Observation(_, Some(actual), OutcomeUnknown(_)))]),
+        _,
+      ) = run(parts, 1)
+      // Assert
+      actual
+      |> should
+      |> be_equal(call("exception"))
+      |> or_fail_with("Expected the uncertain original call")
+    }),
     it("use the prepared typed input after admitting a custom invocation", fn() {
       // Act
       let actual =
@@ -585,7 +615,7 @@ fn batch(
 fn resolve(name: String) {
   case name {
     "unknown" -> Error(problem(OwnershipLost))
-    "read" -> Ok(set_read_only(operation(name)))
+    "read" -> get_read_tool(name)
     "mismatch" -> Ok(operation("write"))
     _ -> Ok(operation(name))
   }
@@ -600,8 +630,10 @@ fn bind(proposed: ToolProposal, _contract) {
 }
 
 fn controls(trace: Subject(Trace)) -> Controls(Service) {
+  let assert Some(budget) = create_memory_budget(HeapWords(100_000))
   Controls(
     RunId(nil),
+    WorkerPolicy(budget, None),
     resolve,
     bind,
     fn(_, bound, _) { admit(bound.call_id, trace) },
@@ -653,6 +685,9 @@ fn invoke(
 fn reply(value: String) {
   case value {
     "failed" -> Error(ToolFailure("failed"))
+    "exception" -> panic as "test failure"
+    "read-budget" -> get_budget_reply(value, 200_000)
+    "write-budget" -> get_budget_reply(value, 100_000)
     "lost" -> stop_task(ToolFailure("unreachable"))
     _ -> Ok(text_output(value))
   }
@@ -699,7 +734,7 @@ fn collect(trace: Subject(Trace), events: List(Trace)) {
 
 fn interrupted() {
   let assert #(
-    Ok([Stored(Observation(_, Some(bound), OutcomeUnknown(_))), next]),
+    Ok([Stored(Observation(_, Some(bound), WorkerStopped(WorkerKilled))), next]),
     trace,
   ) = run([write("lost"), write("after")], 1)
   #(bound, next, trace)
@@ -881,3 +916,16 @@ fn stop_after_commit() {
   let assert ProcessDown(_, _, reason) = selector_receive_forever(selector)
   reason
 }
+
+fn get_read_tool(name) {
+  let assert Some(budget) = create_memory_budget(HeapWords(200_000))
+  Ok(operation(name) |> set_read_only |> set_memory(budget))
+}
+
+fn get_budget_reply(value, words) {
+  let assert True = get_heap(Nil) == words
+  Ok(text_output(value))
+}
+
+@external(erlang, "dream_agent_worker_fixture", "inspect")
+fn get_heap(value: Nil) -> Int

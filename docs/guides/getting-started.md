@@ -8242,3 +8242,9 @@ The worker starts from the beginning. It compares the parent, key, source and re
 Call `workflow.create_script_helper` with a text-input agent binding, its matching definition and a pure function that renders the typed output as text. Use the returned value in the journal's alias dictionary. The host checks the declared registrations before entering Lua and keeps the full registry outside the worker. An unknown alias or a mismatched registration stops the entire request before dispatch.
 
 For both `assign` and `assign_all`, return the ordered `StoredOutput` values with their original pins. The host checks the count and each producing pin and decodes the protected body with the registered output codec before projecting the value to Lua. Store the same reports for replay. A malformed body or a wrong pin produces an error without redispatching the child.
+
+## Set a managed worker budget
+
+Pass a checked `worker.MemoryBudget` in `WorkerPolicy` to `batch.Controls` or `worker.run_application`. Construct it on the execution node using `create_memory_budget` with `Bytes`, `Mebibytes` or `HeapWords`. The constructor rejects nonpositive values, fractional words and sizes the node cannot accept. No amount is implicit. A tool can declare its own allowance with `tool.set_memory`. Named application stages can pass an explicit override. Standalone `run_tool` and `run_prepared` execute in the caller's harness. The Lua runner requires separate heap and per-string budgets.
+
+The VM counts shared binaries at collection time. A worker may overshoot between collections. This is a per-process bound. Supply optional trusted evidence for the exact killed process to distinguish cancellation from heap enforcement. Otherwise a kill has an unknown cause. A stopped tool may have performed an external effect. Preserve the attempt, check its receipt and reconcile it before any new dispatch.

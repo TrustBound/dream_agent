@@ -192,6 +192,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Pass a required worker memory policy to batch controls and use per-tool or application overrides. Lua keeps its separate mandatory heap allowance.
+
 - Bind typed script helpers and validate stored reports before presenting their results to Lua.
 
 - Resume Lua workflows from their authorized, versioned call history.

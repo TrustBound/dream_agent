@@ -19,6 +19,7 @@ import dream_agent/question.{
 import dream_agent/schema.{
   type Schema, parse_input, schema_to_json, string_schema,
 }
+import dream_agent/worker.{type MemoryBudget}
 import dream_errors.{type Error}
 import gleam/json.{type Json, to_string}
 import gleam/option.{type Option, None, Some, is_some}
@@ -121,10 +122,57 @@ pub opaque type Tool(services) {
     purpose: ToolPurpose,
     idempotency: Idempotency,
     destination: Option(DestinationCapabilities),
+    memory: Option(MemoryBudget),
     status: Option(
       fn(ActionRef, LookupContext, services) -> Result(Lookup, ToolFailure),
     ),
   )
+}
+
+/// Override the inherited budget when this tool is admitted by the managed batch runner. Standalone handlers remain harness-owned.
+///
+/// ### Budget a managed worker <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/worker_memory.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/tool.{type Tool, set_memory}
+/// import dream_agent/worker.{
+///   type MemoryBudget, type WorkerPolicy, type WorkerStop, Bytes,
+///   create_memory_budget, run_application,
+/// }
+/// import gleam/option.{type Option, None}
+///
+/// pub fn budget(bytes: Int) -> Option(MemoryBudget) {
+///   create_memory_budget(Bytes(bytes))
+/// }
+///
+/// pub fn read_report(
+///   report: Tool(services),
+///   allowance: MemoryBudget,
+/// ) -> Tool(services) {
+///   set_memory(report, allowance)
+/// }
+///
+/// pub fn apply_total(
+///   value: Int,
+///   policy: WorkerPolicy,
+/// ) -> Result(Int, WorkerStop) {
+///   run_application(value, operation: double, policy:, override: None)
+/// }
+///
+/// fn double(value: Int) -> Int {
+///   value * 2
+/// }
+/// ```
+pub fn set_memory(
+  tool: Tool(services),
+  budget: MemoryBudget,
+) -> Tool(services) {
+  Tool(..tool, memory: Some(budget))
+}
+
+@internal
+pub fn get_memory(tool: Tool(services)) -> Option(MemoryBudget) {
+  tool.memory
 }
 
 /// Pair a schema and a handler at compile time. Pass a named function
@@ -653,6 +701,7 @@ fn create_operation(
     purpose: Effectful,
     idempotency: NotIdempotent,
     destination: None,
+    memory: None,
     status: None,
   )
 }
