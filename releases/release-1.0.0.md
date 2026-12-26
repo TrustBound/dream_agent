@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Exercise the permission checks for ten agent risks, including role withdrawal and second-agent delegation.
+
 - Check the permissions of agents, reviewers and readers separately with the new authorization guide.
 
 - Protect independent starts with an audited sponsor change and a transaction-scoped status check.
