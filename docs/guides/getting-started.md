@@ -8845,3 +8845,38 @@ Store the instructions in the removable content store. Link the version in `agen
 Check `PublishProcedure` against the exact version under current authority. Use the trusted policy writer to append the decision to `agent_procedure_publications` in the same transaction. Keep the publisher identity and actor path, verdict, time and policy identifiers separate from the instruction body. Review and denial records confer no trust. An edit gets a new version and needs its own decision.
 
 A historical allow record alone cannot authorize loading. Recheck policy, the exact content and the availability of every source before use. Removing instruction bytes leaves the version, verdicts and source identities available for authorized audit.
+
+## Configure PostgreSQL memory
+
+Only initialize a configured collection. Have the adapter run `priv/memory/capability.sql` on its trusted search path, report “pgvector is not installed” for `MissingVector`, and run `install.sql` in an owner transaction during setup. Use a separate tenant-scoped runtime role for reads and mutations. A failed probe is a database error. The package does not enable extensions or open a connection.
+
+Bind `search.sql` parameters in order. Supply the collection UUID, all projected readers, the content references authorized for this audience, the embedding space UUID, the ranking method, the text configuration, the search text and the query vector. Bind unused fields as SQL null. Use `text` with a PostgreSQL text configuration, `l2` for Euclidean distance, `cosine` for cosine distance or `inner_product` for the inner product. Build the vector through an admitted embedder for the same space. Keep the scope, source authorization and read in one transaction. Decode body bytes through the collection schema and the origin from the trusted source record. Use `load_matches` when the original audience and owner are needed.
+
+Commit the body, its source links and its search entry together. Apply the same reader and source predicate in any authorized removal. Removing the body deletes its own index row. Recheck transitive sources on every lookup and include derived index copies in the application's deletion and restore procedures.
+
+### Read PostgreSQL memory <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/postgres_notes.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/error.{type AgentError}
+import dream_agent/memory.{Search}
+import dream_agent/store/postgres.{
+  type Availability, type Connection, type Match, create_postgres_store,
+  load_matches,
+}
+import dream_errors.{type Error}
+
+pub fn initialize(
+  connection: Connection(services, item),
+) -> Result(Availability(services, item), Error(AgentError)) {
+  create_postgres_store(connection)
+}
+
+pub fn inspect_matches(
+  query: String,
+  readers: AudienceAccess,
+  connection: Connection(services, item),
+) -> Result(List(Match(item)), Error(AgentError)) {
+  load_matches(Search(query), connection, for: readers)
+}
+```

@@ -2524,6 +2524,25 @@ def check_control_driver(psql, env, support):
     print("Verified run control across fresh VMs with stale snapshot rejection and durable audit")
 
 
+def check_memory_search(psql, env, support, execute):
+    directory = ROOT / "priv/memory"
+    capability = (directory / "capability.sql").read_text()
+    def query(statement):
+        return subprocess.check_output(psql, input=statement, text=True, env=env).strip()
+    if query(capability) != "f" or query("SELECT to_regclass('agent_memory_entries') IS NULL") != "t":
+        raise SystemExit("Unexpected eager memory setup")
+    if query("SELECT EXISTS(SELECT FROM pg_available_extensions WHERE name='vector')") != "t":
+        print("Verified missing pgvector. Vector integration needs a server with the extension available.")
+        return
+    install = (directory / "install.sql").read_text()
+    search = (directory / "search.sql").read_text()
+    exercise = (ROOT / "test/sql/memory_search.sql").read_text().replace(":query", search)
+    execute(support + "BEGIN; CREATE EXTENSION vector; " +
+            "SELECT pg_temp.verify(vector_available,'pgvector detected') FROM (" +
+            capability.strip().removesuffix(";") + ") v; SET LOCAL ROLE fixture_migrator;" +
+            install + install + exercise + "ROLLBACK;")
+
+
 def check_schema(psql, env, restart, load_runs):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -2669,6 +2688,7 @@ def check_schema(psql, env, restart, load_runs):
     )
     execute(settlement + (ROOT / "test/sql/reload_usage_settlement.sql").read_text())
     check_budget_race(psql, env, support)
+    check_memory_search(psql, env, support, execute)
     check_provider_ledger(psql, env, support, execute)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_remote_wait(psql, env, support)

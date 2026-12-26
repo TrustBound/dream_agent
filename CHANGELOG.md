@@ -14,6 +14,8 @@
 
 ### Added
 
+- Bind optional PostgreSQL memory and apply reader and source checks before ranking.
+
 - Retain version-specific procedure publication decisions independently of removable instruction text.
 
 - Offer typed memory operations in declaration order through the standard agent tool path.
