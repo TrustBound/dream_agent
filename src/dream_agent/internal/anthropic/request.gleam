@@ -4,6 +4,7 @@
 import dream_agent/failure.{
   type ProviderFailure, InvalidRequest, ProviderMismatch, StateMismatch,
   UnsupportedCache, UnsupportedContext, UnsupportedModelOptions,
+  UnsupportedTools,
 }
 import dream_agent/internal/anthropic/binding.{
   type Endpoint, Bedrock, Direct, get_provider_name,
@@ -22,14 +23,17 @@ import dream_agent/message.{
 import dream_agent/provider.{
   type CachePolicy, type Effort, type InstructionBlock, type ModelRequest,
   type ToolDefinition, CurrentInstructions, HighEffort, LongCache, LowEffort,
-  MaximumEffort, MediumEffort, ModelOptions, NoCache, ServerContext, ShortCache,
-  StableInstructions, StrictToolDefinition, ToolDefinition,
+  MaximumEffort, MediumEffort, MemoryToolDefinition, ModelOptions, NoCache,
+  ServerContext, ShortCache, StableInstructions, StrictToolDefinition,
+  ToolDefinition,
 }
 import gleam/dict.{new}
 import gleam/json.{
   type Json, bool, int, object, preprocessed_array, string, to_string,
 }
-import gleam/list.{append, flatten, map, partition, reverse, try_fold, try_map}
+import gleam/list.{
+  all, append, flatten, map, partition, reverse, try_fold, try_map,
+}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 
@@ -89,6 +93,7 @@ fn build_body(
   parameters: Fields,
 ) -> Result(String, ProviderFailure) {
   use _ <- try(validate_request(request, endpoint))
+  use Nil <- try(check_memory_tools(request.tools))
   use transcript <- try(try_fold(
     request.messages,
     Transcript([], [], new(), endpoint),
@@ -190,11 +195,35 @@ fn add_tools(
   }
 }
 
-fn build_tool(tool: ToolDefinition, checkpoint: Fields) -> Json {
-  let settings = case tool {
-    ToolDefinition(..) -> checkpoint
-    StrictToolDefinition(..) -> [#("strict", bool(True)), ..checkpoint]
+fn check_memory_tools(tools) {
+  case all(tools, has_valid_name) {
+    True -> Ok(Nil)
+    False -> Error(InvalidRequest(UnsupportedTools))
   }
+}
+
+fn has_valid_name(tool) -> Bool {
+  case tool {
+    MemoryToolDefinition(name, ..) -> name == "memory"
+    _ -> True
+  }
+}
+
+fn build_tool(tool: ToolDefinition, checkpoint: Fields) -> Json {
+  case tool {
+    MemoryToolDefinition(..) ->
+      object([
+        #("type", string("memory_20250818")),
+        #("name", string(tool.name)),
+        ..checkpoint
+      ])
+    ToolDefinition(..) -> build_function(tool, checkpoint)
+    StrictToolDefinition(..) ->
+      build_function(tool, [#("strict", bool(True)), ..checkpoint])
+  }
+}
+
+fn build_function(tool: ToolDefinition, settings: Fields) {
   object([
     #("name", string(tool.name)),
     #("description", string(tool.description)),

@@ -85,6 +85,7 @@ import dream_agent/scripted_loop_test
 import dream_agent/sharing_test
 import dream_agent/skill_test
 import dream_agent/stdio_test
+import dream_agent/store/files_test
 import dream_agent/store/in_memory_test
 import dream_agent/subagent_test
 import dream_agent/summary_test
@@ -169,6 +170,7 @@ pub fn main() {
     mcp_test.tests(),
     oauth_test.tests(),
     stdio_test.tests(),
+    files_test.tests(),
     memory_test.tests(),
     recall_test.tests(),
     message_test.tests(),

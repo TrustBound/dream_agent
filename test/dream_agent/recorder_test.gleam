@@ -20,10 +20,10 @@ import dream_agent/mock_model.{create_text_reply, create_tool_reply}
 import dream_agent/outcome.{RecordingMismatch}
 import dream_agent/protection.{type Secrets, add_text, create_secrets}
 import dream_agent/provider.{
-  type ModelRequest, ContextFull, EndOfTurn, MediumEffort, Model, ModelOptions,
-  ModelRefused, ModelRequest, ModelResponse, NoCache, OutputTokensReached,
-  PausedByProvider, ProviderState, RateCounter, RateObservation,
-  ResponseIncomplete, SchemaEnforcementFailed, ServerContext,
+  type ModelRequest, ContextFull, EndOfTurn, MediumEffort, MemoryToolDefinition,
+  Model, ModelOptions, ModelRefused, ModelRequest, ModelResponse, NoCache,
+  OutputTokensReached, PausedByProvider, ProviderState, RateCounter,
+  RateObservation, ResponseIncomplete, SchemaEnforcementFailed, ServerContext,
   StopSequenceReached, StrictToolDefinition, ToolDefinition, ToolUseRequested,
 }
 import dream_agent/recorder.{
@@ -450,6 +450,17 @@ pub fn tests() -> TestSuite {
       |> or_fail_with(
         "Expected the operation to reject a missing playback file at start",
       )
+    }),
+    it("reject a native file tool recorded as a strict function", fn() {
+      // Arrange
+      let strict = "\"strict\":true"
+      // Act
+      let actual = damaged(Error(Overloaded), "\"strict\":false", strict)
+      // Assert
+      actual
+      |> should
+      |> be_equal("incompatible tool modes")
+      |> or_fail_with("Never reinterpret a conflicting memory descriptor")
     }),
     it("reject a truncated recording at start", fn() {
       // Act
@@ -1552,6 +1563,7 @@ fn request() -> ModelRequest {
     tools: [
       ToolDefinition("lookup", "Find an order", object([])),
       StrictToolDefinition("ship", "Ship an order", object([])),
+      MemoryToolDefinition("memory", "Notes", object([])),
     ],
     messages: [UserMessage([UserText("check private-marker")])],
     output: None,

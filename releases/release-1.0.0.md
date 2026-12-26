@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Bind six memory file commands to an authorized transaction with explicit file budgets, expiry and directory listing rules.
+
 - Wait for the first claim fixture to load before starting the competing VM. Both workers still contend for the same pending wake.
 
 - Measure journal commits, missed notifications, contested claims and shared reservations with a caller-supplied PostgreSQL test workload.

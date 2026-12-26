@@ -8693,3 +8693,28 @@ pub fn recall_notes(
   )
 }
 ```
+
+## Bind file memory to a private namespace
+
+Pass a scoped row store, an authorized transaction, a positive UTF-8 byte budget per file and a listing policy to `create_file_store`. It replaces the row store's tools with the memory tool. The Anthropic request uses `memory_20250818`. Other tool encoders receive a regular schema. Keys live under `/memories`, separate from host paths. Never decode or resolve a key again.
+
+Authorize the exact operation using the current actor, audience and source. In one transaction, lock the affected names and check for conflicts, including inaccessible rows and implicit directories. For a directory rename or deletion require authority over the whole affected subtree. Deny the operation if any required row is inaccessible. Supply only permitted rows, the current time and the chosen write expiry. Apply only the returned delta, preserving provenance and expiry on moves. Return success only after commit. Keep denial messages free of private names and data.
+
+Choose `NoExpiry` or `ExpiresAt` for each write. Expired rows disappear at the specified instant. Apply that same condition in the underlying row store's search and forget queries. Expiry does not erase history. The tool checks the final byte count after each edit. Select `AnthropicListing` for two levels without dot entries or node_modules, or supply `CustomListing` over relative entries. Listing controls presentation only.
+
+### Bind a scoped memory tool <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/file_memory.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/memory.{type Store}
+import dream_agent/store/file_types.{type File, AnthropicListing}
+import dream_agent/store/files.{type Transaction, create_file_store}
+import gleam/option.{type Option}
+
+pub fn files(
+  rows: Store(services, File),
+  transact: Transaction(services),
+  bytes: Int,
+) -> Option(Store(services, File)) {
+  create_file_store(rows, transact, bytes, AnthropicListing)
+}
+```

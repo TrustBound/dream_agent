@@ -18,8 +18,8 @@ import dream_agent/message.{
 import dream_agent/provider.{
   type Effort, type InstructionBlock, type ModelRequest, type ProviderState,
   type ToolDefinition, CurrentInstructions, HighEffort, LowEffort, MaximumEffort,
-  MediumEffort, ModelOptions, NoCache, ProviderState, ServerContext,
-  StableInstructions, StrictToolDefinition, ToolDefinition,
+  MediumEffort, MemoryToolDefinition, ModelOptions, NoCache, ProviderState,
+  ServerContext, StableInstructions, StrictToolDefinition, ToolDefinition,
 }
 import gleam/dict.{new}
 import gleam/json.{
@@ -260,7 +260,7 @@ fn add_tools(
 
 fn tool_to_json(tool: ToolDefinition) -> Json {
   let strict = case tool {
-    ToolDefinition(..) -> False
+    ToolDefinition(..) | MemoryToolDefinition(..) -> False
     StrictToolDefinition(..) -> True
   }
   object([
