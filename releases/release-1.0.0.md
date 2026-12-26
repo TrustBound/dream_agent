@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Verify the original review and evidence survive a worker change under both review paths.
+
 - Verify one closure and one wake after an escalation wins a concurrent review.
 
 - Verify the difference between retrying a refund and requesting another one after worker loss.

@@ -794,6 +794,25 @@ def check_competing_answers(psql, env, support):
     print("Verified competing answers, role revocation and one durable wake-up")
 
 
+def check_policy_runs(psql, env, support):
+    functions = support + (ROOT / "test/sql/policy_competition.sql").read_text()
+    for n, winner in [(104000, "approve"), (105000, "approve"),
+                      (106000, "cancel"), (107000, "cancel")]:
+        scope = functions + f"""
+            SET ROLE fixture_writer;
+            SET dream_agent.organization='red';
+            BEGIN;
+            SET LOCAL fixture.run='{n}';
+        """
+        subprocess.run(psql, input=scope + "SELECT pg_temp.check_pending(); COMMIT;",
+                       text=True, env=env, check=True)
+        compete_for_work(psql, env, scope, f"SELECT pg_temp.{winner}();\n",
+                         "SELECT pg_temp.verify(pg_temp.respond(31)='closed','late response refused'); COMMIT;\n")
+        subprocess.run(psql, input=scope + f"SELECT pg_temp.recover('{winner}'); COMMIT;",
+                       text=True, env=env, check=True)
+    print("Verified role and case review under cancellation, duplicate replies and takeover")
+
+
 def check_sponsor_status(psql, env, support):
     scope = support + "SET ROLE fixture_writer; SET dream_agent.organization='red';"
     compete_for_work(psql, env, scope, """
@@ -2412,6 +2431,8 @@ def check_schema(psql, env, restart):
         if file.name == "23_reassign_decisions.sql":
             helpers += (ROOT / "test/sql/assignment_support.sql").read_text()
         execute(helpers + (ROOT / "test/sql" / file.name).read_text())
+        if file.name == "20_save_answers.sql":
+            execute(support + (ROOT / "test/sql/open_policy_runs.sql").read_text())
         if file.name == "23_reassign_decisions.sql":
             check_assignment(psql, env, helpers)
         if file == files[0]:
@@ -2437,6 +2458,7 @@ def check_schema(psql, env, restart):
     check_helper_admission(psql, env, support)
     check_wakeup_listener(psql, env, support)
     check_live_reviewer(psql, env, support)
+    check_policy_runs(psql, env, support)
     check_escalation_races(psql, env, support)
     check_sponsor_status(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_timers.sql").read_text())
