@@ -200,6 +200,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Scope local memory to the current run before retrieval or deletion.
+
 - Preserve source identity and UTF-8 offsets when splitting Markdown.
 
 - Check the spelling and folder identity of portable skill names on request.

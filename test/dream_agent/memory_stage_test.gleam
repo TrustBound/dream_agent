@@ -24,10 +24,58 @@ import gleam/option.{None, Some}
 import gleam/result.{is_error}
 import snippets/local_store.{close, collection, notes as open_notes}
 import snippets/memory_lines.{binding, copy_notes, execute, save_note}
+import snippets/run_store.{stage_store}
 import snippets/typed_memory.{notes}
 
 pub fn tests() -> TestSuite {
   describe("Journaled memory", [
+    it("isolate reads and removal across runs of the same workflow", fn() {
+      // Arrange
+      let data = collection(matches, visible)
+      let original = key("first")
+      let resumed = key("second")
+      let other = StepKey(..resumed, run: RunId(max))
+      let bound = new_subject()
+      let factory = fn(run) {
+        send(bound, run)
+        tools()
+      }
+      let first = stage_store(data, original, owner(), factory)
+      let same = stage_store(data, resumed, owner(), factory)
+      let separate = stage_store(data, other, owner(), factory)
+      let global = open_notes(data, owner(), tools)
+      let save = save_note(notes(first), create_agent_ref(max), single())
+      let search =
+        find(
+          notes(same),
+          reference: create_agent_ref(nil),
+          definition: lookup(),
+        )
+      let journal = Journal(fresh, record)
+      let assert Ok(_) =
+        execute(save, original, "one", [source(1)], owner(), journal)
+      let assert Ok(Nil) = separate.save("other", Owner, source(1))
+      // Act
+      let restored = execute(search, resumed, "query", [], owner(), journal)
+      let isolated = separate.find(Search("query"), owner())
+      let unscoped = global.find(Search("query"), owner())
+      let removed = separate.forget(Search("query"), owner())
+      let retained = first.find(Search("query"), owner())
+      let _ = same.tools()
+      close(data)
+      // Assert
+      #(restored, isolated, unscoped, removed, retained, receive_forever(bound))
+      |> should
+      |> be_equal(#(
+        Ok(#(["one"], [source(1)])),
+        Ok([Sourced(source(1), "other")]),
+        Ok([]),
+        Ok(1),
+        Ok([Sourced(source(1), "one")]),
+        original.run,
+      ))
+      |> or_fail_with("Expected the partition to precede matching and removal")
+    }),
     it(
       "register search and save stages together under distinct references",
       fn() {

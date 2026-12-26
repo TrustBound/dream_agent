@@ -10,6 +10,7 @@ import dream_agent/error.{type AgentError}
 import dream_agent/history.{
   type Source, type Sourced, Sourced, create_denial, require_organization,
 }
+import dream_agent/identity.{type RunId}
 import dream_agent/memory.{
   type Audience, type Search, type Store, Everyone, Owner, Roles, Store,
   get_memory_sources,
@@ -22,12 +23,18 @@ import gleam/erlang/process.{
   selector_receive_forever, self, send, spawn_unlinked,
 }
 import gleam/list.{all, any, contains, length, map, partition, reverse}
-import gleam/option.{type Option, None}
+import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 
 /// Share this collection only within the trusted harness.
 pub opaque type Collection(item) {
-  Collection(pid: Pid, inbox: Subject(Command(item)))
+  Collection(pid: Pid, inbox: Subject(Command(item)), run: Option(RunId))
+}
+
+/// A collection partition selected by trusted execution identity.
+pub type RunMemory(item) {
+  /// Source identity and execution scope are independent.
+  RunMemory(collection: Collection(item), run: RunId)
 }
 
 type Row(item) {
@@ -35,6 +42,7 @@ type Row(item) {
     organization: String,
     owner: Option(String),
     audience: Audience,
+    run: Option(RunId),
     item: Sourced(item),
     sources: List(Source),
   )
@@ -48,7 +56,12 @@ type Rules(item) {
 }
 
 type Query {
-  Query(search: Search, access: AudienceAccess, readers: List(ReaderColumns))
+  Query(
+    search: Search,
+    access: AudienceAccess,
+    readers: List(ReaderColumns),
+    run: Option(RunId),
+  )
 }
 
 type Command(item) {
@@ -56,6 +69,37 @@ type Command(item) {
   Find(Query, Subject(Result(List(Sourced(item)), Error(AgentError))))
   Forget(Query, Subject(Result(Int, Error(AgentError))))
   Close
+}
+
+/// Bind all three operations and the tool factory to the current run.
+///
+/// ### Bind memory for the active run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_store.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AudienceAccess}
+/// import dream_agent/identity.{type RunId}
+/// import dream_agent/memory.{type Store}
+/// import dream_agent/store/in_memory.{type Collection, RunMemory, create_run_store}
+/// import dream_agent/tool.{type Tool}
+/// import dream_agent/workflow.{type StepKey}
+///
+/// pub fn stage_store(
+///   collection: Collection(item),
+///   key: StepKey,
+///   writer: AudienceAccess,
+///   tools: fn(RunId) -> List(Tool(services)),
+/// ) -> Store(services, item) {
+///   create_run_store(RunMemory(collection, key.run), writer:, tools:)
+/// }
+/// ```
+pub fn create_run_store(
+  memory: RunMemory(item),
+  writer writer: AudienceAccess,
+  tools tools: fn(RunId) -> List(Tool(services)),
+) -> Store(services, item) {
+  let run = memory.run
+  let collection = Collection(..memory.collection, run: Some(run))
+  create_in_memory_store(collection, writer:, tools: fn() { tools(run) })
 }
 
 /// Create a collection owned by this process. Supply current source checks
@@ -99,7 +143,7 @@ pub fn start_collection(
   let ready = new_subject()
   let rules = Rules(matches, visible)
   let pid = spawn_unlinked(fn() { initialize(owner, ready, rules) })
-  Collection(pid, receive_forever(ready))
+  Collection(pid, receive_forever(ready), None)
 }
 
 /// Supply the access decision for the write and the tools of this collection.
@@ -230,21 +274,21 @@ fn get_item(row: Row(item)) {
   row.item
 }
 
-fn find_items(collection, search, access) {
-  use query <- try(create_query(search, access))
+fn find_items(collection: Collection(item), search, access) {
+  use query <- try(create_query(search, access, collection.run))
   let reply = new_subject()
   run_command(collection, Find(query, reply), reply)
 }
 
-fn forget_items(collection, search, access) {
-  use query <- try(create_query(search, access))
+fn forget_items(collection: Collection(item), search, access) {
+  use query <- try(create_query(search, access, collection.run))
   let reply = new_subject()
   run_command(collection, Forget(query, reply), reply)
 }
 
-fn create_query(search, access) {
+fn create_query(search, access, run) {
   use #(first, rest) <- try(get_readers(access))
-  Ok(Query(search, access, [first, ..rest]))
+  Ok(Query(search, access, [first, ..rest], run))
 }
 
 fn get_readers(access) {
@@ -257,7 +301,7 @@ fn get_readers(access) {
   }
 }
 
-fn save_row(collection, writer, value, audience, origin) {
+fn save_row(collection: Collection(item), writer, value, audience, origin) {
   use #(first, _) <- try(get_readers(writer))
   use sources <- try(get_memory_sources(origin, first.organization))
   let reply = new_subject()
@@ -266,6 +310,7 @@ fn save_row(collection, writer, value, audience, origin) {
       first.organization,
       first.person_id,
       audience,
+      collection.run,
       Sourced(origin, value),
       sources,
     )
@@ -277,6 +322,10 @@ fn match_row(row: Row(item), query: Query, rules: Rules(item)) {
 }
 
 fn is_visible(row: Row(item), query: Query, rules: Rules(item)) -> Bool {
+  row.run == query.run && has_access(row, query, rules)
+}
+
+fn has_access(row: Row(item), query: Query, rules: Rules(item)) -> Bool {
   all(query.readers, allowed(_, row))
   && all(row.sources, rules.visible(_, query.access))
 }
