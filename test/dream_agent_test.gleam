@@ -70,6 +70,7 @@ import dream_agent/protection_test
 import dream_agent/provider_test
 import dream_agent/question_test
 import dream_agent/rate_test
+import dream_agent/recall_test
 import dream_agent/recorder_test
 import dream_agent/recovery_test
 import dream_agent/remote_sandbox_test
@@ -169,6 +170,7 @@ pub fn main() {
     oauth_test.tests(),
     stdio_test.tests(),
     memory_test.tests(),
+    recall_test.tests(),
     message_test.tests(),
     mode_test.tests(),
     migration_test.tests(),
