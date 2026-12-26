@@ -12,6 +12,8 @@
 
 ### Added
 
+- Preserve typed check refusals and skip downstream stages on both first execution and replay.
+
 - Register a typed embedding adapter or offline fixture and restore vector order by input position.
 
 - Register named application functions and restore their typed results from the workflow journal.

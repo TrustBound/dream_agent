@@ -18,6 +18,7 @@ import dream_agent/bedrock_claude_test
 import dream_agent/bedrock_provider_test
 import dream_agent/bedrock_stream_test
 import dream_agent/bedrock_test
+import dream_agent/check_test
 import dream_agent/command_test
 import dream_agent/compaction_test
 import dream_agent/config_test
@@ -105,6 +106,7 @@ pub fn main() {
     anthropic_test.tests(),
     anthropic_stream_test.tests(),
     anthropic_schema_test.tests(),
+    check_test.tests(),
     config_test.tests(),
     embedder_test.tests(),
     error_test.tests(),
