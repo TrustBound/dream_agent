@@ -1658,11 +1658,17 @@ def check_work_race(psql, env, support):
         if full.wait():
             raise SystemExit("Capacity exhaustion failed")
 
-    with subprocess.Popen(psql, **options) as holder, subprocess.Popen(psql, **options) as other, \
-            subprocess.Popen(command, cwd=ROOT, **options) as winner, \
-            subprocess.Popen(command, cwd=ROOT, **options) as contender:
+    # Each gleam run rewrites the shared .app descriptor. The first VM must
+    # finish loading it before the next build starts. Both claimants still
+    # compete on the same uncommitted transaction below.
+    from contextlib import ExitStack
+    with ExitStack() as drivers:
+        holder = drivers.enter_context(subprocess.Popen(psql, **options))
+        other = drivers.enter_context(subprocess.Popen(psql, **options))
+        winner = drivers.enter_context(subprocess.Popen(command, cwd=ROOT, **options))
+        expect(winner, "target")
+        contender = drivers.enter_context(subprocess.Popen(command, cwd=ROOT, **options))
         try:
-            expect(winner, "target")
             expect(winner, "reserve 40010", "40010")
             expect(winner, "claim 40010 40040", "40040")
             transaction = read_session(holder, connection + "BEGIN; SELECT pg_current_xact_id();")
