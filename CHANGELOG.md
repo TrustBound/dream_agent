@@ -12,6 +12,8 @@
 
 ### Added
 
+- Reconcile overlapping requests, held funds and duplicate receipts against a scripted provider ledger.
+
 - Verify independent spending checks for retries, hedges, fallbacks, summaries and embedding batches.
 
 - Apply the provider gate and budget admission to each embedding batch and preserve settlement evidence.

@@ -1751,6 +1751,24 @@ def check_missed_wake_race(psql, env, support):
     print("Verified one accepted wake, one winning disposition and no dormant dispatch")
 
 
+def check_provider_ledger(psql, env, support, execute):
+    execute(support + (ROOT / "test/sql/billing_race.sql").read_text())
+    scoped = support + (ROOT / "test/sql/billing_support.sql").read_text()
+    # Check an unbounded request while the entire reservation is still free.
+    execute(scoped + "SELECT pg_temp.reject('SELECT pg_temp.dispatch(98102,98305,98001,NULL,401,1)','23514');")
+    compete_for_work(
+        psql, env, scoped + "BEGIN;",
+        "SELECT pg_temp.dispatch(98101,98301,98001,1250,401,1);",
+        "SELECT pg_temp.reject('SELECT pg_temp.dispatch(98102,98302,98001,1250,401,1)','23514'); COMMIT;",
+    )
+    compete_for_work(
+        psql, env, scoped + "BEGIN;",
+        "SELECT pg_temp.dispatch(98100,98303,98002,NULL,401,1);",
+        "SELECT pg_temp.dispatch(98200,98304,98002,NULL,403,1); COMMIT;",
+    )
+    execute(scoped + (ROOT / "test/sql/billing_receipts.sql").read_text())
+
+
 def check_budget_race(psql, env, support):
     takeover = support + """
         SET ROLE fixture_writer;
@@ -2548,6 +2566,7 @@ def check_schema(psql, env, restart):
     )
     execute(settlement + (ROOT / "test/sql/reload_usage_settlement.sql").read_text())
     check_budget_race(psql, env, support)
+    check_provider_ledger(psql, env, support, execute)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_remote_wait(psql, env, support)
     execute(support + (ROOT / "test/sql/finish_after_pause.sql").read_text())
