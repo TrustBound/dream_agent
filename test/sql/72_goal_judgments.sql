@@ -53,6 +53,35 @@ SELECT pg_temp.verify((SELECT a.overall='partially_achieved' AND r.result='achie
   FROM agent_assessments a JOIN agent_requirement_results r ON (a.organization,a.id)=(r.organization,r.assessment_id)
   JOIN agent_action_evidence e ON e.organization=a.organization AND e.evidence_ref=ANY(a.evidence_refs)
   WHERE a.id=pg_temp.id(73015) AND r.requirement_ref=pg_temp.id(73011)), 'independent overall judgment and scoped evidence');
+-- Reassign evaluation with a fresh immutable version. Reuse the exact owner,
+-- definition, requirements, runs and receipt from the original version.
+INSERT INTO agent_goals(organization,goal_ref,version,owner_ref,evaluator_ref,definition_ref)
+ SELECT organization,goal_ref,pg_temp.id(73016),owner_ref,pg_temp.id(73010),definition_ref
+ FROM agent_goals WHERE version=pg_temp.id(73006);
+INSERT INTO agent_requirements
+ SELECT organization,goal_ref,pg_temp.id(73016),requirement_ref,definition_ref
+ FROM agent_requirements WHERE version=pg_temp.id(73006);
+INSERT INTO agent_goal_runs
+ SELECT organization,goal_ref,pg_temp.id(73016),run_id
+ FROM agent_goal_runs WHERE version=pg_temp.id(73006);
+INSERT INTO agent_assessments(organization,id,goal_ref,version,evaluator_ref,
+ assessed_at,overall,basis_ref,evidence_refs)
+ SELECT organization,pg_temp.id(73017),goal_ref,pg_temp.id(73016),pg_temp.id(73010),
+ now(),'unknown',basis_ref,evidence_refs FROM agent_assessments WHERE id=pg_temp.id(73015);
+INSERT INTO agent_assessment_runs SELECT organization,pg_temp.id(73017),goal_ref,version,run_id
+ FROM agent_goal_runs WHERE version=pg_temp.id(73016);
+SELECT pg_temp.verify((SELECT count(*)=2 AND count(DISTINCT owner_ref)=1
+ AND count(DISTINCT definition_ref)=1 AND count(DISTINCT a.evaluator_ref)=2
+ AND count(DISTINCT a.overall)=2 AND count(DISTINCT a.evidence_refs)=1
+ AND bool_and(a.evidence_refs=ARRAY[pg_temp.id(71012)] AND e.attempt_id=pg_temp.id(69060))
+ FROM agent_assessments a JOIN agent_goals g USING(organization,goal_ref,version)
+ JOIN agent_action_evidence e ON e.organization=a.organization AND e.evidence_ref=ANY(a.evidence_refs)
+ WHERE a.id IN (pg_temp.id(73015),pg_temp.id(73017))),
+ 'different evaluators retain distinct judgments on the identical receipt');
+SELECT pg_temp.verify((SELECT count(*)=4 AND count(DISTINCT run_id)=2
+ FROM agent_assessment_runs WHERE assessment_id IN (pg_temp.id(73015),pg_temp.id(73017))),
+ 'changing evaluators preserves the original two independent runs');
+\echo Verified two evaluators with one owner, definition and receipt
 SELECT pg_temp.reject($q$UPDATE agent_assessments SET overall='achieved'$q$,'23514');
 SELECT pg_temp.reject($q$DELETE FROM agent_goal_runs$q$,'23514');
 SELECT pg_temp.reject($q$TRUNCATE agent_requirement_results$q$,'23514');

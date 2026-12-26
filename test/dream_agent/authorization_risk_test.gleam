@@ -10,8 +10,8 @@ import dream_access.{
 import dream_agent/access.{
   type Operation, ApproveAction, AssessGoal, CallServer, CallTool, ChangeRules,
   Dispatch, Handoff, MemoryRef, ProcedureRef, ProcedureVersion, PublishMessage,
-  PublishProcedure, ReadMemory, ReadRuns, ServerRef, Start, WriteMemory,
-  create_tool_ref,
+  PublishProcedure, ReadEvidence, ReadMemory, ReadRuns, ServerRef, Start,
+  WriteMemory, create_tool_ref,
 }
 import dream_agent/action.{ActionRef, ActionRevision}
 import dream_agent/authorization.{
@@ -19,7 +19,7 @@ import dream_agent/authorization.{
 }
 import dream_agent/config.{Pin}
 import dream_agent/execution.{ReaderId, Run, RunAudience, SharedOrder}
-import dream_agent/goal.{Assessment, GoalRef, NotAssessed}
+import dream_agent/goal.{Assessment, EvidenceRef, GoalRef, NotAssessed}
 import dream_agent/history.{
   Derived, Input, Original, Selection, Source, Sourced, get_messages,
 }
@@ -46,6 +46,75 @@ type Event {
 
 pub fn tests() -> TestSuite {
   describe("Authorization boundaries for agent risks", [
+    it(
+      "keep application receipt access independent from supervisor assessment",
+      fn() {
+        // Arrange
+        let person = actor()
+        let agent = create_agent_ref(max)
+        let supervisor =
+          Actor(AsItself(agent, "team", [Principal("sponsor", "team", [])]), [])
+        let read = ReadEvidence(EvidenceRef(namespace_oid))
+        let write = AssessGoal(GoalRef(nil))
+        let policy =
+          granted(read) |> allow(itself(agent), to: permission(write))
+        // Act
+        let #(read_result, _) = checked(read, policy, person)
+        let #(write_result, _) = checked(write, policy, supervisor)
+        let actual = #(
+          read_result,
+          write_result,
+          checked(write, policy, person),
+          checked(read, policy, supervisor),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok(Applied(read)),
+          Ok(Applied(write)),
+          unmatched(person, write),
+          unmatched(supervisor, read),
+        ))
+        |> or_fail_with(
+          "Expected separate decisions for receipt access and supervisor assessment",
+        )
+      },
+    ),
+    it(
+      "allow application assessment without granting the independent agent a write",
+      fn() {
+        // Arrange
+        let agent = create_agent_ref(max)
+        let independent =
+          Actor(AsItself(agent, "team", [Principal("sponsor", "team", [])]), [])
+        let read = ReadEvidence(EvidenceRef(namespace_oid))
+        let write = AssessGoal(GoalRef(nil))
+        let policy =
+          granted(write) |> allow(itself(agent), to: permission(read))
+        // Act
+        let #(read_result, _) = checked(read, policy, independent)
+        let #(write_result, _) = checked(write, policy, actor())
+        let actual = #(
+          read_result,
+          write_result,
+          checked(write, policy, independent),
+          checked(read, policy, actor()),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok(Applied(read)),
+          Ok(Applied(write)),
+          unmatched(independent, write),
+          unmatched(actor(), read),
+        ))
+        |> or_fail_with(
+          "Expected the independent agent to retain receipt access alone",
+        )
+      },
+    ),
     it(
       "ASI01 refuse a substituted goal after authorizing the original assessment",
       fn() {
