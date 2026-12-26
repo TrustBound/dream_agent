@@ -5,6 +5,10 @@ import dream_agent/bedrock_stream.{
   type Event, type Stream, apply_chunk, create_stream, get_stream_result,
   parse_model_chunk,
 }
+import dream_agent/embedder.{
+  type Embedder, Embedding, IndexedEmbedding, create_embedder,
+}
+import dream_agent/error.{type AgentError}
 import dream_agent/failure.{
   type ProviderFailure, type RequestFault, CredentialsRejected, InvalidRequest,
   ResponseUnreadable,
@@ -20,17 +24,40 @@ import dream_agent/internal/bedrock/request.{Support, validate_request} as conve
 import dream_agent/internal/bedrock/signing.{
   type Target, build_headers, build_target,
 }
+import dream_agent/internal/provider/problem.{create_error}
+import dream_agent/outcome.{ProviderFailed}
 import dream_agent/provider.{
   type Capabilities, type Effort, type Model, type ModelEvent, type ModelRequest,
   type ModelResponse, type Provider, type StreamStep, Capabilities, Model,
   ModelOptions, create_settings, provider,
 }
+import dream_agent/usage.{type Usage, Usage}
+import dream_errors.{type Error}
 import gleam/bit_array.{from_string}
+import gleam/dynamic/decode.{dynamic, field, float, one_of, run, success}
 import gleam/erlang/process.{type Subject}
-import gleam/json.{type Json}
+import gleam/int.{to_float}
+import gleam/json.{type Json, bool, int, object, parse_bits, string, to_string}
+import gleam/list.{index_map, try_map}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map, map_error, try}
 import gleam/time/timestamp.{type Timestamp}
+
+/// Supply a fresh admission for each Titan request, including repeated text.
+/// Only the trusted transport receives the signed request. It returns private
+/// response bytes or a safe provider failure without authentication details.
+pub type EmbeddingService {
+  /// The admission callback associates usage with this exact input position.
+  EmbeddingService(
+    host: String,
+    region: String,
+    at: fn() -> Timestamp,
+    credentials: CredentialSource,
+    admit: fn(String, Int) ->
+      Result(fn(Usage) -> Result(Nil, Error(AgentError)), Error(AgentError)),
+    send: Transport(BitArray),
+  )
+}
 
 /// JSON operations on the runtime endpoint.
 pub type Operation {
@@ -488,6 +515,107 @@ pub fn create_bedrock_provider(runtime: Runtime) -> Provider {
     send: fn(_, request, events) { run_model(request, runtime, events) },
     describe: fn(id) { get_capabilities(runtime, id) },
   )
+}
+
+/// Configure the Titan Text Embeddings V2 float response contract.
+/// Each input requires its own signed InvokeModel request. An error stops
+/// the batch without undoing usage already recorded for earlier inputs.
+///
+/// ### Configure Titan embeddings <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/titan_vectors.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/bedrock.{type EmbeddingService, create_bedrock_embedding}
+/// import dream_agent/embedder.{type Embedder}
+/// import gleam/option.{type Option}
+///
+/// pub fn vectors(
+///   size: Int,
+///   normalize: Bool,
+/// ) -> Option(Embedder(EmbeddingService)) {
+///   create_bedrock_embedding(
+///     "amazon.titan-embed-text-v2:0",
+///     dimensions: size,
+///     normalize:,
+///   )
+/// }
+/// ```
+pub fn create_bedrock_embedding(
+  model: String,
+  dimensions dimensions: Int,
+  normalize normalize: Bool,
+) -> Option(Embedder(EmbeddingService)) {
+  create_embedder(
+    fn(service, documents) {
+      run_embeddings(documents, service, model, dimensions, normalize)
+    },
+    dimensions:,
+  )
+}
+
+fn run_embeddings(documents, service, model, dimensions, normalize) {
+  documents
+  |> index_map(index_document)
+  |> try_map(run_embedding(_, service, model, dimensions, normalize))
+}
+
+fn index_document(document, index) {
+  #(document, index)
+}
+
+fn run_embedding(
+  entry,
+  service: EmbeddingService,
+  model,
+  dimensions,
+  normalize,
+) {
+  let #(document, index) = entry
+  let body =
+    object([
+      #("inputText", string(document)),
+      #("dimensions", int(dimensions)),
+      #("normalize", bool(normalize)),
+    ])
+    |> to_string
+    |> from_string
+  let request = Request(service.host, service.region, model, InvokeModel, body)
+  use save <- try(service.admit(model, index))
+  use raw <- try(
+    run_signed_request(
+      request,
+      at: service.at(),
+      credentials: service.credentials,
+      send: service.send,
+    )
+    |> map_error(embedding_error),
+  )
+  use data <- try(parse_bits(raw, dynamic) |> map_error(invalid_embedding))
+  use count <- try(
+    run(data, field("inputTextTokenCount", decode.int, success))
+    |> map_error(invalid_embedding),
+  )
+  use Nil <- try(save_tokens(save, count))
+  let coordinate = one_of(float, or: [decode.map(decode.int, to_float)])
+  use values <- try(
+    run(data, field("embedding", decode.list(coordinate), success))
+    |> map_error(invalid_embedding),
+  )
+  Ok(IndexedEmbedding(index, Embedding(values)))
+}
+
+fn save_tokens(save, count) {
+  case count >= 0 {
+    True -> save(Usage(count, 0, 0, 0, 1, 0))
+    False -> Error(invalid_embedding(Nil))
+  }
+}
+
+fn invalid_embedding(_reason) {
+  embedding_error(ResponseUnreadable("Invalid Titan embedding response"))
+}
+
+fn embedding_error(failure) {
+  create_error(ProviderFailed(get_provider_name(Bedrock), failure))
 }
 
 fn require_credentials(

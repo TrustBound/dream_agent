@@ -8488,3 +8488,26 @@ pub fn vectors(size: Int) -> Option(Embedder(EmbeddingService)) {
   )
 }
 ```
+
+## Sign and account for Titan embedding requests
+
+Sign each authorized Titan V2 InvokeModel request and save reported usage before decoding its vector. Return the usage writer for the admitted position. On an error, reconcile any outstanding exposure through the harness. Signing headers and raw responses stay in the trusted transport and adapter. Use safe typed transport failures. The adapter never retries automatically.
+
+### Configure Titan embeddings <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/titan_vectors.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/bedrock.{type EmbeddingService, create_bedrock_embedding}
+import dream_agent/embedder.{type Embedder}
+import gleam/option.{type Option}
+
+pub fn vectors(
+  size: Int,
+  normalize: Bool,
+) -> Option(Embedder(EmbeddingService)) {
+  create_bedrock_embedding(
+    "amazon.titan-embed-text-v2:0",
+    dimensions: size,
+    normalize:,
+  )
+}
+```
