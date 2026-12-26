@@ -77,6 +77,8 @@ pub type McpFailure {
   InvalidAuthorizationQuery
   /// Repeated authorization response parameter.
   RepeatedAuthorizationParameter
+  /// The PKCE verifier violates RFC 7636 section 4.1.
+  InvalidCodeVerifier
   /// Missing authorization state.
   MissingBrowserState
   /// Expected an authorization code or an error.
