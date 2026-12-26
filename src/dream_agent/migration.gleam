@@ -33,7 +33,7 @@ type Existing {
 }
 
 /// The exact version required by this build.
-pub const schema_version = 94
+pub const schema_version = 95
 
 const files = [
   #(1, "sessions_runs_steps.sql"),
@@ -130,6 +130,7 @@ const files = [
   #(92, "mcp_inputs.sql"),
   #(93, "sponsor_status.sql"),
   #(94, "mcp_tasks.sql"),
+  #(95, "script_notes.sql"),
 ]
 
 /// Validate the single value read from agent_schema_version before starting

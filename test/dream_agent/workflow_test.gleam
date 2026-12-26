@@ -22,11 +22,12 @@ import dream_agent/execution.{
   InputKey, InputSource, ReaderId, Run, RunAudience, SharedOrder,
 }
 import dream_agent/failure.{
-  type WorkflowFailure, ExpectedRouteChoices, HeapLimit, InterpreterFailed,
-  InvalidLua, InvalidReviewCount, InvalidScriptDuration, InvalidScriptHeap,
-  InvalidScriptResult, InvalidScriptWork, InvalidStringBudget,
-  InvalidSuccessCount, InvalidWorkInterval, LuaError, MissingExecution,
-  ReductionLimit, ScriptCancelled, ScriptFailed, StringTooLong, TimeLimit,
+  type WorkflowFailure, AgentNotAllowed, ExpectedRouteChoices, HeapLimit,
+  InterpreterFailed, InvalidLua, InvalidReviewCount, InvalidScriptCall,
+  InvalidScriptDuration, InvalidScriptHeap, InvalidScriptResult,
+  InvalidScriptWork, InvalidStringBudget, InvalidSuccessCount,
+  InvalidWorkInterval, LuaError, MissingExecution, ReductionLimit,
+  ScriptCancelled, ScriptFailed, ScriptHostFailed, StringTooLong, TimeLimit,
   WorkerKilled, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
   WorkflowUnavailable,
 }
@@ -68,24 +69,27 @@ import dream_agent/turn.{
 import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
   type Ballot, type FeedbackReceipt, type GroupStop, type Invocation, type Plan,
-  type Progress, type Report, type ReviewRecord, type ReviewRound, type Snapshot,
-  type StepFact, type StepJournal, type StepKey, type StepPlan,
-  type StepSnapshot, type ToolAction, type Work, type Workflow, type Writer,
-  AcceptDraft, AcceptedDraft, AllRequired, Assigned, AtLeast, AwaitingRevision,
-  Ballot, Begin, BestEffort, BranchReport, ConfirmedCancellation,
-  ConfirmedHeapStop, Continue, Delay, DraftAccepted, DraftSelected,
-  FeedbackJournal, FeedbackPending, FeedbackReceipt, FeedbackRequested,
-  GroupStop, InvokeTool, ObservedRandom, ObservedTime, Parallel, Partial,
-  PartialSuccess, Plan, QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom,
-  ReadTime, Recorded, Report, RequiredComplete, RequiredFailed, RequiredPending,
-  ReturnFeedback, ReviewBoundary, ReviewJournal, ReviewRecord, ReviewReply,
-  ReviewRequest, ReviewRound, ReviewSnapshot, ReviewStopped, Reviewing, Revising,
-  Revision, RevisionAccepted, Routed, Runner, SendFeedback, Single, Snapshot,
-  Stage, Started, StepDone, StepJournal, StepKey, StepPaused, StepPlan,
-  StepSnapshot, StopReview, TimerDue, TimerElapsed, ToolAction, ToolEntry,
-  Unconfirmed, Unstarted, Voters, Workflow, Writer, create_revision_stage,
-  create_script_budget, invocation_to_key, run_review_step, run_revision_stage,
-  run_script, run_step, run_workflow, workflow,
+  type Progress, type Report, type ReviewRecord, type ReviewRound,
+  type ScriptAssignment, type ScriptJournal, type Snapshot, type StepFact,
+  type StepJournal, type StepKey, type StepPlan, type StepSnapshot,
+  type ToolAction, type Work, type Workflow, type Writer, AcceptDraft,
+  AcceptedDraft, AllRequired, AssignGroup, AssignOne, Assigned, AtLeast,
+  AwaitingRevision, Ballot, Begin, BestEffort, BranchReport,
+  ConfirmedCancellation, ConfirmedHeapStop, Continue, Delay, DraftAccepted,
+  DraftSelected, FeedbackJournal, FeedbackPending, FeedbackReceipt,
+  FeedbackRequested, GroupStop, InvokeTool, NoteRecorded, ObservedRandom,
+  ObservedTime, Parallel, Partial, PartialSuccess, Plan, QuestionAnswered,
+  QuestionFor, QuestionOpen, ReadRandom, ReadTime, RecordNote, Recorded, Report,
+  RequiredComplete, RequiredFailed, RequiredPending, ReturnFeedback,
+  ReviewBoundary, ReviewJournal, ReviewRecord, ReviewReply, ReviewRequest,
+  ReviewRound, ReviewSnapshot, ReviewStopped, Reviewing, Revising, Revision,
+  RevisionAccepted, Routed, Runner, ScriptAssignment, ScriptJournal,
+  SendFeedback, Single, Snapshot, Stage, Started, StepDone, StepJournal, StepKey,
+  StepPaused, StepPlan, StepSnapshot, StopReview, TimerDue, TimerElapsed,
+  ToolAction, ToolEntry, Unconfirmed, Unstarted, Voters, Workflow, Writer,
+  create_revision_stage, create_script_budget, invocation_to_key,
+  run_review_step, run_revision_stage, run_script, run_script_with_journal,
+  run_step, run_workflow, workflow,
 }
 import dream_errors.{type Error, Failed, Invalid}
 import dream_test/matchers.{be_equal, be_true, or_fail_with, should}
@@ -95,8 +99,10 @@ import dream_uuid.{
   max, namespace_dns, namespace_oid, namespace_url, nil,
   to_string as uuid_to_string,
 }
+import gleam/dict.{from_list}
 import gleam/dynamic/decode.{
-  field, int as decode_int, list as decode_list, map, success,
+  field, int as decode_int, list as decode_list, map, string as decode_text,
+  success,
 }
 import gleam/erlang/process.{
   type Subject, new_subject, receive_forever, self, send, send_abnormal_exit,
@@ -109,7 +115,7 @@ import gleam/json.{
 import gleam/list.{each, index_map, reverse, try_fold}
 import gleam/option.{None, Some}
 import gleam/result.{is_ok, try}
-import gleam/string.{join}
+import gleam/string.{join, repeat as gleam_string_repeat}
 import gleam/time/duration.{milliseconds, nanoseconds, seconds}
 import gleam/time/timestamp.{from_unix_seconds}
 import snippets/adapter.{adapter}
@@ -174,6 +180,345 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it("journal ordered group single note and clock calls", fn() {
+      // Arrange
+      let source =
+        "local t=assign_all({{agent='r',say='a'},{agent='r',say='b'}}) local v=assign{agent='r',say='a'} note('ok') return t[1], t[2], v, now()"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(["A", "B", "A", "1970-01-01T00:00:07Z"]))
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject an unknown helper before starting the group", fn() {
+      // Arrange
+      let source =
+        "return assign_all({{agent='r',say='a'},{agent='x',say='b'}})"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(AgentNotAllowed("x"))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject an unregistered definition", fn() {
+      // Arrange
+      let source = "return assign{agent='old',say='a'}"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(AgentNotAllowed("old"))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject unexpected fields under protected calls", fn() {
+      // Arrange
+      let source = "pcall(assign,{agent='r',wrong='a'}) return 'bad'"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(InvalidScriptCall)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject incomplete specs under protected calls", fn() {
+      // Arrange
+      let source = "pcall(assign,{agent='r'}) return 'bad'"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(InvalidScriptCall)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject a non text input", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say=17}"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(InvalidScriptCall)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject malformed utf8", fn() {
+      // Arrange
+      let source = "note(string.char(255))"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(InvalidScriptCall)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject cyclic spec values", fn() {
+      // Arrange
+      let source = "local x={} x[1]=x assign_all(x)"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(InvalidScriptCall)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject sparse lists", fn() {
+      // Arrange
+      let source = "return assign_all({[2]={agent='r',say='a'}})"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(InvalidScriptCall)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject unexpected arguments", fn() {
+      // Arrange
+      let source = "return now(1)"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(InvalidScriptCall)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("preserve the note journal ownership error", fn() {
+      // Arrange
+      let steps =
+        StepJournal(parent(), fn(_, _) { Error(failure()) }, fn(_, _) {
+          panic as "lost ownership"
+        })
+      let journal = ScriptJournal(..script_journal(), steps:)
+      // Act
+      let actual = run_host_steps("note('x')", journal)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure()))
+      |> or_fail_with("Expected ownership loss")
+    }),
+    it("preserve the clock journal ownership error", fn() {
+      // Arrange
+      let steps =
+        StepJournal(parent(), fn(_, _) { Error(failure()) }, fn(_, _) {
+          panic as "lost ownership"
+        })
+      let journal = ScriptJournal(..script_journal(), steps:)
+      // Act
+      let actual = run_host_steps("return now()", journal)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure()))
+      |> or_fail_with("Expected ownership loss")
+    }),
+    it("reject changed note records", fn() {
+      // Arrange
+      let source = "note('changed')"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(ScriptHostFailed))),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject the wrong clock record", fn() {
+      // Arrange
+      let source = "return now()"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(ScriptHostFailed))),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject a refused start", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say='b'}"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(ScriptHostFailed))),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject a missing child report", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say='missing'}"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(ScriptHostFailed))),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject a failed child job", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say='failed'}"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(ScriptHostFailed))),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject an oversized child result", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say='big'}"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(StringTooLong(1024))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject a self wait", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say='self'}"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(ScriptHostFailed))),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
     it("report an unexpected worker exit without leaking the exit reason", fn() {
       // Arrange
       let assert Ok(budget) =
@@ -9507,4 +9852,84 @@ fn has_sampled_work(actual: Result(List(Int), Error(AgentError))) -> Bool {
     )) -> used >= 5_000_000
     _ -> False
   }
+}
+
+fn run_host(source: String) {
+  run_host_steps(source, script_journal())
+}
+
+fn run_host_steps(source, journal) {
+  let assert Ok(budget) =
+    create_script_budget(
+      duration: milliseconds(2000),
+      reductions: 1_000_000_000,
+      interval: milliseconds(1),
+      heap_words: 100_000,
+      string_bytes: 1024,
+    )
+  run_script_with_journal(
+    source,
+    key: "demo",
+    journal:,
+    budget:,
+    decoder: decode_list(decode_text),
+    evidence: None,
+  )
+}
+
+fn script_journal() -> ScriptJournal(String) {
+  let steps =
+    StepJournal(parent(), fn(_, plan) { Ok(script_snapshot(plan)) }, fn(_, _) {
+      panic as "Repeated host call"
+    })
+  let helpers =
+    from_list([
+      #("r", #(binding(), definition())),
+      #("old", #(binding(), text_definition(DefinitionVersion("old")))),
+    ])
+  ScriptJournal(steps, mapped_registry(), helpers, start_script_child)
+}
+
+fn script_snapshot(plan: StepPlan) {
+  case plan.step.key {
+    "demo/lua/3" ->
+      witnessed(StepPlan(step("demo/lua/3"), RecordNote("ok")), NoteRecorded)
+    "demo/lua/4" ->
+      witnessed(
+        StepPlan(step("demo/lua/4"), ReadTime),
+        ObservedTime(from_unix_seconds(7)),
+      )
+    _ -> witnessed(plan, ObservedRandom(<<>>))
+  }
+}
+
+fn start_script_child(owner, key, dispatch, reply) {
+  let assert True = owner == parent()
+  let pin = child_pin()
+  case dispatch {
+    AssignGroup(children) -> {
+      let assert True = key == step("demo/lua/1")
+      let assert True =
+        children
+        == [ScriptAssignment("r", pin, "a"), ScriptAssignment("r", pin, "b")]
+      Ok(spawn(fn() { reply(Ok(["A", "B"])) }))
+    }
+    AssignOne(child) -> start_script_single(key, child, reply)
+  }
+}
+
+fn start_script_single(key, child: ScriptAssignment, reply) {
+  case child.message {
+    "a" -> start_script_answer(key, reply)
+    "missing" -> Ok(spawn(fn() { reply(Ok([])) }))
+    "failed" -> Ok(spawn(fn() { reply(Error(Nil)) }))
+    "big" -> Ok(spawn(fn() { reply(Ok([gleam_string_repeat("x", 1025)])) }))
+    "self" -> Ok(self())
+    _ -> Error(Nil)
+  }
+}
+
+fn start_script_answer(key, reply) {
+  let assert True = key == step("demo/lua/2")
+  Ok(spawn(fn() { reply(Ok(["A"])) }))
 }

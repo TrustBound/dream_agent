@@ -22,11 +22,11 @@ import dream_agent/error.{
 }
 import dream_agent/execution.{type InputKey, type Run, InputKey, InputSource}
 import dream_agent/failure.{
-  type ScriptError, type WorkflowFailure, ExpectedRouteChoices,
+  type ScriptError, type WorkflowFailure, AgentNotAllowed, ExpectedRouteChoices,
   InvalidReviewCount, InvalidScriptDuration, InvalidScriptHeap,
   InvalidScriptWork, InvalidStringBudget, InvalidSuccessCount,
-  InvalidWorkInterval, ScriptFailed, WorkflowChanged, WorkflowIncomplete,
-  WorkflowResultMissing, WorkflowUnavailable,
+  InvalidWorkInterval, ScriptFailed, ScriptHostFailed, WorkflowChanged,
+  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/guardrail.{InputText, OutputText}
 import dream_agent/identity.{type DecisionId, type RunId, type SessionId, RunId}
@@ -78,8 +78,61 @@ import gleam/list.{
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error, try}
 import gleam/set.{type Set, contains, insert, new}
+import gleam/time/calendar.{utc_offset}
 import gleam/time/duration.{type Duration, to_seconds_and_nanoseconds}
-import gleam/time/timestamp.{type Timestamp}
+import gleam/time/timestamp.{type Timestamp, to_rfc3339}
+
+/// One registered child at its original position in a script call.
+pub type ScriptAssignment {
+  /// Resolve aliases before submitting any part of a group.
+  ScriptAssignment(alias: String, target: Pin, message: String)
+}
+
+/// Preserve the requested operation even for a group of one.
+pub type ScriptDispatch {
+  /// One child returns one string.
+  AssignOne(child: ScriptAssignment)
+  /// Schedule together and report in input order.
+  AssignGroup(children: List(ScriptAssignment))
+}
+
+/// The harness commits each operation under the current parent claim.
+/// Start a monitored job for child work and reply with committed results.
+/// A fresh reply function is scoped to each call. Keep authorization,
+/// admission, tree budgets and cancellation under the harness supervisor.
+pub type ScriptJournal(services) {
+  /// Only named helpers with matching registered definitions may run.
+  ScriptJournal(
+    steps: StepJournal,
+    registry: Registry(services),
+    helpers: Dict(
+      String,
+      #(AgentBinding(services, String, String), Definition(String, String)),
+    ),
+    start: fn(
+      Parent,
+      StepKey,
+      ScriptDispatch,
+      fn(Result(List(String), Nil)) -> Nil,
+    ) -> Result(Pid, Nil),
+  )
+}
+
+type ScriptMailbox
+
+type ScriptRequest {
+  ScriptSingle(#(String, String))
+  ScriptGroup(List(#(String, String)))
+  ScriptTime
+  ScriptNote(String)
+}
+
+type ScriptReply {
+  ScriptValue(String)
+  ScriptRecorded
+  ScriptJob(Pid)
+  JournalProblem(Error(AgentError))
+}
 
 /// Trusted evidence for one exact worker. A missing record proves no cause.
 pub type ScriptTermination {
@@ -134,6 +187,8 @@ pub type StepOperation {
   QuestionFor(question: Question, reviewer: Matcher)
   /// Record the time supplied by the harness.
   ReadTime
+  /// Commit one note to this call position.
+  RecordNote(text: String)
   /// Record random data supplied by the harness.
   ReadRandom
   /// Resolve the exact registered tool and current authority before use.
@@ -170,6 +225,8 @@ pub type StepFact {
   QuestionAnswered(id: DecisionId, answer: Answer)
   /// The clock value recorded at this key.
   ObservedTime(at: Timestamp)
+  /// The note was committed at this step.
+  NoteRecorded
   /// Preserve exactly the bytes that were sampled.
   ObservedRandom(bytes: BitArray)
   /// Return a completed tool result or the outstanding effect and evidence.
@@ -2482,10 +2539,150 @@ pub fn run_script(
   decoder decoder: Decoder(value),
   evidence evidence: Option(fn(Pid) -> ScriptTermination),
 ) -> Result(value, Error(AgentError)) {
-  run_script_worker(source, budget, decode_result(_, decoder), evidence)
-  |> map_error(fn(problem) {
-    create_error(WorkflowFailed(ScriptFailed(problem)))
-  })
+  run_script_worker(
+    source,
+    budget,
+    decode_result(_, decoder),
+    evidence,
+    None,
+    script_failure,
+  )
+}
+
+/// Run a script under a stable key. Journal each call at its one-based
+/// position. Resolve the whole group before submitting any child.
+/// Journal time as a timestamp and give Lua its UTC RFC 3339 text.
+///
+/// ### Read a journaled report <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/script_journal.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{
+///   type ScriptBudget, type ScriptJournal, run_script_with_journal,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/dynamic/decode.{list, string}
+/// import gleam/option.{None}
+///
+/// pub fn read_report(
+///   source: String,
+///   journal: ScriptJournal(services),
+///   budget: ScriptBudget,
+/// ) -> Result(List(String), Error(AgentError)) {
+///   run_script_with_journal(
+///     source,
+///     key: "report",
+///     journal:,
+///     budget:,
+///     decoder: list(string),
+///     evidence: None,
+///   )
+/// }
+/// ```
+pub fn run_script_with_journal(
+  source: String,
+  key key: String,
+  journal journal: ScriptJournal(services),
+  budget budget: ScriptBudget,
+  decoder decoder: Decoder(value),
+  evidence evidence: Option(fn(Pid) -> ScriptTermination),
+) -> Result(value, Error(AgentError)) {
+  let host = fn(position, request, reply) {
+    run_script_position(key, position, request, reply, journal)
+  }
+  run_script_worker(
+    source,
+    budget,
+    decode_result(_, decoder),
+    evidence,
+    Some(host),
+    script_failure,
+  )
+}
+
+@external(erlang, "dream_agent_script_ffi", "reply")
+fn route_script_reply(
+  mailbox: ScriptMailbox,
+  value: Result(List(String), Nil),
+) -> Nil
+
+fn script_failure(problem: ScriptError) {
+  create_error(WorkflowFailed(ScriptFailed(problem)))
+}
+
+fn run_script_position(key, position, request, mailbox, journal) {
+  let name = key <> "/lua/" <> int_to_string(position)
+  run_script_call(name, request, route_script_reply(mailbox, _), journal)
+}
+
+fn run_script_call(
+  key: String,
+  request: ScriptRequest,
+  reply: fn(Result(List(String), Nil)) -> Nil,
+  journal: ScriptJournal(services),
+) -> Result(ScriptReply, ScriptError) {
+  case request {
+    ScriptTime -> load_script_time(key, journal.steps)
+    ScriptNote(text) -> save_script_note(key, text, journal.steps)
+    ScriptSingle(pair) -> start_script_assignment(key, pair, reply, journal)
+    ScriptGroup(pairs) -> start_script_group(key, pairs, reply, journal)
+  }
+}
+
+fn start_script_assignment(key, pair, reply, journal) {
+  use child <- try(get_script_target(pair, journal))
+  start_script_job(key, AssignOne(child), reply, journal)
+}
+
+fn start_script_group(key, pairs, reply, journal) {
+  use group <- try(try_map(pairs, get_script_target(_, journal)))
+  start_script_job(key, AssignGroup(group), reply, journal)
+}
+
+fn get_script_target(
+  pair: #(String, String),
+  journal: ScriptJournal(services),
+) {
+  let #(alias, message) = pair
+  use helper <- try(
+    get(journal.helpers, alias) |> map_error(fn(_) { AgentNotAllowed(alias) }),
+  )
+  use pin <- try(
+    require_target(create_target(helper), journal.registry)
+    |> map_error(fn(_) { AgentNotAllowed(alias) }),
+  )
+  Ok(ScriptAssignment(alias, pin, message))
+}
+
+fn start_script_job(
+  key: String,
+  dispatch: ScriptDispatch,
+  reply: fn(Result(List(String), Nil)) -> Nil,
+  journal: ScriptJournal(services),
+) {
+  let parent = journal.steps.parent
+  let run = parent.run
+  let step = StepKey(run.organization, run.id, run.pin, key)
+  case journal.start(parent, step, dispatch, reply) {
+    Ok(job) -> Ok(ScriptJob(job))
+    Error(Nil) -> Error(ScriptHostFailed)
+  }
+}
+
+fn load_script_time(key: String, steps: StepJournal) {
+  case load_fact(build_operation(steps.parent, key, ReadTime), steps) {
+    Ok(#(ObservedTime(at), _)) -> Ok(ScriptValue(to_rfc3339(at, utc_offset)))
+    Ok(_) -> Error(ScriptHostFailed)
+    Error(reason) -> Ok(JournalProblem(reason))
+  }
+}
+
+fn save_script_note(key: String, text: String, steps: StepJournal) {
+  case load_fact(build_operation(steps.parent, key, RecordNote(text)), steps) {
+    Ok(#(NoteRecorded, _)) -> Ok(ScriptRecorded)
+    Ok(_) -> Error(ScriptHostFailed)
+    Error(reason) -> Ok(JournalProblem(reason))
+  }
 }
 
 // Erlang receive accepts unsigned 32-bit millisecond waits.
@@ -2497,7 +2694,11 @@ fn run_script_worker(
   budget: ScriptBudget,
   decoder: fn(Dynamic) -> Result(value, List(DecodeError)),
   evidence: Option(fn(Pid) -> ScriptTermination),
-) -> Result(value, ScriptError)
+  host: Option(
+    fn(Int, ScriptRequest, ScriptMailbox) -> Result(ScriptReply, ScriptError),
+  ),
+  failure: fn(ScriptError) -> Error(AgentError),
+) -> Result(value, Error(AgentError))
 
 fn validate_string_budget(bytes: Int) {
   case bytes > 0 {
