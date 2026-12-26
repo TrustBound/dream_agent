@@ -8127,3 +8127,13 @@ Recheck the audience before showing the history. Check the current assignee, aut
 - `StopReview` returns `ReviewStopped(StoppedAtLimit(RoundLimit(rounds)))`. Commit that outcome through the normal run completion path.
 
 Replaying a resolution does not dispatch the writer or commit a second outcome. The harness enforces the decision when applying the selected operation.
+
+## Suspend or restore independent starts
+
+Call `save_sponsor_change(agent, writer, by: person, change: SuspendAgent)` or use `RestoreAgent` with the same command. The `SponsorChangeWriter` authenticates the caller and loads the current registration under lock. The library uses that definition’s sponsor loader. Match people by organization and stable identity. A shared role, a previous sponsorship or a different organization cannot authorize a change.
+
+Keep the active registration and source of membership locked through commit. Record the effective person, pin, request and verdict privately. A denied request records its refusal and cannot change state. Commit an allowed change with its audit event. Roll back a failed or mismatched write and reconcile uncertain commits using the original event. Preserve failure evidence separately from a transaction that must roll back.
+
+For a PostgreSQL adapter, migration 93 stores `agent_sponsor_status` by organization and stable agent reference. Provision each independent registration with an explicit initial status. Reuse that row across definition changes. The provisioning role needs insert access. The trusted writer needs select and update of `status` and `changed_by_event` plus its audit permissions. Lock the row for update before checking the current sponsor list. Use the verdict in the same transaction with `agent_save_sponsor_change`. For an allow, stage the audit detail in `record` and save the change and audit together in `apply`. For a denial, save the refusal in `record`. Bind the authority reference to the checked pin, actor and evidence. A missing gate fails closed.
+
+Update each `SponsorWriter.load` to supply the fourth field of `StartScope` from the protected store. Hold `agent_lock_sponsor_status` through admission and map the stored state to `StartsEnabled` or `StartsSuspended`. A suspension blocks new submitted and scheduled starts. Restoration leaves sponsor membership and the ordinary `Start` check in force. Existing runs use their own controls.

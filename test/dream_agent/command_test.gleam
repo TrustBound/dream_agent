@@ -28,12 +28,14 @@ import dream_agent/execution.{
   type RunControl, type RunRequest, type RunStore, type Speaker, type Submission,
   Acceptance, ActionBinding, ActiveSession, Cancel, ControlDriver, ControlScope,
   ControlStore, ExistingSession, FinishedStep, InputKey, InputSource, NewSession,
-  OnFinish, OnPauseOrFinish, PerSourceOrder, ReaderId, RecordedInput, Resume,
-  Run, RunAudience, RunStore, ScheduledBy, SharedOrder, Speaker, SponsorWriter,
-  StartCommand, StartScope, StartedStep, Submission, SubmittedBy, add_action,
-  add_parts, create_continuation, create_request, create_run, run_next_step,
-  set_budget, set_goal, set_input, set_limits, set_readers, set_session,
-  set_session_order, set_source, start_run,
+  OnFinish, OnPauseOrFinish, PerSourceOrder, ReaderId, RecordedInput,
+  RestoreAgent, Resume, Run, RunAudience, RunStore, ScheduledBy, SharedOrder,
+  Speaker, SponsorChangeWriter, SponsorRecord, SponsorScope, SponsorWriter,
+  StartCommand, StartScope, StartedStep, StartsEnabled, StartsSuspended,
+  Submission, SubmittedBy, SuspendAgent, add_action, add_parts,
+  create_continuation, create_request, create_run, run_next_step, set_budget,
+  set_goal, set_input, set_limits, set_readers, set_session, set_session_order,
+  set_source, start_run,
 }
 import dream_agent/goal.{
   Achieved, Assessment, EvidenceRef, GoalRef, NotAssessed, PartiallyAchieved,
@@ -75,6 +77,7 @@ import snippets/recover_branch.{recover_branch}
 import snippets/run_control.{control_snapshot}
 import snippets/scheduled_start.{start_subscriber}
 import snippets/session_input.{session_input}
+import snippets/sponsor_change.{change_starts}
 
 import dream_agent/tool.{get_definition, set_strict_input}
 import dream_errors.{type Error}
@@ -112,6 +115,284 @@ type Transcript {
 
 pub fn tests() -> TestSuite {
   describe("Managed run commands", [
+    it(
+      "suspend and restore through the current sponsor with a private record of each change",
+      fn() {
+        // Arrange
+        let changes = new_subject()
+        let starts = new_subject()
+        let writer = change_writer(active_registry(), changes)
+        let adapter = sponsored_commands(manual(), active_registry(), starts)
+        let old = Principal(..sponsor(), roles: ["stale"])
+        // Act
+        let assert Ok(Applied(off)) =
+          change_starts(pin().agent, writer, old, SuspendAgent)
+        let denied =
+          create_run(request(), with_gate(adapter, off), by: caller())
+        let assert Ok(Applied(on)) =
+          change_starts(pin().agent, writer, old, RestoreAgent)
+        let allowed =
+          create_run(request(), with_gate(adapter, on), by: caller())
+        // Assert
+        let #(agent, source, first) = receive_forever(starts)
+        let #(_, _, second) = receive_forever(starts)
+        #(
+          off,
+          denied,
+          on,
+          allowed,
+          agent,
+          source,
+          first.verdict,
+          second.verdict,
+          receive_forever(changes),
+          receive_forever(changes),
+        )
+        |> should
+        |> be_equal(#(
+          StartsSuspended,
+          Error(
+            problem_without_run(StartRefused(
+              "Independent starts are suspended.",
+            )),
+          ),
+          StartsEnabled,
+          Ok(manual()),
+          pin(),
+          SubmittedBy(caller()),
+          Deny("Independent starts are suspended."),
+          Allow,
+          SponsorRecord(pin(), sponsor(), SuspendAgent, Allow),
+          SponsorRecord(pin(), sponsor(), RestoreAgent, Allow),
+        ))
+        |> or_fail_with(
+          "Only the authorized restoration may reopen the start gate",
+        )
+      },
+    ),
+    it(
+      "refuse an unrelated person with the same role for either sponsor change",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let person = Principal("lee", "studio", sponsor().roles)
+        let writer =
+          SponsorChangeWriter(
+            ..change_writer(active_registry(), events),
+            load: fn(_, _, _) { Ok(SponsorScope(person, "live")) },
+            apply: fn(_, _) { panic },
+          )
+        // Act
+        let actual = #(
+          change_starts(pin().agent, writer, person, SuspendAgent),
+          change_starts(pin().agent, writer, person, RestoreAgent),
+        )
+        // Assert
+        let reason = "A current sponsor is required."
+        let denied = Ok(ControlDenied(reason))
+        #(actual, receive_forever(events), receive_forever(events))
+        |> should
+        |> be_equal(#(
+          #(denied, denied),
+          SponsorRecord(pin(), person, SuspendAgent, Deny(reason)),
+          SponsorRecord(pin(), person, RestoreAgent, Deny(reason)),
+        ))
+        |> or_fail_with("An unrelated actor cannot change either state")
+      },
+    ),
+    it(
+      "recheck sponsorship before restoration and retain a rejected change",
+      fn() {
+        // Arrange
+        let changes = new_subject()
+        let people = new_subject()
+        send(people, [caller(), sponsor()])
+        send(people, [caller()])
+        let registry =
+          sponsored_registry(fn(org, services) {
+            let assert #("studio", "live") = #(org, services)
+            Ok(receive_forever(people))
+          })
+        let writer = change_writer(registry, changes)
+        // Act
+        let actual = #(
+          change_starts(pin().agent, writer, sponsor(), SuspendAgent),
+          change_starts(pin().agent, writer, sponsor(), RestoreAgent),
+        )
+        // Assert
+        let reason = "A current sponsor is required."
+        #(actual, receive_forever(changes), receive_forever(changes))
+        |> should
+        |> be_equal(#(
+          #(Ok(Applied(StartsSuspended)), Ok(ControlDenied(reason))),
+          SponsorRecord(pin(), sponsor(), SuspendAgent, Allow),
+          SponsorRecord(pin(), sponsor(), RestoreAgent, Deny(reason)),
+        ))
+        |> or_fail_with(
+          "The sponsor who disabled the agent may no longer restore it",
+        )
+      },
+    ),
+    it("block an otherwise allowed scheduled subscriber while suspended", fn() {
+      // Arrange
+      let events = new_subject()
+      let writer =
+        SponsorWriter(
+          ..schedule_writer(agent_policy()),
+          load: fn(_, _, source) {
+            Ok(StartScope(source, "live", agent_policy(), StartsSuspended))
+          },
+          accept: fn(_, _, _, _, _) { panic },
+        )
+      // Act
+      let actual =
+        start_subscriber(
+          due_tick(),
+          due_message(),
+          pin(),
+          active_registry(),
+          events,
+          writer,
+        )
+      // Assert
+      let #(target, source, audit) = receive_forever(events)
+      let reason = "Independent starts are suspended."
+      #(actual, target, source, audit.verdict)
+      |> should
+      |> be_equal(#(
+        Ok(ControlDenied(reason)),
+        pin(),
+        ScheduledBy(due_tick()),
+        Deny(reason),
+      ))
+      |> or_fail_with("A scheduled start cannot bypass a suspension")
+    }),
+    it("preserve existing denials after lifting a suspension", fn() {
+      // Arrange
+      let writer = change_writer(active_registry(), new_subject())
+      let base = sponsored_commands(manual(), active_registry(), new_subject())
+      let store = with_start_policy(base, rules())
+      // Act
+      let assert Ok(Applied(status)) =
+        change_starts(pin().agent, writer, sponsor(), RestoreAgent)
+      let actual =
+        create_run(
+          request(),
+          with_gate_and_rules(store, status, rules()),
+          by: caller(),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          problem_without_run(StartRefused(
+            "Add an allow rule for this authority and operation.",
+          )),
+        ),
+      )
+      |> or_fail_with("Restoration never grants the Start permission")
+    }),
+    it(
+      "refuse a mismatched authenticated person without consulting the sponsor loader",
+      fn() {
+        // Arrange
+        let writer =
+          change_writer(sponsored_registry(fn(_, _) { panic }), new_subject())
+        // Act
+        let actual = change_starts(pin().agent, writer, caller(), RestoreAgent)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem_without_run(RuleScopeMismatch)))
+        |> or_fail_with(
+          "The authenticated actor must match the submitted identity",
+        )
+      },
+    ),
+    it("reject a mixed organization result from the sponsor loader", fn() {
+      // Arrange
+      let registry =
+        sponsored_registry(fn(_, _) {
+          Ok([sponsor(), Principal(..sponsor(), organization: "other")])
+        })
+      let writer = change_writer(registry, new_subject())
+      // Act
+      let actual = change_starts(pin().agent, writer, sponsor(), SuspendAgent)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ControlDenied("A current sponsor is required.")))
+      |> or_fail_with("Foreign registration data must fail closed")
+    }),
+    it("require an independent registration for a sponsor change", fn() {
+      // Arrange
+      let writer = change_writer(commands(manual()).registry, new_subject())
+      // Act
+      let actual = change_starts(pin().agent, writer, sponsor(), SuspendAgent)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(ControlDenied("A current sponsor is required.")))
+      |> or_fail_with("A personal registration has no sponsors")
+    }),
+    it(
+      "keep the lookup error private while auditing a failed sponsor change",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let failure = problem_without_run(OwnershipLost)
+        let writer =
+          change_writer(sponsored_registry(fn(_, _) { Error(failure) }), events)
+        // Act
+        let actual = change_starts(pin().agent, writer, sponsor(), RestoreAgent)
+        // Assert
+        #(actual, receive_forever(events))
+        |> should
+        |> be_equal(#(
+          Error(failure),
+          SponsorRecord(
+            pin(),
+            sponsor(),
+            RestoreAgent,
+            Deny("Sponsor lookup failed."),
+          ),
+        ))
+        |> or_fail_with("No protected mutation can follow a failed lookup")
+      },
+    ),
+    it("never apply a sponsor change when audit storage failed", fn() {
+      // Arrange
+      let failure = problem_without_run(OwnershipLost)
+      let writer =
+        SponsorChangeWriter(
+          ..change_writer(active_registry(), new_subject()),
+          record: fn(_, _) { Error(failure) },
+          apply: fn(_, _) { panic },
+        )
+      // Act
+      let actual = change_starts(pin().agent, writer, sponsor(), SuspendAgent)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure))
+      |> or_fail_with("Audit must succeed before any change")
+    }),
+    it("roll back a sponsor writer returning a different status", fn() {
+      // Arrange
+      let writer =
+        SponsorChangeWriter(
+          ..change_writer(active_registry(), new_subject()),
+          apply: fn(_, _) { Ok(StartsEnabled) },
+        )
+      // Act
+      let actual = change_starts(pin().agent, writer, sponsor(), SuspendAgent)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem_without_run(RuleScopeMismatch)))
+      |> or_fail_with("A mismatched receipt requires reconciliation")
+    }),
     it(
       "load sponsors at each start and audit current members without borrowing the submitter's roles",
       fn() {
@@ -430,7 +711,12 @@ pub fn tests() -> TestSuite {
         let stale = Pin(..pin(), version: DefinitionVersion("old"))
         let writer =
           SponsorWriter(..schedule_writer(agent_policy()), load: fn(_, _, _) {
-            Ok(StartScope(ScheduledBy(swapped), "live", agent_policy()))
+            Ok(StartScope(
+              ScheduledBy(swapped),
+              "live",
+              agent_policy(),
+              StartsEnabled,
+            ))
           })
         // Act
         let actual = #(
@@ -4324,7 +4610,9 @@ fn subscriber_registry(definition) {
 fn sponsored_commands(snapshot, registry, events) {
   let writer =
     SponsorWriter(
-      load: fn(_, _, source) { Ok(StartScope(source, "live", agent_policy())) },
+      load: fn(_, _, source) {
+        Ok(StartScope(source, "live", agent_policy(), StartsEnabled))
+      },
       record: fn(_, pin, source, record) {
         send(events, #(pin, source, record))
         Ok(Nil)
@@ -4349,7 +4637,9 @@ fn with_start_policy(base: RunStore(Run, String, String, String), policy) {
     sponsored: Some(
       SponsorWriter(
         ..writer,
-        load: fn(_, _, source) { Ok(StartScope(source, "live", policy)) },
+        load: fn(_, _, source) {
+          Ok(StartScope(source, "live", policy, StartsEnabled))
+        },
         accept: fn(_, _, _, _, _) { panic },
       ),
     ),
@@ -4362,7 +4652,7 @@ fn with_start_source(base: RunStore(Run, String, String, String), source) {
     ..base,
     sponsored: Some(
       SponsorWriter(..writer, load: fn(_, _, _) {
-        Ok(StartScope(source, "live", agent_policy()))
+        Ok(StartScope(source, "live", agent_policy(), StartsEnabled))
       }),
     ),
   )
@@ -4370,7 +4660,9 @@ fn with_start_source(base: RunStore(Run, String, String, String), source) {
 
 fn schedule_writer(policy) {
   SponsorWriter(
-    load: fn(_, _, source) { Ok(StartScope(source, "live", policy)) },
+    load: fn(_, _, source) {
+      Ok(StartScope(source, "live", policy, StartsEnabled))
+    },
     record: fn(events, pin, source, record) {
       send(events, #(pin, source, record))
       Ok(Nil)
@@ -4379,5 +4671,47 @@ fn schedule_writer(policy) {
       let assert Allow = record.verdict
       Ok(payload)
     },
+  )
+}
+
+fn change_writer(registry, events) {
+  SponsorChangeWriter(
+    transaction: events,
+    registry: registry,
+    load: fn(_, target, _) {
+      let assert True = target == pin()
+      Ok(SponsorScope(sponsor(), "live"))
+    },
+    record: fn(events, record) {
+      send(events, record)
+      Ok(Nil)
+    },
+    apply: fn(_, record) {
+      let assert Allow = record.verdict
+      case record.change {
+        SuspendAgent -> Ok(StartsSuspended)
+        RestoreAgent -> Ok(StartsEnabled)
+      }
+    },
+  )
+}
+
+fn with_gate(base, status) {
+  with_gate_and_rules(base, status, agent_policy())
+}
+
+fn with_gate_and_rules(
+  base: RunStore(Run, String, String, String),
+  status,
+  policy,
+) {
+  let assert Some(writer) = base.sponsored
+  RunStore(
+    ..base,
+    sponsored: Some(
+      SponsorWriter(..writer, load: fn(_, _, source) {
+        Ok(StartScope(source, "live", policy, status))
+      }),
+    ),
   )
 }

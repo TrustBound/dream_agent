@@ -12,6 +12,8 @@
 
 ### Added
 
+- Suspend and restore independent starts with `save_sponsor_change`. Adapters now supply the current `SponsorStatus` in `StartScope`.
+
 - Recover a decision on the complete rejected draft history with `run_review_decision`.
 
 - Compile the eight workflow type checks in a separate consumer during the package checks.
