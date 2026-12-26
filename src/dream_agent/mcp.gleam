@@ -7,11 +7,11 @@ import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{
-  type McpFailure, type SandboxFailure, ConnectionLost, CredentialChanged,
-  CredentialConnectionChanged, CredentialLoadCrashed, CredentialSendCrashed,
-  DiscoveryConflict, InvalidDocument, InvalidEnvelope, InvalidEvent,
-  InvalidHttpResponse, InvalidPacket, PostFailed, PostInterrupted, RejectedPost,
-  RemoteFailure, ReusedRequest, ToolListChanged, UnfinishedLine,
+  type McpFailure, type SandboxFailure, CatalogAudienceChanged, ConnectionLost,
+  CredentialChanged, CredentialConnectionChanged, CredentialLoadCrashed,
+  CredentialSendCrashed, DiscoveryConflict, InvalidDocument, InvalidEnvelope,
+  InvalidEvent, InvalidHttpResponse, InvalidPacket, PostFailed, PostInterrupted,
+  RejectedPost, RemoteFailure, ReusedRequest, ToolListChanged, UnfinishedLine,
   UnmatchedResponse, WrongResponse,
 }
 import dream_agent/identity.{type RpcId, type RunId}
@@ -41,23 +41,23 @@ import dream_agent/schema.{type Schema, parse_input}
 import dream_errors.{type Error}
 import gleam/bit_array.{concat, to_string as bytes_to_string}
 import gleam/dict.{
-  type Dict, delete, from_list, get, has_key, insert, new, to_list,
+  type Dict, delete, from_list, get, has_key, insert, map_values, new, to_list,
 }
-import gleam/dynamic.{
-  type Dynamic, float as dynamic_float, int as dynamic_int, properties,
-  string as dynamic_string,
-}
+import gleam/dynamic.{type Dynamic, properties, string as dynamic_string}
 import gleam/dynamic/decode.{
-  type DecodeError, type Decoder, DecodeError, dict, dynamic, field, float, int,
-  list, map as decode_map, one_of, optional_field, run, string, success,
+  type DecodeError, type Decoder, DecodeError, dict, dynamic, failure, field,
+  float, int, list, map as decode_map, one_of, optional_field, run, string,
+  success, then,
 }
 import gleam/erlang/process.{
   type Down, type ExitReason, type Monitor, type Pid, type Selector,
-  type Subject, demonitor_process, monitor, new_selector, new_subject,
-  receive_forever, select, select_map, select_monitors, select_specific_monitor,
-  selector_receive_forever, self, send, spawn, spawn_unlinked,
+  type Subject, demonitor_process, map_selector, monitor, new_selector,
+  new_subject, receive_forever, select, select_map, select_monitors,
+  select_specific_monitor, selector_receive_forever, self, send, spawn,
+  spawn_unlinked,
 }
 import gleam/erlang/reference.{type Reference, new as new_reference}
+import gleam/float.{floor, truncate}
 import gleam/function.{identity}
 import gleam/json.{
   type Json, array as json_array, dict as json_dict, object, parse as parse_json,
@@ -67,6 +67,7 @@ import gleam/list.{contains, reverse, try_map}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map, map_error, replace_error, try, unwrap}
 import gleam/string.{lowercase, split_once, trim}
+import gleam/time/duration.{type Duration, to_seconds_and_nanoseconds}
 
 /// A private connection between a transport and its callers.
 pub opaque type Session {
@@ -160,6 +161,72 @@ pub type Answer =
 pub type Pending {
   /// Losing the connection also resolves the selector.
   Pending(watch: Monitor, replies: Selector(Answer))
+}
+
+/// A tool description received from the peer. Verify the effective schema,
+/// transport requirements and current authority before offering a tool.
+pub type ToolOffer {
+  /// Keep annotations and extensions as untrusted metadata.
+  ToolOffer(
+    name: String,
+    input_schema: Dict(String, Dynamic),
+    metadata: Dict(String, Dynamic),
+  )
+}
+
+/// A harness-owned authorization context and the parameters of one request.
+/// Rotate the reference whenever the credentials or authorized audience change.
+/// Only the parameters are sent to the server.
+pub type CatalogQuery {
+  /// Use an opaque local reference. Never place credentials in the query.
+  CatalogQuery(audience: Reference, parameters: Dict(String, Json))
+}
+
+/// Bind reuse to the request that produced the response. A fresh list still
+/// requires current authority and a trusted schema before invoking a tool.
+pub opaque type CatalogValidity {
+  /// The response has no reusable lifetime.
+  UseOnce
+  /// Match the original parameters, audience and negotiated revision.
+  Reusable(
+    revision: ToolRevision,
+    audience: Reference,
+    parameters: Dict(String, String),
+    milliseconds: Int,
+  )
+}
+
+/// The server supplied an opaque cursor. Only an explicit request advances it.
+pub opaque type CatalogContinuation {
+  /// Preserve the negotiated connection, audience, parameters and cache scope.
+  CatalogContinuation(
+    revision: ToolRevision,
+    query: CatalogQuery,
+    scope: String,
+  )
+}
+
+/// One response to tools/list. Keep this evidence private to its connection
+/// and authorized audience. A list response need not contain every tool.
+pub type ToolCatalog {
+  /// Preserve the exact list revision and all response fields other than tools.
+  ToolCatalog(
+    revision: ToolRevision,
+    tools: List(ToolOffer),
+    metadata: Dict(String, Dynamic),
+    validity: CatalogValidity,
+    continuation: Option(CatalogContinuation),
+  )
+}
+
+/// Select the correlated response once and release its monitor on completion
+/// or abandonment, just as for a raw Pending request.
+pub type CatalogRequest {
+  /// A failed request or malformed response supplies no partial catalog.
+  CatalogRequest(
+    watch: Monitor,
+    replies: Selector(Result(ToolCatalog, Error(AgentError))),
+  )
 }
 
 /// A packet delivered by the transport. Treat all peer content as untrusted.
@@ -1055,6 +1122,174 @@ pub fn load_tool_revision(
   run_command(session, ReadToolRevision)
 }
 
+/// Request a modern tool list and decode its envelope and input schema shapes.
+/// The response retains the original revision. The harness owns any caching,
+/// applies its own authorization and decides whether to follow a cursor.
+///
+/// ### Read a tool catalog with its original revision <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tool_catalog.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RpcId}
+/// import dream_agent/mcp.{
+///   type CatalogContinuation, type CatalogQuery, type CatalogRequest,
+///   type ToolCatalog, type ToolRevision, is_catalog_fresh, start_next_catalog,
+///   start_tool_catalog,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/erlang/reference.{type Reference}
+/// import gleam/time/duration.{type Duration}
+///
+/// pub fn request_catalog(
+///   revision: ToolRevision,
+///   id: RpcId,
+///   query: CatalogQuery,
+/// ) -> CatalogRequest {
+///   start_tool_catalog(revision, id, query)
+/// }
+///
+/// pub fn check_freshness(
+///   catalog: ToolCatalog,
+///   current: ToolRevision,
+///   query: CatalogQuery,
+///   age: Duration,
+/// ) -> Bool {
+///   is_catalog_fresh(catalog, current, query, elapsed: age)
+/// }
+///
+/// pub fn next_page(
+///   continuation: CatalogContinuation,
+///   id: RpcId,
+///   audience: Reference,
+/// ) -> Result(CatalogRequest, Error(AgentError)) {
+///   start_next_catalog(continuation, id, audience:)
+/// }
+/// ```
+pub fn start_tool_catalog(
+  revision: ToolRevision,
+  id: RpcId,
+  query: CatalogQuery,
+) -> CatalogRequest {
+  start_catalog_request(revision, id, query, None)
+}
+
+/// Use the next server cursor once per explicit request, with a fresh request
+/// ID and the current audience reference. The router checks the original
+/// revision again before dispatch. A page has its own receipt time and lifetime.
+///
+/// ### Read a tool catalog with its original revision <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tool_catalog.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RpcId}
+/// import dream_agent/mcp.{
+///   type CatalogContinuation, type CatalogQuery, type CatalogRequest,
+///   type ToolCatalog, type ToolRevision, is_catalog_fresh, start_next_catalog,
+///   start_tool_catalog,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/erlang/reference.{type Reference}
+/// import gleam/time/duration.{type Duration}
+///
+/// pub fn request_catalog(
+///   revision: ToolRevision,
+///   id: RpcId,
+///   query: CatalogQuery,
+/// ) -> CatalogRequest {
+///   start_tool_catalog(revision, id, query)
+/// }
+///
+/// pub fn check_freshness(
+///   catalog: ToolCatalog,
+///   current: ToolRevision,
+///   query: CatalogQuery,
+///   age: Duration,
+/// ) -> Bool {
+///   is_catalog_fresh(catalog, current, query, elapsed: age)
+/// }
+///
+/// pub fn next_page(
+///   continuation: CatalogContinuation,
+///   id: RpcId,
+///   audience: Reference,
+/// ) -> Result(CatalogRequest, Error(AgentError)) {
+///   start_next_catalog(continuation, id, audience:)
+/// }
+/// ```
+pub fn start_next_catalog(
+  continuation: CatalogContinuation,
+  id: RpcId,
+  audience audience: Reference,
+) -> Result(CatalogRequest, Error(AgentError)) {
+  let CatalogContinuation(revision, query, scope) = continuation
+  case audience == query.audience {
+    True -> Ok(start_catalog_request(revision, id, query, Some(scope)))
+    False -> Error(build_error(CatalogAudienceChanged, revision.session.server))
+  }
+}
+
+/// Supply the current revision and the monotonic time elapsed since transport
+/// receipt, including any time waiting to select the response. Fetch again if
+/// receipt time is unknown. A true result grants no permission to call a tool.
+///
+/// ### Read a tool catalog with its original revision <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/tool_catalog.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/identity.{type RpcId}
+/// import dream_agent/mcp.{
+///   type CatalogContinuation, type CatalogQuery, type CatalogRequest,
+///   type ToolCatalog, type ToolRevision, is_catalog_fresh, start_next_catalog,
+///   start_tool_catalog,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/erlang/reference.{type Reference}
+/// import gleam/time/duration.{type Duration}
+///
+/// pub fn request_catalog(
+///   revision: ToolRevision,
+///   id: RpcId,
+///   query: CatalogQuery,
+/// ) -> CatalogRequest {
+///   start_tool_catalog(revision, id, query)
+/// }
+///
+/// pub fn check_freshness(
+///   catalog: ToolCatalog,
+///   current: ToolRevision,
+///   query: CatalogQuery,
+///   age: Duration,
+/// ) -> Bool {
+///   is_catalog_fresh(catalog, current, query, elapsed: age)
+/// }
+///
+/// pub fn next_page(
+///   continuation: CatalogContinuation,
+///   id: RpcId,
+///   audience: Reference,
+/// ) -> Result(CatalogRequest, Error(AgentError)) {
+///   start_next_catalog(continuation, id, audience:)
+/// }
+/// ```
+pub fn is_catalog_fresh(
+  catalog: ToolCatalog,
+  current: ToolRevision,
+  query: CatalogQuery,
+  elapsed elapsed: Duration,
+) -> Bool {
+  case catalog.validity {
+    UseOnce -> False
+    Reusable(revision, audience, parameters, milliseconds) ->
+      is_fresh_query(
+        #(revision, audience, parameters),
+        current,
+        query,
+        elapsed,
+        milliseconds,
+      )
+  }
+}
+
 /// Send a tools list request using the metadata retained during discovery.
 ///
 /// ### Use the negotiated client for tool requests <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/modern_tools.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
@@ -1258,7 +1493,9 @@ fn handle_modern(
       handle_start(state, Call(..call, params: Some(effective)), reply)
     }
     _, _, _, _ -> {
-      send(reply, Error(build_error(DiscoveryConflict, state.session.server)))
+      // Only a negotiated revision can submit this command. A stale
+      // selection must report the same conflict as a stale HTTP claim.
+      send(reply, Error(build_error(ToolListChanged, state.session.server)))
       state
     }
   }
@@ -1981,6 +2218,166 @@ fn build_versions() -> Decoder(#(String, List(String))) {
   success(#(requested, supported))
 }
 
+fn start_catalog_request(
+  revision: ToolRevision,
+  id: RpcId,
+  query: CatalogQuery,
+  scope: Option(String),
+) -> CatalogRequest {
+  let pending = start_tool_list(revision, id, query.parameters)
+  CatalogRequest(
+    pending.watch,
+    map_selector(pending.replies, parse_catalog(_, revision, query, scope)),
+  )
+}
+
+fn is_fresh_query(
+  original: #(ToolRevision, Reference, Dict(String, String)),
+  current: ToolRevision,
+  query: CatalogQuery,
+  elapsed: Duration,
+  milliseconds: Int,
+) -> Bool {
+  case original == #(current, query.audience, get_catalog_parameters(query)) {
+    True -> is_fresh_age(elapsed, milliseconds)
+    False -> False
+  }
+}
+
+fn is_fresh_age(elapsed: Duration, milliseconds: Int) -> Bool {
+  let #(seconds, nanos) = to_seconds_and_nanoseconds(elapsed)
+  let age = seconds * 1_000_000_000 + nanos
+  case age {
+    value if value >= 0 -> value < milliseconds * 1_000_000
+    _ -> False
+  }
+}
+
+fn get_catalog_parameters(query: CatalogQuery) -> Dict(String, String) {
+  // The router overwrites _meta with this revision's negotiated metadata.
+  query.parameters |> delete("_meta") |> map_values(serialize_parameter)
+}
+
+fn serialize_parameter(_key: String, value: Json) -> String {
+  json_text(value)
+}
+
+fn parse_catalog(
+  answer: Answer,
+  revision: ToolRevision,
+  query: CatalogQuery,
+  previous: Option(String),
+) -> Result(ToolCatalog, Error(AgentError)) {
+  use fields <- try(answer)
+  let document = properties(list.map(to_list(fields), build_property))
+  case run(document, build_catalog(previous)) {
+    Ok(#(tools, lifetime, scope, cursor)) -> {
+      let validity = create_validity(revision, query, lifetime)
+      let next =
+        option.map(cursor, create_continuation(_, revision, query, scope))
+      Ok(ToolCatalog(revision, tools, delete(fields, "tools"), validity, next))
+    }
+    Error(errors) ->
+      Error(build_error(InvalidPacket(errors), revision.session.server))
+  }
+}
+
+fn create_continuation(
+  cursor: String,
+  revision: ToolRevision,
+  query: CatalogQuery,
+  scope: String,
+) -> CatalogContinuation {
+  let parameters = insert(query.parameters, "cursor", json_string(cursor))
+  CatalogContinuation(revision, CatalogQuery(..query, parameters:), scope)
+}
+
+fn build_catalog(
+  previous: Option(String),
+) -> Decoder(#(List(ToolOffer), Option(Int), String, Option(String))) {
+  use _kind <- field("resultType", then(string, require_complete))
+  use lifetime <- field("ttlMs", build_lifetime())
+  use scope <- field("cacheScope", then(string, require_scope(_, previous)))
+  use cursor <- optional_field("nextCursor", None, decode_map(string, Some))
+  use tools <- field("tools", list(build_offer()))
+  success(#(tools, lifetime, scope, cursor))
+}
+
+fn build_lifetime() -> Decoder(Option(Int)) {
+  one_of(decode_map(int, Some), or: [decode_map(float, get_whole_milliseconds)])
+}
+
+fn get_whole_milliseconds(value: Float) -> Option(Int) {
+  case floor(value) == value {
+    True -> Some(truncate(value))
+    False -> None
+  }
+}
+
+fn create_validity(
+  revision: ToolRevision,
+  query: CatalogQuery,
+  lifetime: Option(Int),
+) -> CatalogValidity {
+  case lifetime {
+    Some(milliseconds) if milliseconds > 0 ->
+      build_validity(revision, query, milliseconds)
+    _ -> UseOnce
+  }
+}
+
+fn build_validity(
+  revision: ToolRevision,
+  query: CatalogQuery,
+  milliseconds: Int,
+) -> CatalogValidity {
+  let parameters = get_catalog_parameters(query)
+  // MCP forbids reusing results of requests with multi-round inputs.
+  case
+    has_key(parameters, "inputResponses"),
+    has_key(parameters, "requestState")
+  {
+    False, False -> Reusable(revision, query.audience, parameters, milliseconds)
+    _, _ -> UseOnce
+  }
+}
+
+fn require_complete(value: String) -> Decoder(Nil) {
+  case value {
+    "complete" -> success(Nil)
+    _ -> failure(Nil, expected: "complete result")
+  }
+}
+
+fn require_scope(value: String, previous: Option(String)) -> Decoder(String) {
+  case value, previous {
+    "private", None | "private", Some("private") -> success(value)
+    "public", None | "public", Some("public") -> success(value)
+    _, None -> failure("", expected: "public or private cache scope")
+    _, Some(_) -> failure("", expected: "original cache scope")
+  }
+}
+
+fn build_offer() -> Decoder(ToolOffer) {
+  use name <- field("name", string)
+  use schema <- field("inputSchema", build_input_schema())
+  use fields <- then(dict(string, dynamic))
+  let metadata = fields |> delete("name") |> delete("inputSchema")
+  success(ToolOffer(name, schema, metadata))
+}
+
+fn build_input_schema() -> Decoder(Dict(String, Dynamic)) {
+  use _kind <- field("type", then(string, require_object))
+  dict(string, dynamic)
+}
+
+fn require_object(value: String) -> Decoder(Nil) {
+  case value {
+    "object" -> success(Nil)
+    _ -> failure(Nil, expected: "object input schema")
+  }
+}
+
 fn parse_discovery(
   payload: Dict(String, Dynamic),
   version: String,
@@ -2015,10 +2412,7 @@ fn build_discovery() -> Decoder(#(String, List(String), String)) {
     None,
     decode_map(dict(string, dynamic), Some),
   )
-  use _ttl <- field(
-    "ttlMs",
-    one_of(decode_map(int, dynamic_int), or: [decode_map(float, dynamic_float)]),
-  )
+  use _ttl <- field("ttlMs", build_lifetime())
   use scope <- field("cacheScope", string)
   success(#(kind, supported, scope))
 }

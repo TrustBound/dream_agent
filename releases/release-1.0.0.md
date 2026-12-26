@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Preserve the request revision across a delayed MCP catalog read and reject malformed tool descriptions without returning a partial list. A stale prepared request now reports `ToolListChanged`. Check freshness per audience and follow each opaque continuation explicitly.
+
 - Drive one agent directly or compose it with a helper or a scheduler using the same typed input and result.
 
 - Recover mapped stages by input position, including separate runs for identical values.
