@@ -2544,6 +2544,43 @@ def check_memory_search(psql, env, support, execute):
             install + install + exercise + "ROLLBACK;")
 
 
+def check_workflow_migration(psql, env, support):
+    connection = support + (ROOT / "test/sql/migration_support.sql").read_text() + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+    """
+    migrate = "SELECT (pg_temp.migrate_pause(20024,98001,98002,2,true,20010)).status='waiting';"
+    resume = """
+        WITH changed AS (UPDATE agent_runs SET status='ready',run_version=pg_temp.id(98003)
+          WHERE organization='red' AND id=pg_temp.id(20000) AND status='waiting'
+            AND run_version=pg_temp.id(20024) RETURNING id)
+        SELECT pg_temp.verify(NOT EXISTS(SELECT FROM changed),'stale resume rejected');
+    """
+    compete_for_work(psql, env, connection, "BEGIN; " + migrate, resume + """
+        SELECT pg_temp.verify((SELECT count(*)=1 AND bool_and(s.result_ref=pg_temp.id(20008)
+          AND r.definition_version='replacement' AND r.run_version=t.resulting_version
+          AND r.status='waiting' AND d.disposition_ref=pg_temp.id(20025))
+          FROM agent_definition_transitions t
+          JOIN agent_runs r ON (r.organization,r.id)=(t.organization,t.run_id)
+          JOIN agent_definition_receipts l ON (l.organization,l.transition_id)=(t.organization,t.id)
+          JOIN agent_steps s ON (s.organization,s.run_id,s.session_id,s.sequence)=
+             (l.organization,l.run_id,l.session_id,l.sequence)
+          JOIN agent_definition_reviews d ON (d.organization,d.transition_id)=(t.organization,t.id)
+          WHERE t.id=pg_temp.id(98002)), 'one migration, original receipt and approval disposition');
+    """)
+    compete_for_work(psql, env, connection, """
+        BEGIN;
+        UPDATE agent_runs SET status='ready',run_version=pg_temp.id(98004)
+          WHERE organization='red' AND id=pg_temp.id(20000) AND status='waiting'
+            AND run_version=pg_temp.id(98001) RETURNING true;
+    """, """
+        SELECT pg_temp.reject('SELECT pg_temp.migrate_pause(98001,98005,98006,2,true,20010)','55000');
+        SELECT pg_temp.verify(NOT EXISTS(SELECT FROM agent_definition_transitions
+          WHERE id=pg_temp.id(98006)), 'winning resume prevents migration');
+    """)
+    print("Verified migration and resume in both lock orders with original receipt and disposition")
+
+
 def check_schema(psql, env, restart, load_runs):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
@@ -2571,6 +2608,8 @@ def check_schema(psql, env, restart, load_runs):
             helpers += (ROOT / "test/sql/sign_in_support.sql").read_text()
         if file.name == "23_reassign_decisions.sql":
             helpers += (ROOT / "test/sql/assignment_support.sql").read_text()
+        if file.name == "98_workflow_migration.sql":
+            helpers += (ROOT / "test/sql/migration_support.sql").read_text()
         execute(helpers + (ROOT / "test/sql" / file.name).read_text())
         if file.name == "20_save_answers.sql":
             execute(support + (ROOT / "test/sql/open_policy_runs.sql").read_text())
@@ -2616,6 +2655,7 @@ def check_schema(psql, env, restart, load_runs):
     check_group_closure(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_fork.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_definition_history.sql").read_text())
+    check_workflow_migration(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_helper_messages.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_workflow_routes.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_workflow_observations.sql").read_text())
