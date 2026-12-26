@@ -8549,3 +8549,9 @@ pub fn embed_batches(
 Give every new provider request its own attempt identity, including a caller-directed retry, a concurrent hedge, a fallback with rebuilt history, a compaction summary and each embedding batch. A gate turn schedules work. It does not authorize spending. Admit all applicable budgets atomically for that attempt before sending. On refusal, return its unused turn without sending. Keep the charges and unresolved exposure of earlier or concurrent calls. Reconcile a lost receipt under the original attempt identity before deciding whether to issue another request.
 
 The offline tests record each attempt at admission. The retry and embedding tests admit the first request and refuse the next. The hedge test holds the first budget check open until the second reaches admission. The fallback test checks the rebuilt request. The summary test checks that a denied compaction leaves the scripted response unused.
+
+## Reconcile cost after a takeover
+
+Compare provider records with accepted attempts by organization and attempt identity. A missing receipt leaves exposure unresolved. A reservation continues to hold its bound until settlement. Under reported spending, concurrent requests may both be accepted before either reports usage. Retain both actual charges even if their sum exceeds the budget. The new owner can reconcile a late receipt while a stale owner cannot write. Repeated delivery of the same evidence returns the first receipt.
+
+The storage check races sibling runs for one tree reservation and independent roots for one organization budget. It checks that a refused dispatch rolls back, a missing upper bound prevents reservation, and committed cost plus outstanding reservations account for the remaining capacity.
