@@ -38,7 +38,42 @@ DECLARE
  foreign_reader agent_reader_columns := ('blue','pat',ARRAY['review'],false);
  allowed uuid[] := ARRAY(SELECT pg_temp.id(n) FROM generate_series(99001,99005) n);
  method text;
+ trace jsonb;
+ ranked integer;
 BEGIN
+ -- Use the packaged statement itself, with the same array and ranking parameters.
+ EXECUTE $explain$EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF)
+:query
+$explain$ INTO trace USING pg_temp.id(99000), ARRAY[sales,review], allowed,
+     pg_temp.id(99009),'l2','simple'::regconfig,'policy','[1,0]'::vector;
+ SELECT sum((node->>'Actual Rows')::integer * (node->>'Actual Loops')::integer) INTO ranked
+ FROM jsonb_path_query(trace,'strict $.** ? (@."Node Type" == "CTE Scan" && @."CTE Name" == "permitted")') node;
+ PERFORM pg_temp.verify(ranked=1 AND (trace->0->'Plan'->>'Actual Rows')::integer=1,
+   'only the one authorized row reached the ranking input in the captured plan');
+ -- Reuse the connection and keep every candidate ID, including the other
+ -- tenant's ID, in the source set. Source filtering cannot hide a scope bug.
+ allowed := array_append(allowed,pg_temp.id(99007));
+ FOREACH method IN ARRAY ARRAY['text','cosine','l2','inner_product'] LOOP
+   PERFORM agent_use_organization('blue');
+   PERFORM pg_temp.verify((SELECT count(*)=1 AND bool_and(
+      reference=pg_temp.id(99007) AND convert_from(body,'UTF8')='foreign')
+      FROM pg_temp.search(method,ARRAY[foreign_reader],allowed)),
+      'blue sees only its own body for '||method);
+   PERFORM pg_temp.verify(NOT EXISTS(SELECT FROM pg_temp.search(method,ARRAY[sales,review],allowed)),
+      'red readers cannot search under blue scope for '||method);
+   PERFORM agent_use_organization('red');
+   PERFORM pg_temp.verify(NOT EXISTS(SELECT FROM pg_temp.search(method,ARRAY[foreign_reader],allowed)),
+      'blue reader cannot search under red scope for '||method);
+   PERFORM pg_temp.verify((SELECT count(*)=1 AND bool_and(reference=pg_temp.id(99001))
+      FROM pg_temp.search(method,ARRAY[sales,review],allowed)),
+      'red readers regain only their own result for '||method);
+ END LOOP;
+ -- A vector with the wrong dimensions would fail during distance evaluation.
+ -- Insert it only on a row the current reader pair cannot see.
+ INSERT INTO agent_content_bodies VALUES ('red',pg_temp.id(99008),'restricted');
+ INSERT INTO agent_memory_entries VALUES ('red',pg_temp.id(99000),pg_temp.id(99008),
+   'lee',false,ARRAY['sales'],false,'{}','policy','[1,0,0]',pg_temp.id(99009));
+ allowed := array_append(allowed,pg_temp.id(99008));
  FOREACH method IN ARRAY ARRAY['text','cosine','l2','inner_product'] LOOP
    PERFORM pg_temp.verify((SELECT count(*)=1 AND bool_and(
      reference=pg_temp.id(99001) AND origin->>'source'='99001' AND owner_id='lee'
