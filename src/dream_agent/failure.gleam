@@ -214,6 +214,10 @@ pub type ConfigFault {
   NonTextSkillTools
   /// A skill source lacks its opening metadata delimiter.
   MissingFrontmatter
+  /// A skill header uses malformed or unsupported mapping syntax.
+  InvalidSkillHeader
+  /// A skill header repeats a mapping key.
+  DuplicateSkillField
   /// A skill source lacks its closing metadata delimiter.
   UnclosedFrontmatter
   /// The decoded header has no name entry.

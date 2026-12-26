@@ -200,6 +200,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Decode simple skill headers with the optional YAML reader.
+
 - Serialize paused workflow migration with resume and retain prior receipts and review history.
 
 - Resume a PostgreSQL feed after a scoped cursor and verify diagnostic access again during live delivery.

@@ -10,6 +10,7 @@ import dream_agent/failure.{
   NonTextSkillName, NonTextSkillTools, SkillFolderMismatch, UnclosedFrontmatter,
 }
 import dream_agent/internal/provider/problem.{create_error}
+import dream_agent/internal/skill/frontmatter.{parse_fields}
 import dream_agent/outcome.{ConfigInvalid}
 import dream_agent/schema.{type Schema, build_schema, field, string_schema}
 import dream_agent/tool.{
@@ -287,6 +288,34 @@ pub fn validate_skill_lengths(
   use Nil <- try(check_description(metadata))
   use Nil <- try(check_compatibility(fields))
   Ok(metadata)
+}
+
+/// Decode a skill mapping without its delimiters. Supply this callback to
+/// the loader for simple YAML or provide your own for other syntax.
+/// Required field checks and tool authorization remain separate.
+///
+/// ### Decode a skill header <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_header.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/skill.{parse_frontmatter}
+/// import dream_errors.{type Error}
+/// import gleam/dict.{type Dict}
+/// import gleam/dynamic.{type Dynamic}
+///
+/// pub fn read_header(
+///   text: String,
+/// ) -> Result(Dict(String, Dynamic), Error(AgentError)) {
+///   parse_frontmatter(text)
+/// }
+/// ```
+pub fn parse_frontmatter(
+  text: String,
+) -> Result(Dict(String, Dynamic), Error(AgentError)) {
+  case parse_fields(text) {
+    Ok(fields) -> Ok(fields)
+    Error(fault) -> Error(create_error(ConfigInvalid(fault)))
+  }
 }
 
 /// Check the normalized name against an authorized folder basename.

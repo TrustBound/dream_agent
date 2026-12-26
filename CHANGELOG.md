@@ -14,6 +14,8 @@
 
 ### Added
 
+- Decode simple skill headers with the optional YAML reader.
+
 - Apply a validated workflow migration to the expected pause with its receipt links and review dispositions.
 
 - Resume a PostgreSQL feed after a scoped cursor and verify diagnostic access again during live delivery.
