@@ -130,6 +130,7 @@ import snippets/draw_agent.{draw_agent}
 import snippets/drive_agents.{drive_agents}
 import snippets/drive_research.{drive_research}
 import snippets/map_stage.{check_items}
+import snippets/mix_stages.{summarize}
 import snippets/order_form.{order_form}
 import snippets/parallel_stage.{
   advance_checks, close_checks, inspect_checks, parallel_checks,
@@ -5465,6 +5466,40 @@ pub fn tests() -> TestSuite {
       |> should
       |> be_equal(Error(problem(WorkflowChanged("1"))))
       |> or_fail_with("An old result cannot answer a reordered input")
+    }),
+    it("pass the mapped readings to one report writer in input order", fn() {
+      // Arrange
+      let writer =
+        agent(name: "report")
+        |> model(Model("example", "local", ModelOptions([])))
+        |> input(fn(values) { to_string(array(values, int)) })
+        |> create_binding(reference: create_agent_ref(max))
+      let codec =
+        Definition(
+          DefinitionVersion("report-v1"),
+          Codec(array(_, int), decode_list(decode_int)),
+          definition().output,
+        )
+      let root = summarize(count_agent(), measure(), writer, codec)
+      let state = create_state(root, input: ["a", "four"], reference: "local")
+      let reply = fn(index, value) {
+        BranchAnswer(
+          index,
+          create_agent_ref(namespace_oid),
+          measure().version,
+          Ok(int(value)),
+        )
+      }
+      // Act
+      let assert Ok(after) = submit_checks(state, [reply(0, 1), reply(1, 4)])
+      let assert Ok(NeedStage(request)) = get_plan(after)
+      let work = get_request_input(request)
+      let actual = #(work.key, to_string(work.input))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#("2", "[1,4]"))
+      |> or_fail_with("Expected one ordered list for the report writer")
     }),
     it("decode one result per input with the worker output type", fn() {
       // Arrange
