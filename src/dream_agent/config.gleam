@@ -4,8 +4,8 @@
 import dream_access.{type AgentRef, type ReviewPolicyRef}
 import dream_agent/agent.{
   type Agent, type AgentBinding, add_link, get_agent, get_agent_ref,
-  get_compactions, get_name as get_agent_name, get_path, get_structure,
-  get_subscriptions, get_tools, require_choices, validate_agent,
+  get_compactions, get_name as get_agent_name, get_path, get_sponsor_loader,
+  get_structure, get_subscriptions, get_tools, require_choices, validate_agent,
 }
 import dream_agent/compaction.{validate_compactions}
 import dream_agent/error.{type AgentError}
@@ -14,6 +14,7 @@ import dream_agent/failure.{
   InvalidAgentCapacity, InvalidMessageCount, InvalidTreeDepth,
 }
 import dream_agent/identity.{type DefinitionVersion}
+import dream_agent/internal/agent/authority.{type SponsorLoader}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/stages.{
   type DispatchInput, type Receipt, type Selected, type Target, Child,
@@ -195,6 +196,7 @@ type Candidate(services) {
 type Entry(services) {
   Entry(
     subscriptions: List(MessageSource),
+    sponsors: Option(SponsorLoader(services)),
     deliver: fn(Publication) -> Result(StoredInput, Error(AgentError)),
     contract: LocalContract,
     tools: List(Tool(services)),
@@ -1052,6 +1054,16 @@ pub fn find_tools(
   Ok(entry.tools)
 }
 
+/// Select authority from the pinned registration, never from request data.
+@internal
+pub fn find_sponsor_loader(
+  pin: Pin,
+  registry: Registry(services),
+) -> Result(Option(SponsorLoader(services)), Error(AgentError)) {
+  use entry <- try(find_entry(pin, registry))
+  Ok(entry.sponsors)
+}
+
 /// Store the typed input separately from the agent's model-facing description.
 /// Use the trusted registration selected for the run.
 ///
@@ -1653,6 +1665,7 @@ fn create_entry(
   let codecs = filter_map(sources, find_named_codec)
   Entry(
     map(sources, get_message_source),
+    get_sponsor_loader(get_agent(binding)),
     fn(publication) {
       serialize_message(publication, codecs, binding, definition)
     },

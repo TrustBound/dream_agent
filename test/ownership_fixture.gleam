@@ -80,6 +80,7 @@ fn commands(
     observed,
     registry,
     None,
+    None,
     fn(_, _, _) { panic as "Unexpected recording" },
     fn(_, _, _) { panic as "Unexpected receipt" },
     fn(_, _, _) { panic as "Unexpected inheritance" },

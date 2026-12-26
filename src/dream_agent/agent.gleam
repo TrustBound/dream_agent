@@ -1,6 +1,6 @@
 //// A pure agent definition can be created without a caller or runtime.
 
-import dream_access.{type AgentRef}
+import dream_access.{type AgentRef, type Principal}
 import dream_agent/compaction.{type Compaction, validate_compactions}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
@@ -10,6 +10,7 @@ import dream_agent/guardrail.{
   type Content, type Guardrail, type Verdict, InputGuardrail, InputText,
   OutputGuardrail, OutputText, Pass, Trip,
 }
+import dream_agent/internal/agent/authority.{type SponsorLoader, SponsorLoader}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/diagram.{structure_to_mermaid}
 import dream_agent/internal/agent/stages.{
@@ -47,6 +48,7 @@ pub opaque type Agent(services, input, output) {
     describe: Option(fn(input) -> String),
     reader: Option(Reader(output)),
     path: Path(input, output),
+    sponsors: Option(SponsorLoader(services)),
   )
 }
 
@@ -105,7 +107,42 @@ pub opaque type AgentBinding(services, input, output) {
 /// }
 /// ```
 pub fn agent(name name: String) -> Agent(services, input, input) {
-  Agent(name, None, [], [], [], [], [], None, None, Initial(identity, []))
+  Agent(name, None, [], [], [], [], [], None, None, Initial(identity, []), None)
+}
+
+/// Use the agent's registered identity on managed starts. Resolve current
+/// sponsors in the target organization on each new start. Their roles never
+/// become permissions of the agent. Building the definition performs no IO.
+///
+/// ### Select an independent identity <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/independent_agent.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Principal}
+/// import dream_agent/agent.{type Agent, set_self_authority}
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn independent_agent(
+///   definition: Agent(services, input, output),
+///   load_members: fn(String, services) ->
+///     Result(List(Principal), Error(AgentError)),
+/// ) -> Agent(services, input, output) {
+///   definition |> set_self_authority(sponsors: load_members)
+/// }
+/// ```
+pub fn set_self_authority(
+  agent: Agent(services, input, output),
+  sponsors sponsors: fn(String, services) ->
+    Result(List(Principal), Error(AgentError)),
+) -> Agent(services, input, output) {
+  Agent(..agent, sponsors: Some(SponsorLoader(sponsors)))
+}
+
+@internal
+pub fn get_sponsor_loader(
+  agent: Agent(services, input, output),
+) -> Option(SponsorLoader(services)) {
+  agent.sponsors
 }
 
 /// Add a model-input transformation. The driver applies these rules in order.

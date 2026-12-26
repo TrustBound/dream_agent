@@ -91,6 +91,15 @@ def check_parallel_forms(copy):
                       ["Type mismatch", "Int", "Nil"], imports)
 
 
+def check_sponsorship(copy):
+    expect_type_error(copy, "an independent identity without a sponsor loader",
+                      "agent.set_self_authority(definition)",
+                      ["Incorrect arity", "sponsors"])
+    expect_type_error(copy, "using a role name as a sponsor",
+                      'agent.set_self_authority(definition, sponsors: fn(_, _) { Ok(["admin"]) })',
+                      ["Type mismatch", "Principal", "String"])
+
+
 def check_schedule_forms(copy):
     imports = (
         "import dream_agent/config.{add_schedule, create_config}\n"
@@ -139,6 +148,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         copy = Path(directory) / package
         shutil.copytree(".", copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        check_sponsorship(copy)
         check_schedule_forms(copy)
         check_vote_forms(copy)
         check_map_forms(copy)
