@@ -44,6 +44,7 @@ CREATE FUNCTION pg_temp.late_task(server integer, feed integer DEFAULT 94005) RE
       pg_temp.id(94021),pg_temp.id(94022),'2026-12-27 01:03:00+00',pg_temp.id(94014),pg_temp.id(94015)),
     pg_temp.id(feed))
 $$;
+CREATE TEMP TABLE before_receipt ON COMMIT DROP AS SELECT pg_temp.execution_state(pg_temp.id(94000)) AS snapshot;
 SELECT pg_temp.reject('SELECT pg_temp.late_task(94099)','55000');
 SELECT pg_temp.late_task(94023);
 SELECT pg_temp.late_task(94023);
@@ -55,6 +56,8 @@ SELECT pg_temp.verify((SELECT status='finished' AND outcome->>'status'='cancelle
   (SELECT count(*)=1 AND bool_and(visibility='diagnostic') FROM agent_feed_entries
     WHERE run_id=pg_temp.id(94000) AND event='tool.evidence'),
   'late success publishes evidence once without restarting or issuing another tool call');
+SELECT pg_temp.check_late(pg_temp.id(94000),snapshot,pg_temp.id(94042),pg_temp.id(94020)) FROM before_receipt;
+\echo Verified mcp_tasks evidence without changing the run tree or wake queue
 COMMIT;
 RESET ROLE;
 \echo Verified task handle recovery, original timer, cancellation and one late result without restart
