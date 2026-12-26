@@ -12,6 +12,8 @@
 
 ### Added
 
+- Pair original input with checked model output for a typed, replayable update stage.
+
 - Preserve typed check refusals and skip downstream stages on both first execution and replay.
 
 - Register a typed embedding adapter or offline fixture and restore vector order by input position.

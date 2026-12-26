@@ -5,7 +5,7 @@ import dream_access.{type AgentRef}
 
 import dream_agent/agent.{
   type Agent, type ModelDefinition, format_input, get_path, parse_output,
-  validate_agent, validate_content,
+  set_update_input, validate_agent, validate_content,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
@@ -1008,6 +1008,7 @@ fn build_model_state(
   case create_initial_work(agent, value) {
     Error(reason) -> Unprepared(reason)
     Ok(work) -> {
+      let agent = set_update_input(agent, value)
       let channels = get_model_topics(agent)
       // Only the local state stores the framework callback for typed output.
       Pending(
