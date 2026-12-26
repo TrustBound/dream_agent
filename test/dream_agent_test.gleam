@@ -88,6 +88,7 @@ import dream_agent/skill_test
 import dream_agent/stdio_test
 import dream_agent/store/files_test
 import dream_agent/store/in_memory_test
+import dream_agent/store/postgres_test
 import dream_agent/subagent_test
 import dream_agent/summary_test
 import dream_agent/suspension_test
@@ -180,6 +181,7 @@ pub fn main() {
     mode_test.tests(),
     migration_test.tests(),
     in_memory_test.tests(),
+    postgres_test.tests(),
     mock_model_test.tests(),
     money_test.tests(),
     question_test.tests(),
