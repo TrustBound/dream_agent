@@ -12,6 +12,8 @@
 
 ### Added
 
+- Recover a decision on the complete rejected draft history with `run_review_decision`.
+
 - Compile the eight workflow type checks in a separate consumer during the package checks.
 
 - Resume modern MCP tool requests from correlated form and URL decisions with a durable dispatch claim.

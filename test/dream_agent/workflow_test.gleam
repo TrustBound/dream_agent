@@ -14,6 +14,7 @@ import dream_agent/config.{
   add_agent, add_historical_agent, add_provider, add_stage, create_config,
   find_active_pin, restore_state, validate_config,
 }
+import dream_agent/decision.{Decision, DecisionVersion}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
@@ -31,15 +32,15 @@ import dream_agent/identity.{
   type RunId, DecisionId, DefinitionVersion, RunId, RunVersion, SessionId,
 }
 import dream_agent/limit.{
-  CountExecuting, RequestCap, ResolvedControls, Shape, create_budget,
+  CountExecuting, RequestCap, ResolvedControls, RoundLimit, Shape, create_budget,
 }
 import dream_agent/message.{type ToolResult, ResultText, Succeeded, ToolResult}
 import dream_agent/mock_model.{create_text_reply}
 import dream_agent/outcome.{
   Automatic, Cancelled, ConfigInvalid, DefinitionUnavailable,
   Finished as Terminal, GuardrailRejected, IncompatibleAnswer, InvalidStepReply,
-  OwnershipLost, RunChanged, Running, StoredOutputInvalid, WaitingForDecision,
-  WaitingForTimer, WorkflowFailed, WrongBranch, WrongStep,
+  OwnershipLost, RunChanged, Running, StoppedAtLimit, StoredOutputInvalid,
+  WaitingForDecision, WaitingForTimer, WorkflowFailed, WrongBranch, WrongStep,
 }
 import dream_agent/provider.{Model, ModelOptions}
 import dream_agent/question.{
@@ -66,16 +67,18 @@ import dream_agent/workflow.{
   type Progress, type Report, type ReviewRecord, type ReviewRound, type Snapshot,
   type StepFact, type StepJournal, type StepKey, type StepPlan,
   type StepSnapshot, type ToolAction, type Work, type Workflow, type Writer,
-  AcceptedDraft, AllRequired, Assigned, AtLeast, AwaitingRevision, Ballot, Begin,
-  BestEffort, BranchReport, Continue, Delay, DraftAccepted, FeedbackJournal,
-  FeedbackPending, FeedbackReceipt, GroupStop, InvokeTool, ObservedRandom,
-  ObservedTime, Parallel, Partial, PartialSuccess, Plan, QuestionAnswered,
-  QuestionFor, QuestionOpen, ReadRandom, ReadTime, Recorded, Report,
-  RequiredComplete, RequiredFailed, RequiredPending, ReturnFeedback,
-  ReviewBoundary, ReviewRecord, ReviewRound, Reviewing, Revising, Revision,
-  RevisionAccepted, Routed, Runner, Single, Snapshot, Stage, Started, StepDone,
-  StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot, TimerDue,
-  TimerElapsed, ToolAction, ToolEntry, Unstarted, Voters, Workflow, Writer,
+  AcceptDraft, AcceptedDraft, AllRequired, Assigned, AtLeast, AwaitingRevision,
+  Ballot, Begin, BestEffort, BranchReport, Continue, Delay, DraftAccepted,
+  DraftSelected, FeedbackJournal, FeedbackPending, FeedbackReceipt,
+  FeedbackRequested, GroupStop, InvokeTool, ObservedRandom, ObservedTime,
+  Parallel, Partial, PartialSuccess, Plan, QuestionAnswered, QuestionFor,
+  QuestionOpen, ReadRandom, ReadTime, Recorded, Report, RequiredComplete,
+  RequiredFailed, RequiredPending, ReturnFeedback, ReviewBoundary, ReviewJournal,
+  ReviewRecord, ReviewReply, ReviewRequest, ReviewRound, ReviewSnapshot,
+  ReviewStopped, Reviewing, Revising, Revision, RevisionAccepted, Routed, Runner,
+  SendFeedback, Single, Snapshot, Stage, Started, StepDone, StepJournal, StepKey,
+  StepPaused, StepPlan, StepSnapshot, StopReview, TimerDue, TimerElapsed,
+  ToolAction, ToolEntry, Unstarted, Voters, Workflow, Writer,
   create_revision_stage, invocation_to_key, run_review_step, run_revision_stage,
   run_step, run_workflow, workflow,
 }
@@ -119,6 +122,7 @@ import snippets/registered.{text_definition}
 import snippets/registered_workflow.{register_report, run_report}
 import snippets/required_research.{required_research}
 import snippets/research_reports.{research_reports}
+import snippets/review_decision.{decide_draft}
 import snippets/review_delivery.{review_delivery}
 import snippets/review_history.{review_history}
 import snippets/review_round.{review_round}
@@ -162,6 +166,392 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it(
+      "open the exact rejected history for the configured reviewer and recover its pending decision",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let journal =
+          ReviewJournal(fn(owner, request) {
+            send(events, #(owner, request))
+            Ok(open_review())
+          })
+        let boundary = ReviewBoundary(rejected_history())
+        let waiting = Ok(StepPaused(WaitingForDecision(DecisionId(max))))
+        let expected = #(parent(), review_request())
+        // Act
+        let actual = #(
+          read_boundary(boundary, journal),
+          read_boundary(boundary, journal),
+          receive_forever(events),
+          receive_forever(events),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(waiting, waiting, expected, expected))
+        |> or_fail_with(
+          "Expected to open the exact rejected history for the configured reviewer and recover its pending decision",
+        )
+      },
+    ),
+    it("choose the original draft even after a later rewrite", fn() {
+      // Arrange
+      let saved = with_review_reply(Available(AcceptDraft(1)))
+      let expected = Ok(StepDone(DraftSelected(1, "draft")))
+      // Act
+      let actual = #(open_boundary(saved), open_boundary(saved))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(expected, expected))
+      |> or_fail_with(
+        "Expected to choose the original draft even after a later rewrite",
+      )
+    }),
+    it("choose the most recent draft by its displayed position", fn() {
+      // Arrange
+      let saved = with_review_reply(Available(AcceptDraft(2)))
+      let expected = Ok(StepDone(DraftSelected(2, "revised draft")))
+      // Act
+      let actual = #(open_boundary(saved), open_boundary(saved))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(expected, expected))
+      |> or_fail_with(
+        "Expected to choose the most recent draft by its displayed position",
+      )
+    }),
+    it(
+      "replay the one authorized feedback request without starting a writer",
+      fn() {
+        // Arrange
+        let saved = with_review_reply(Available(SendFeedback))
+        let expected =
+          Ok(StepDone(FeedbackRequested(later_record("more evidence").round)))
+        // Act
+        let actual = #(open_boundary(saved), open_boundary(saved))
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(expected, expected))
+        |> or_fail_with(
+          "Expected to replay the one authorized feedback request without starting a writer",
+        )
+      },
+    ),
+    it("stop at the committed review count", fn() {
+      // Arrange
+      let saved = with_review_reply(Available(StopReview))
+      let expected = Ok(StepDone(ReviewStopped(StoppedAtLimit(RoundLimit(2)))))
+      // Act
+      let actual = #(open_boundary(saved), open_boundary(saved))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(expected, expected))
+      |> or_fail_with("Expected to stop at the committed review count")
+    }),
+    it("reject a nonexistent position before the first draft", fn() {
+      // Arrange
+      let saved = with_review_reply(Available(AcceptDraft(0)))
+      let expected = changed_boundary()
+      // Act
+      let actual = #(open_boundary(saved), open_boundary(saved))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(expected, expected))
+      |> or_fail_with(
+        "Expected to reject a nonexistent position before the first draft",
+      )
+    }),
+    it("reject a selection beyond the reviewed history", fn() {
+      // Arrange
+      let saved = with_review_reply(Available(AcceptDraft(3)))
+      let expected = changed_boundary()
+      // Act
+      let actual = #(open_boundary(saved), open_boundary(saved))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(expected, expected))
+      |> or_fail_with(
+        "Expected to reject a selection beyond the reviewed history",
+      )
+    }),
+    it("refuse a reply from a different version", fn() {
+      // Arrange
+      let saved = open_review()
+      let reply =
+        ReviewReply(
+          saved.decision.id,
+          DecisionVersion(max),
+          Available(StopReview),
+        )
+      // Act
+      let actual = open_boundary(ReviewSnapshot(..saved, reply: Some(reply)))
+      // Assert
+      actual
+      |> should
+      |> be_equal(changed_boundary())
+      |> or_fail_with("Expected to refuse a reply from a different version")
+    }),
+    it("refuse an answer taken from another decision", fn() {
+      // Arrange
+      let saved = open_review()
+      let reply =
+        ReviewReply(
+          DecisionId(nil),
+          saved.decision.version,
+          Available(SendFeedback),
+        )
+      // Act
+      let actual = open_boundary(ReviewSnapshot(..saved, reply: Some(reply)))
+      // Assert
+      actual
+      |> should
+      |> be_equal(changed_boundary())
+      |> or_fail_with(
+        "Expected to refuse an answer taken from another decision",
+      )
+    }),
+    it("keep an erased decision closed", fn() {
+      // Arrange
+      let saved = open_review()
+      let decision = Decision(..saved.decision, details: Removed)
+      // Act
+      let actual = open_boundary(ReviewSnapshot(..saved, decision:))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowResultMissing(decision_step().key))))
+      |> or_fail_with("Expected to keep an erased decision closed")
+    }),
+    it("refuse a removed answer without reopening the original question", fn() {
+      // Arrange
+      let saved = with_review_reply(Removed)
+      // Act
+      let actual = open_boundary(saved)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowResultMissing(decision_step().key))))
+      |> or_fail_with(
+        "Expected to refuse a removed answer without reopening the original question",
+      )
+    }),
+    it("refuse the old history after permission changes", fn() {
+      // Arrange
+      let saved = with_review_reply(Available(AcceptDraft(1)))
+      // Act
+      let actual = open_boundary(ReviewSnapshot(..saved, access: AccessDenied))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem(WorkflowUnavailable(decision_step().key, AccessDenied))),
+      )
+      |> or_fail_with(
+        "Expected to refuse the old history after permission changes",
+      )
+    }),
+    it(
+      "preserve a journal error without inferring that the question is missing",
+      fn() {
+        // Arrange
+        let journal = ReviewJournal(fn(_, _) { Error(failure()) })
+        // Act
+        let actual = read_boundary(ReviewBoundary(rejected_history()), journal)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(failure()))
+        |> or_fail_with(
+          "Expected to preserve a journal error without inferring that the question is missing",
+        )
+      },
+    ),
+    it("refuse a substituted first draft on recovery", fn() {
+      // Arrange
+      let saved = with_review_reply(Available(AcceptDraft(1)))
+      let first = committed_review()
+      let changed =
+        ReviewRecord(..first, round: ReviewRound(..first.round, draft: "other"))
+      let decision =
+        Decision(
+          ..saved.decision,
+          details: Available(
+            ReviewRequest(..review_request(), history: [
+              changed,
+              later_record("more evidence"),
+            ]),
+          ),
+        )
+      // Act
+      let actual = open_boundary(ReviewSnapshot(..saved, decision:))
+      // Assert
+      actual
+      |> should
+      |> be_equal(changed_boundary())
+      |> or_fail_with(
+        "Expected to refuse a substituted first draft on recovery",
+      )
+    }),
+    it("refuse a changed reviewer rule on recovery", fn() {
+      // Arrange
+      let saved = with_review_reply(Available(AcceptDraft(1)))
+      let decision =
+        Decision(
+          ..saved.decision,
+          details: Available(
+            ReviewRequest(..review_request(), answered_by: anyone()),
+          ),
+        )
+      // Act
+      let actual = open_boundary(ReviewSnapshot(..saved, decision:))
+      // Assert
+      actual
+      |> should
+      |> be_equal(changed_boundary())
+      |> or_fail_with("Expected to refuse a changed reviewer rule on recovery")
+    }),
+    it("refuse a different organization on recovery", fn() {
+      // Arrange
+      let saved = with_review_reply(Available(AcceptDraft(1)))
+      let decision = Decision(..saved.decision, organization: "elsewhere")
+      // Act
+      let actual = open_boundary(ReviewSnapshot(..saved, decision:))
+      // Assert
+      actual
+      |> should
+      |> be_equal(changed_boundary())
+      |> or_fail_with("Expected to refuse a different organization on recovery")
+    }),
+    it("reject an empty review journal before opening a decision", fn() {
+      // Arrange
+      let result = ReviewBoundary([])
+      let journal = ReviewJournal(fn(_, _) { Error(failure()) })
+      // Act
+      let actual = read_boundary(result, journal)
+      // Assert
+      actual
+      |> should
+      |> be_equal(changed_boundary())
+      |> or_fail_with(
+        "Expected to reject an empty review journal before opening a decision",
+      )
+    }),
+    it(
+      "reject a stage that already accepted a draft before opening a decision",
+      fn() {
+        // Arrange
+        let result = RevisionAccepted("draft", rejected_history())
+        let journal = ReviewJournal(fn(_, _) { Error(failure()) })
+        // Act
+        let actual = read_boundary(result, journal)
+        // Assert
+        actual
+        |> should
+        |> be_equal(changed_boundary())
+        |> or_fail_with(
+          "Expected to reject a stage that already accepted a draft before opening a decision",
+        )
+      },
+    ),
+    it(
+      "reject a history missing the last rejection before opening a decision",
+      fn() {
+        // Arrange
+        let result =
+          ReviewBoundary([ReviewRecord(..committed_review(), receipt: None)])
+        let journal = ReviewJournal(fn(_, _) { Error(failure()) })
+        // Act
+        let actual = read_boundary(result, journal)
+        // Assert
+        actual
+        |> should
+        |> be_equal(changed_boundary())
+        |> or_fail_with(
+          "Expected to reject a history missing the last rejection before opening a decision",
+        )
+      },
+    ),
+    it(
+      "reject a positive verdict hidden behind a rejection before opening a decision",
+      fn() {
+        // Arrange
+        let last = later_record("more evidence")
+        let result =
+          ReviewBoundary([
+            committed_review(),
+            ReviewRecord(
+              ..last,
+              round: ReviewRound(..last.round, verdict: "answer"),
+            ),
+          ])
+        let journal = ReviewJournal(fn(_, _) { Error(failure()) })
+        // Act
+        let actual = read_boundary(result, journal)
+        // Assert
+        actual
+        |> should
+        |> be_equal(changed_boundary())
+        |> or_fail_with(
+          "Expected to reject a positive verdict hidden behind a rejection before opening a decision",
+        )
+      },
+    ),
+    it("reject a different final key before opening a decision", fn() {
+      // Arrange
+      let last = later_record("more evidence")
+      let result =
+        ReviewBoundary([
+          committed_review(),
+          ReviewRecord(
+            ..last,
+            round: ReviewRound(..last.round, step: step("another")),
+          ),
+        ])
+      let journal = ReviewJournal(fn(_, _) { Error(failure()) })
+      // Act
+      let actual = read_boundary(result, journal)
+      // Assert
+      actual
+      |> should
+      |> be_equal(changed_boundary())
+      |> or_fail_with(
+        "Expected to reject a different final key before opening a decision",
+      )
+    }),
+    it("reject already admitted final feedback before opening a decision", fn() {
+      // Arrange
+      let last = later_record("more evidence")
+      let result =
+        ReviewBoundary([
+          committed_review(),
+          ReviewRecord(
+            ..last,
+            receipt: Some(
+              FeedbackReceipt(
+                ..saved_feedback(last.round),
+                accepted_position: 3,
+              ),
+            ),
+          ),
+        ])
+      let journal = ReviewJournal(fn(_, _) { Error(failure()) })
+      // Act
+      let actual = read_boundary(result, journal)
+      // Assert
+      actual
+      |> should
+      |> be_equal(changed_boundary())
+      |> or_fail_with(
+        "Expected to reject already admitted final feedback before opening a decision",
+      )
+    }),
     it("reject a zero review count before loading any draft", fn() {
       // Arrange
       let flow = replay(snapshot(single(), []))
@@ -8231,4 +8621,79 @@ fn review_report(key) {
     "review/round-2" -> Ok(report(RunId(namespace_url), "answer"))
     _ -> panic as "Unexpected review dispatch"
   }
+}
+
+fn rejected_history() {
+  [committed_review(), later_record("more evidence")]
+}
+
+fn decision_step() {
+  step("review/round-2/decision")
+}
+
+fn review_request() {
+  ReviewRequest(
+    decision_step(),
+    child_pin(),
+    role("editor"),
+    rejected_history(),
+  )
+}
+
+fn open_review() {
+  let key = decision_step()
+  let pin = key.workflow
+  ReviewSnapshot(
+    Authorized(WorkflowInvocation(pin.agent, pin.version, key.key)),
+    Decision(
+      DecisionId(max),
+      DecisionVersion(nil),
+      "studio",
+      None,
+      None,
+      Available(review_request()),
+    ),
+    None,
+  )
+}
+
+fn with_review_reply(answer) {
+  let pending = open_review()
+  ReviewSnapshot(
+    ..pending,
+    reply: Some(ReviewReply(
+      pending.decision.id,
+      pending.decision.version,
+      answer,
+    )),
+  )
+}
+
+fn read_boundary(result, journal) {
+  let branch = Branch(binding(), definition())
+  let assert Ok(stage) =
+    create_revision_stage(
+      branch,
+      reviewer: branch,
+      accepted: is_accepted,
+      rounds: 2,
+    )
+  decide_draft(
+    replay(snapshot(single(), [])),
+    stage,
+    result,
+    role("editor"),
+    journal,
+  )
+}
+
+fn open_boundary(saved) {
+  read_boundary(
+    ReviewBoundary(rejected_history()),
+    ReviewJournal(fn(_, _) { Ok(saved) }),
+  )
+}
+
+fn changed_boundary() {
+  Error(problem(WorkflowChanged(decision_step().key)))
 }

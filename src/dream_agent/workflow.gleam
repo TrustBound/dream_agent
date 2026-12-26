@@ -16,6 +16,7 @@ import dream_agent/config.{
   deserialize_input, deserialize_output, parse_output, require_contract,
   require_definition, serialize_input,
 }
+import dream_agent/decision.{type Decision, type DecisionVersion}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
@@ -35,11 +36,12 @@ import dream_agent/internal/agent/stages.{
 }
 import dream_agent/internal/provider/problem.{create_error}
 
+import dream_agent/limit.{RoundLimit}
 import dream_agent/message.{type ToolResult}
 import dream_agent/outcome.{
-  type Wait, ConfigInvalid, DefinitionUnavailable, IncompatibleAnswer,
-  InvalidStepReply, RunChanged, Running, WaitingForDecision, WaitingForTimer,
-  WorkflowFailed, WrongStep,
+  type Outcome, type Wait, ConfigInvalid, DefinitionUnavailable,
+  IncompatibleAnswer, InvalidStepReply, RunChanged, Running, StoppedAtLimit,
+  WaitingForDecision, WaitingForTimer, WorkflowFailed, WrongStep,
 }
 import dream_agent/question.{
   type Answer, type Question, FormQuestion, build_question_request,
@@ -63,8 +65,8 @@ import gleam/dict.{type Dict, delete, fold, from_list, get, size, upsert}
 import gleam/int.{to_string as int_to_string}
 import gleam/json.{type Json, int, null, preprocessed_array, string, to_string}
 import gleam/list.{
-  filter_map, first, index_map, length, map, repeat, reverse, strict_zip, take,
-  try_fold, try_map,
+  drop, filter_map, first, index_map, length, map, repeat, reverse, strict_zip,
+  take, try_fold, try_map,
 }
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error, try}
@@ -309,6 +311,68 @@ pub type RevisionResult(draft, verdict) {
   RevisionAccepted(draft: draft, history: List(ReviewRecord(draft, verdict)))
   /// The final verdict rejected the draft. Leave the next decision to the harness.
   ReviewBoundary(history: List(ReviewRecord(draft, verdict)))
+}
+
+/// The removable request for a person to review the rejected drafts.
+pub type ReviewRequest(draft, verdict) {
+  /// Pin the automated reviewer separately from the human assignment.
+  ReviewRequest(
+    step: StepKey,
+    reviewer: Pin,
+    answered_by: Matcher,
+    history: List(ReviewRecord(draft, verdict)),
+  )
+}
+
+/// An answer to the exact request shown to an authorized person.
+pub type ReviewAnswer {
+  /// Use the draft's original one-based position.
+  AcceptDraft(number: Int)
+  /// Send the final rejected verdict back to its writer for another review.
+  SendFeedback
+  /// End the run at the original review limit.
+  StopReview
+}
+
+/// Preserve the decision and the version at which the answer was committed.
+pub type ReviewReply {
+  /// A missing body does not reopen an answered decision.
+  ReviewReply(
+    id: DecisionId,
+    version: DecisionVersion,
+    answer: Content(ReviewAnswer),
+  )
+}
+
+/// A private read of the durable question, after checking current authority.
+pub type ReviewSnapshot(draft, verdict) {
+  /// Only an open question has no reply. Fail closed on cancellation.
+  ReviewSnapshot(
+    access: Access,
+    decision: Decision(Content(ReviewRequest(draft, verdict))),
+    reply: Option(ReviewReply),
+  )
+}
+
+/// The trusted adapter locks the current parent, verifies every round
+/// against its source and opens or reads the same keyed decision atomically.
+pub type ReviewJournal(draft, verdict) {
+  /// Check access to the whole request on each call. Use the decision queue
+  /// to validate the selected answer and current reviewer at commit time.
+  ReviewJournal(
+    open_or_load: fn(Parent, ReviewRequest(draft, verdict)) ->
+      Result(ReviewSnapshot(draft, verdict), Error(AgentError)),
+  )
+}
+
+/// The committed choice. Replaying a choice does not repeat an effect.
+pub type ReviewResolution(draft, verdict) {
+  /// Continue with the exact draft shown at this position.
+  DraftSelected(number: Int, draft: draft)
+  /// Reconcile this round's feedback key before returning it to the writer.
+  FeedbackRequested(round: ReviewRound(draft, verdict))
+  /// Use this terminal outcome when committing the run.
+  ReviewStopped(outcome: Outcome)
 }
 
 type ReviewDriver(services, draft, verdict) {
@@ -2094,6 +2158,68 @@ pub fn run_revision_stage(
   run_round(driver, RoundState(1, original, None, []))
 }
 
+/// Open or recover a decision only for the last rejection of a checked
+/// stage. Supply its original review key. The harness rechecks authority
+/// before showing any draft or applying a selection. A feedback request
+/// identifies the exact verdict to admit once through the original key.
+///
+/// ### Recover a private review decision <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/review_decision.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type Matcher}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{
+///   type ReviewJournal, type ReviewResolution, type RevisionResult,
+///   type RevisionStage, type StepResult, type Workflow, run_review_decision,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn decide_draft(
+///   flow: Workflow(services),
+///   stage: RevisionStage(services, draft, verdict),
+///   boundary: RevisionResult(draft, verdict),
+///   reviewer: Matcher,
+///   journal: ReviewJournal(draft, verdict),
+/// ) -> Result(StepResult(ReviewResolution(draft, verdict)), Error(AgentError)) {
+///   run_review_decision(
+///     flow,
+///     stage,
+///     boundary:,
+///     review_key: "review",
+///     answered_by: reviewer,
+///     journal:,
+///   )
+/// }
+/// ```
+pub fn run_review_decision(
+  flow: Workflow(services),
+  stage: RevisionStage(services, draft, verdict),
+  boundary result: RevisionResult(draft, verdict),
+  review_key key: String,
+  answered_by reviewer: Matcher,
+  journal journal: ReviewJournal(draft, verdict),
+) -> Result(StepResult(ReviewResolution(draft, verdict)), Error(AgentError)) {
+  let run = flow.parent.run
+  let last = get_round_key(key, stage.rounds)
+  let step = StepKey(run.organization, run.id, run.pin, last <> "/decision")
+  use writer <- try(require_target(stage.writer, flow.registry))
+  use pin <- try(require_target(stage.reviewer, flow.registry))
+  use #(history, final) <- try(require_boundary(
+    result,
+    stage,
+    step,
+    writer,
+    key,
+  ))
+  let request = ReviewRequest(step, pin, reviewer, history)
+  use snapshot <- try(journal.open_or_load(flow.parent, request))
+  use answer <- try(load_review_answer(request, snapshot))
+  case answer {
+    None -> Ok(StepPaused(WaitingForDecision(snapshot.decision.id)))
+    Some(choice) -> apply_review_answer(request, final, choice, stage.rounds)
+  }
+}
+
 /// Run or recover one named review. Use a distinct journal key per round.
 /// The loader verifies the writer, session and draft against the original
 /// stage under current permissions. Supply the deterministic acceptance
@@ -3540,6 +3666,165 @@ fn run_round(
   case state.number == driver.stage.rounds {
     True -> get_last_review(cursor.progress, record, state.reversed)
     False -> handle_review(driver, state, record, cursor)
+  }
+}
+
+fn require_boundary(
+  result: RevisionResult(draft, verdict),
+  stage: RevisionStage(services, draft, verdict),
+  step: StepKey,
+  writer: Pin,
+  key: String,
+) -> Result(
+  #(List(ReviewRecord(draft, verdict)), ReviewRound(draft, verdict)),
+  Error(AgentError),
+) {
+  use #(history, progress) <- try(get_boundary_progress(result, step))
+  use Nil <- try(validate_rejections(
+    history,
+    step,
+    writer,
+    key,
+    stage.accepted,
+    1,
+  ))
+  case progress, length(history) == stage.rounds {
+    FeedbackPending(round), True -> Ok(#(history, round))
+    _, _ -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn get_boundary_progress(
+  result: RevisionResult(draft, verdict),
+  step: StepKey,
+) -> Result(
+  #(List(ReviewRecord(draft, verdict)), ReviewProgress(draft, verdict)),
+  Error(AgentError),
+) {
+  case result {
+    ReviewBoundary([first, ..rest] as history) -> {
+      use progress <- try(get_review_progress(first, rest))
+      Ok(#(history, progress))
+    }
+    _ -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn validate_rejections(
+  history: List(ReviewRecord(draft, verdict)),
+  step: StepKey,
+  writer: Pin,
+  key: String,
+  accepted: fn(verdict) -> Bool,
+  number: Int,
+) -> Result(Nil, Error(AgentError)) {
+  case history {
+    [] -> Ok(Nil)
+    [record, ..rest] -> {
+      let expected = StepKey(..step, key: get_round_key(key, number))
+      use Nil <- try(validate_rejection(
+        record.round,
+        expected,
+        writer,
+        accepted,
+        step,
+      ))
+      validate_rejections(rest, step, writer, key, accepted, number + 1)
+    }
+  }
+}
+
+fn validate_rejection(
+  round: ReviewRound(draft, verdict),
+  expected: StepKey,
+  writer: Pin,
+  accepted: fn(verdict) -> Bool,
+  step: StepKey,
+) -> Result(Nil, Error(AgentError)) {
+  case
+    round.step == expected,
+    round.writer.pin == writer,
+    accepted(round.verdict)
+  {
+    True, True, False -> Ok(Nil)
+    _, _, _ -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn load_review_answer(
+  request: ReviewRequest(draft, verdict),
+  snapshot: ReviewSnapshot(draft, verdict),
+) -> Result(Option(ReviewAnswer), Error(AgentError)) {
+  let step = request.step
+  let saved = snapshot.decision
+  use Nil <- try(require_observation(
+    step,
+    create_named_binding(step),
+    snapshot.access,
+  ))
+  use Nil <- try(validate_review_request(request, saved))
+  get_review_reply(step, saved.id, saved.version, snapshot.reply)
+}
+
+fn validate_review_request(
+  request: ReviewRequest(draft, verdict),
+  saved: Decision(Content(ReviewRequest(draft, verdict))),
+) -> Result(Nil, Error(AgentError)) {
+  case
+    saved.details,
+    saved.organization == request.step.organization,
+    saved.action
+  {
+    Removed, _, _ ->
+      Error(workflow_error(
+        request.step,
+        WorkflowResultMissing(request.step.key),
+      ))
+    Available(details), True, None if details == request -> Ok(Nil)
+    _, _, _ ->
+      Error(workflow_error(request.step, WorkflowChanged(request.step.key)))
+  }
+}
+
+fn get_review_reply(
+  step: StepKey,
+  id: DecisionId,
+  version: DecisionVersion,
+  reply: Option(ReviewReply),
+) -> Result(Option(ReviewAnswer), Error(AgentError)) {
+  case reply {
+    None -> Ok(None)
+    Some(saved) if saved.id != id || saved.version != version ->
+      Error(workflow_error(step, WorkflowChanged(step.key)))
+    Some(ReviewReply(answer: Removed, ..)) ->
+      Error(workflow_error(step, WorkflowResultMissing(step.key)))
+    Some(ReviewReply(answer: Available(choice), ..)) -> Ok(Some(choice))
+  }
+}
+
+fn apply_review_answer(
+  request: ReviewRequest(draft, verdict),
+  final: ReviewRound(draft, verdict),
+  answer: ReviewAnswer,
+  rounds: Int,
+) -> Result(StepResult(ReviewResolution(draft, verdict)), Error(AgentError)) {
+  case answer {
+    AcceptDraft(number) if number > 0 -> find_reviewed_draft(request, number)
+    AcceptDraft(_) ->
+      Error(workflow_error(request.step, WorkflowChanged(request.step.key)))
+    SendFeedback -> Ok(StepDone(FeedbackRequested(final)))
+    StopReview ->
+      Ok(StepDone(ReviewStopped(StoppedAtLimit(RoundLimit(rounds)))))
+  }
+}
+
+fn find_reviewed_draft(
+  request: ReviewRequest(draft, verdict),
+  number: Int,
+) -> Result(StepResult(ReviewResolution(draft, verdict)), Error(AgentError)) {
+  case drop(request.history, number - 1) {
+    [record, ..] -> Ok(StepDone(DraftSelected(number, record.round.draft)))
+    [] -> Error(workflow_error(request.step, WorkflowChanged(request.step.key)))
   }
 }
 
