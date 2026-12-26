@@ -6,11 +6,12 @@ import dream_agent/config.{
   add_schedule, create_config, get_schedules, validate_config,
 }
 import dream_agent/error.{AgentError}
-import dream_agent/failure.{ScheduleInvalid}
+import dream_agent/failure.{ScheduleInvalid, SchedulePrecisionLoss}
 import dream_agent/identity.{DefinitionVersion}
 import dream_agent/outcome.{ConfigInvalid}
 import dream_agent/schedule.{
-  ScheduleClock, Tick, daily_at, one_organization, schedule, validate_schedule,
+  DailyAt, Every, ScheduleClock, Tick, daily_at, every, one_organization,
+  schedule, validate_schedule,
 }
 import dream_agent/timer.{Armed, Checked, FireFailed, Fired, Inactive}
 import dream_agent/topic.{MessageId, create_text_topic}
@@ -21,14 +22,198 @@ import dream_test/unit.{describe, it}
 import dream_uuid.{nil, to_string}
 import gleam/option.{None, Some}
 import gleam/time/calendar.{TimeOfDay}
-import gleam/time/timestamp.{from_unix_seconds}
+import gleam/time/duration.{nanoseconds, seconds}
+import gleam/time/timestamp.{add, from_unix_seconds}
 import snippets/check_schedule.{build_tick}
 import snippets/daily_schedule.{build_digest}
+import snippets/interval_schedule.{advance_clock, plan_stored_tick, recurring}
 import snippets/registered_schedules.{get_names}
 import snippets/schedule_clock.{restore_schedule}
 
 pub fn tests() -> TestSuite {
   describe("Scheduled messages", [
+    it("reject a zero period at registration", fn() {
+      // Arrange
+      let config = create_config() |> add_schedule(draft() |> every(seconds(0)))
+      // Act
+      let actual = validate_config(config)
+      // Assert
+      actual
+      |> should
+      |> be_equal(invalid())
+      |> or_fail_with("A period must advance the requested instant")
+    }),
+    it("reject a negative fractional period", fn() {
+      // Arrange
+      let period = nanoseconds(-1)
+      // Act
+      let actual = recurring(draft(), period)
+      // Assert
+      actual
+      |> should
+      |> be_equal(invalid())
+      |> or_fail_with("Do not compare the magnitude of a negative duration")
+    }),
+    it("reject an interval earlier than minus one second", fn() {
+      // Arrange
+      let period = nanoseconds(-1_000_000_001)
+      // Act
+      let actual = recurring(draft(), period)
+      // Assert
+      actual
+      |> should
+      |> be_equal(invalid())
+      |> or_fail_with("Check the entire signed duration")
+    }),
+    it("preserve a nanosecond interval in a precise clock", fn() {
+      // Arrange
+      let anchor = from_unix_seconds(-1)
+      let period = nanoseconds(1)
+      let assert Ok(plan) = recurring(draft(), period)
+      // Act
+      let actual = advance_clock(plan, anchor)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(add(anchor, period)))
+      |> or_fail_with("Do not round on the general clock path")
+    }),
+    it(
+      "reject a period that loses precision even when its first instant aligns",
+      fn() {
+        // Arrange
+        let anchor = add(from_unix_seconds(0), nanoseconds(500))
+        let assert Ok(plan) = recurring(draft(), nanoseconds(1500))
+        // Act
+        let actual = plan_stored_tick(plan, anchor)
+        // Assert
+        actual
+        |> should
+        |> be_equal(precision_loss())
+        |> or_fail_with("The second tick would drift")
+      },
+    ),
+    it("reject an unrepresentable instant despite an exact interval", fn() {
+      // Arrange
+      let anchor = add(from_unix_seconds(0), nanoseconds(1))
+      let assert Ok(plan) = recurring(draft(), nanoseconds(1000))
+      // Act
+      let actual = plan_stored_tick(plan, anchor)
+      // Assert
+      actual
+      |> should
+      |> be_equal(precision_loss())
+      |> or_fail_with("The adapter cannot round the planned timestamp")
+    }),
+    it("advance by a whole microsecond across a second boundary", fn() {
+      // Arrange
+      let anchor = add(from_unix_seconds(-1), nanoseconds(999_999_000))
+      let assert Ok(plan) = recurring(draft(), nanoseconds(1000))
+      // Act
+      let actual = plan_stored_tick(plan, anchor)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(from_unix_seconds(0)))
+      |> or_fail_with("Keep the exact occurrence identity")
+    }),
+    it(
+      "preserve the supplied anchor and advance from the previous planned tick",
+      fn() {
+        // Arrange
+        let assert Ok(plan) = recurring(draft(), nanoseconds(1_000_001_000))
+        let assert Ok(first) = plan_stored_tick(plan, from_unix_seconds(1))
+        // Act
+        let actual = plan_stored_tick(plan, first)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(add(from_unix_seconds(3), nanoseconds(2000))))
+        |> or_fail_with("The calculation never consults wall time")
+      },
+    ),
+    it("replace an invalid daily time with a period before registration", fn() {
+      // Arrange
+      let period = seconds(1)
+      let config =
+        create_config()
+        |> add_schedule(
+          draft() |> daily_at(hour: 25, minute: 0) |> every(period),
+        )
+      // Act
+      let assert Ok(registry) = validate_config(config)
+      let assert [plan] = get_schedules(registry)
+      let actual = plan.cadence
+      // Assert
+      actual
+      |> should
+      |> be_equal(Every(period))
+      |> or_fail_with("Keep the final cadence")
+    }),
+    it("replace an invalid period with a time before registration", fn() {
+      // Arrange
+      let daily = draft() |> every(seconds(0)) |> daily_at(hour: 1, minute: 2)
+      let assert Ok(plan) = validate_schedule(daily)
+      // Act
+      let actual = plan_stored_tick(plan, from_unix_seconds(0))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(from_unix_seconds(3720)))
+      |> or_fail_with("Use the next matching UTC time today")
+    }),
+    it("advance from the matching UTC time to the following day", fn() {
+      // Arrange
+      let assert Ok(plan) =
+        validate_schedule(draft() |> daily_at(hour: 0, minute: 0))
+      // Act
+      let actual = advance_clock(plan, from_unix_seconds(0))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(from_unix_seconds(86_400)))
+      |> or_fail_with("Do not schedule the same occurrence twice")
+    }),
+    it("advance to midnight after the current day has started", fn() {
+      // Arrange
+      let assert Ok(plan) =
+        validate_schedule(draft() |> daily_at(hour: 0, minute: 0))
+      // Act
+      let actual = advance_clock(plan, from_unix_seconds(1))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(from_unix_seconds(86_400)))
+      |> or_fail_with("Use the next day after today's scheduled time")
+    }),
+    it(
+      "deliver the stored interval tick once it is due without rebuilding its identity",
+      fn() {
+        // Arrange
+        let assert Ok(plan) = recurring(draft(), seconds(2))
+        let assert Ok(planned) = plan_stored_tick(plan, from_unix_seconds(-2))
+        let tick = Tick("clock", "tenant", nil, planned, MessageId(nil))
+        let clock =
+          ScheduleClock(
+            fn(_) { Ok([tick]) },
+            fn() { from_unix_seconds(3) },
+            fn(_) { panic },
+            fn(stored, _, publication) {
+              let assert True = stored == tick
+              let assert True =
+                publication == Some(plan.build(planned, tick.message))
+              Ok(Fired)
+            },
+          )
+        // Act
+        let actual = restore_schedule(plan, Nil, clock)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok([Checked(tick, Fired)]))
+        |> or_fail_with("Deliver the original planned message on recovery")
+      },
+    ),
     it("arm future occurrences without constructing early messages", fn() {
       // Arrange
       let assert Ok(plan) =
@@ -177,9 +362,9 @@ pub fn tests() -> TestSuite {
       // Act
       let assert Ok(actual) = validate_schedule(plan)
       // Assert
-      actual.utc
+      actual.cadence
       |> should
-      |> be_equal(TimeOfDay(23, 59, 0, 0))
+      |> be_equal(DailyAt(TimeOfDay(23, 59, 0, 0)))
       |> or_fail_with("Use the last time")
     }),
     it("reject an impossible UTC hour when starting", fn() {
@@ -277,6 +462,13 @@ fn draft() {
     },
     for: one_organization("tenant"),
   )
+}
+
+fn precision_loss() {
+  Error(Invalid(
+    "Schedule would lose precision in PostgreSQL",
+    AgentError(None, None, ConfigInvalid(SchedulePrecisionLoss("clock"))),
+  ))
 }
 
 fn invalid() {

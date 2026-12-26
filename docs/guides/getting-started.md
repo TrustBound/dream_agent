@@ -8017,3 +8017,11 @@ A standalone harness handles `NeedParallel`. Read the work with `workflow.get_pa
 For a managed stage call `workflow.run_parallel_stage` on the restored state. The original stage position is the assignment group key. The journal checks the complete ordered plan and current access. A finished branch is read with its original decoder. Missing content, a changed definition or an invalid result prevents recovery. Reaching a minimum does not abandon another child.
 
 In the transaction saving a failed branch call `workflow.stop_failed_stage` with the original stage state and transaction-bound workflow. Use the same tree lock for authorization, closure, sibling cancellation and admission. Roll back on uncertainty. The join also checks the group on recovery. If outstanding work remains, the registered driver reports `WorkflowIncomplete`. Keep the state and consult the journal before advancing. The caller controls scheduling and any later attempt.
+
+## Plan daily and recurring messages
+
+Use `schedule.every(period)` as a pipe step with an explicit positive `Duration`. Either time setter can replace an earlier setting. Validate the final choice at registration. Match `plan.cadence` as `DailyAt(utc)` or `Every(period)`. This replaces the pre-release daily-only field `plan.utc`.
+
+Supply the anchor to `get_next_occurrence(plan, after: anchor)`. A daily schedule selects the first matching UTC time strictly after that instant. An interval adds its exact duration. Supply the previous planned time for a fixed rate, or the previous completion time for a delay. The host chooses the initial anchor and handles missed occurrences.
+
+Before calling `agent_plan_tick`, use `get_postgres_occurrence` with the same arguments. It returns `SchedulePrecisionLoss` if the period or resulting timestamp would lose precision in PostgreSQL. Propagate storage errors. Keep the stored planned instant and timer identity on recovery. A different clock can use its full supported precision.

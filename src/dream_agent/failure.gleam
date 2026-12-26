@@ -200,8 +200,10 @@ pub type ConfigFault {
   InvalidTokenMeasurement(value: Int)
   /// No model or executable stage has been supplied.
   MissingExecution
-  /// The schedule must select a valid UTC time and a named topic.
+  /// The schedule must select a valid cadence and a named topic.
   ScheduleInvalid(name: String)
+  /// The stored period or instant would lose precision.
+  SchedulePrecisionLoss(name: String)
   /// A clock signal names a schedule absent from this runtime.
   UnknownSchedule(name: String)
   /// More than one plan could receive the same stored occurrence.
