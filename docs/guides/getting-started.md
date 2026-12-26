@@ -8248,3 +8248,9 @@ For both `assign` and `assign_all`, return the ordered `StoredOutput` values wit
 Pass a checked `worker.MemoryBudget` in `WorkerPolicy` to `batch.Controls` or `worker.run_application`. Construct it on the execution node using `create_memory_budget` with `Bytes`, `Mebibytes` or `HeapWords`. The constructor rejects nonpositive values, fractional words and sizes the node cannot accept. No amount is implicit. A tool can declare its own allowance with `tool.set_memory`. Named application stages can pass an explicit override. Standalone `run_tool` and `run_prepared` execute in the caller's harness. The Lua runner requires separate heap and per-string budgets.
 
 The VM counts shared binaries at collection time. A worker may overshoot between collections. This is a per-process bound. Supply optional trusted evidence for the exact killed process to distinguish cancellation from heap enforcement. Otherwise a kill has an unknown cause. A stopped tool may have performed an external effect. Preserve the attempt, check its receipt and reconcile it before any new dispatch.
+
+## Recover a historical route
+
+Register the current agent with `add_agent`. Keep the previous parent, classifier and destination bindings available with `add_historical_agent`, including their original versioned codecs. Keep the stored input pinned. Pass it to `restore_state` under current authority. The old classifier result selects its original destination and the historical decoder reads the stored output, even when the active version now uses a different representation.
+
+Use `find_active_pin` for new work and `find_subscribers` for new deliveries. The historical entries stay out of that index. If a dependency or its exact codec is missing, restore it or use a validated migration before resuming. A current binding with the same name cannot repair a missing pin.
