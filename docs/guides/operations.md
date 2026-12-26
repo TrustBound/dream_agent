@@ -283,3 +283,15 @@ Inspect replay instructions before admission. Leave closed runs closed and unsat
 ### Verify the handoff
 
 Run `make check` from the package checkout with PostgreSQL available. The storage fixtures exercise both admission and drain lock orders, renewal blocked through expiry, parked leads with active children and takeover after lost acknowledgement. The observable checks are one current claim, preserved journal receipts and rejection of stale writes. These fixtures verify coordination behavior. Measure throughput and capacity with the deployment's actual workload.
+
+### Measure journal and queue contention
+
+Run `python3 scripts/check-storage.py --load-runs 500` from the package checkout to reproduce the design example with 500 independent run trees. Supply the workload size explicitly. The ordinary storage check omits this measurement. The test starts a disposable local PostgreSQL server and makes no provider calls.
+
+The writer commits a start batch and a finish batch. Each finish includes usage, audit, public and diagnostic events and a wake. Throughput counts both journal boundaries and includes client round trips and receipt checks. With no listener present, the writer disconnects. A new scoped connection must rediscover every trigger. The time from acknowledgement through rediscovery includes reconnection and query overhead.
+
+Two connections then contend for the same wakes. PostgreSQL must report a blocked contender before the first connection commits. The second must win none. A separate race uses the shared reservation terms from the storage tests. One attempt reserves the available budget and the other connection must fail to reserve it again across the loaded trees. Contention timings include connection setup and the lock barrier.
+
+On a local arm64 Mac with 10 logical CPUs and PostgreSQL 16.2, one run committed 1,000 journal boundaries in 0.929 seconds. Rediscovery took 11.7 ms and the competing claims took 146 ms. These observations describe that sample. They exclude provider work, network latency between hosts and time spent collecting a batch. Measure your own workload before planning capacity.
+
+The test keeps all durable records synchronous. It provides no evidence that deferring a rebuildable projection would improve the bottleneck. Leave write-behind disabled.

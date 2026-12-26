@@ -2,6 +2,9 @@
 
 from datetime import datetime, timedelta, timezone
 import os
+import argparse
+import platform
+from time import perf_counter
 from pathlib import Path
 import shutil
 import subprocess
@@ -1685,6 +1688,100 @@ def check_work_race(psql, env, support):
     return transaction
 
 
+def measure_budget(psql, env, support, runs):
+    # Repeat the existing organization reservation race across the loaded trees.
+    # Use separate synthetic attempts, with no provider calls or usage receipts.
+    scope = support + "SET ROLE fixture_writer; SET dream_agent.organization='load';"
+    subprocess.run(psql, env=env, input=scope + """
+        INSERT INTO agent_budgets(organization,id,scope,amount,unit,spend_mode)
+          VALUES ('load',pg_temp.id(41101),'organization',1250,'microdollars','reservation');
+        INSERT INTO agent_billable_attempts
+          (organization,attempt_id,run_id,session_id,sequence,provider,model,started_at)
+          SELECT organization,pg_temp.id((row_number() OVER (ORDER BY run_id))::integer),run_id,session_id,sequence,'load','small',now()
+          FROM agent_steps;
+    """, text=True, check=True)
+    connection = scope + """
+        BEGIN;
+        CREATE FUNCTION pg_temp.reserve_load(member uuid) RETURNS boolean LANGUAGE plpgsql AS $$
+        BEGIN
+          PERFORM agent_admit_budgets('load',member,(SELECT owner FROM agent_run_trees t JOIN agent_billable_attempts b
+            ON t.root_run_id=b.run_id WHERE b.attempt_id=member),1,'catalog',ARRAY[
+            ROW(pg_temp.id(41101),'organization',1250,'microdollars','reservation',1250,NULL)::agent_budget_charge]);
+          RETURN true;
+        EXCEPTION WHEN check_violation THEN
+          IF SQLERRM <> 'Budget unavailable' THEN RAISE; END IF;
+          RETURN false;
+        END
+        $$;
+    """
+    start = perf_counter()
+    compete_for_work(psql, env, connection,
+        "SELECT pg_temp.reserve_load((SELECT min(attempt_id::text)::uuid FROM agent_billable_attempts WHERE provider='load'));",
+        f"SELECT pg_temp.verify(count(*)={runs} AND count(*) FILTER "
+        "(WHERE pg_temp.reserve_load(attempt_id))=0,'shared cap') FROM agent_billable_attempts WHERE provider='load'; COMMIT;\n")
+    elapsed = perf_counter() - start
+    subprocess.run(psql, env=env, text=True, check=True, input=scope + """
+        SELECT pg_temp.verify(count(*)=1 AND sum(outstanding_amount)=1250,'one reservation')
+        FROM agent_exposure;
+    """)
+    print(f"Shared reservation race with barrier {elapsed:.6f}s, one winner and {runs} refusals")
+
+
+def measure_journal(psql, env, support, runs):
+    _, discovery = subprocess.check_output(
+        ["gleam", "run", "-m", "wakeup_fixture"], cwd=ROOT, env=env, text=True
+    ).splitlines()
+    setup = support + (ROOT / "test/sql/batch_support.sql").read_text()
+    setup += (ROOT / "test/sql/load_journal.sql").read_text().replace(":runs", str(runs))
+    with subprocess.Popen(psql, env=env, text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as writer:
+        try:
+            if read_session(writer, setup + "SELECT true;") != "t":
+                raise SystemExit("Load setup failed")
+            start = perf_counter()
+            for phase in ("false", "true"):
+                if read_session(writer, f"CALL pg_temp.commit_work({phase}); SELECT true;") != "t":
+                    raise SystemExit("Journal acknowledgement failed")
+            committed = perf_counter()
+        finally:
+            writer.stdin.close()
+        if writer.wait():
+            raise SystemExit("Journal writer failed")
+    # Fresh connection, no listener. Include reconnect and discovery in latency.
+    query = f"""SET ROLE fixture_writer; SET dream_agent.organization='load';
+        WITH ready AS ({discovery})
+        SELECT count(*), count(DISTINCT target_id), count(DISTINCT trigger_id)
+        FROM ready WHERE organization='load' AND disposition='ready';"""
+    observed = subprocess.check_output(psql, text=True, env=env, input=query).strip()
+    recovered = perf_counter()
+    if observed != f"{runs}|{runs}|{runs}":
+        raise SystemExit(f"Missing or duplicated journal wakes: {observed}")
+    # Contend on every durable trigger in the same order. Observe the lock,
+    # then prove that the contender cannot claim any already committed work.
+    scope = """BEGIN; SET LOCAL ROLE agent_runtime; SET LOCAL dream_agent.scope='runtime';"""
+    claims = """
+        WITH pending AS MATERIALIZED (
+          SELECT w.*,t.owner,t.generation FROM agent_wakeups w JOIN agent_run_trees t
+            USING (organization,root_run_id) WHERE w.organization='load' ORDER BY w.trigger_id
+        ), attempts AS MATERIALIZED (
+          SELECT (agent_claim_wakeup(organization,root_run_id,owner,generation,trigger_id,target_id)).trigger_id AS won
+          FROM pending
+        )
+    """
+    compete_for_work(psql, env, support + scope,
+                     claims + f"SELECT count(won)={runs} FROM attempts;",
+                     claims + f"SELECT pg_temp.verify(count(*)={runs} AND count(won)=0,"
+                     "'no duplicate claims') FROM attempts; COMMIT;\n")
+    contested = perf_counter()
+    if subprocess.check_output(psql, text=True, env=env, input=query).strip() != "0|0|0":
+        raise SystemExit("Claimed wakes remained discoverable under live ownership")
+    print(f"Workload {platform.system()} {platform.machine()} {os.cpu_count()} logical CPUs, "
+          f"{runs} runs, start and finish batches in {committed-start:.6f}s, "
+          f"{2*runs/(committed-start):.2f} journal boundaries/s, "
+          f"acknowledgement to rediscovery {(recovered-committed)*1000:.3f}ms, "
+          f"contested claims including connections and barrier {contested-recovered:.6f}s", flush=True)
+
+
 def check_missed_wake_race(psql, env, support):
     _, discovery = subprocess.check_output(
         ["gleam", "run", "-m", "wakeup_fixture"], cwd=ROOT, env=env, text=True
@@ -2421,7 +2518,7 @@ def check_control_driver(psql, env, support):
     print("Verified run control across fresh VMs with stale snapshot rejection and durable audit")
 
 
-def check_schema(psql, env, restart):
+def check_schema(psql, env, restart, load_runs):
     def execute(sql):
         subprocess.run(psql, input=sql, text=True, env=env, check=True)
 
@@ -2607,6 +2704,9 @@ def check_schema(psql, env, restart):
     check_protected_outputs(psql, env, support)
     check_organization_rules(psql, env, support)
     check_model_step(psql, env, support)
+    if load_runs is not None:
+        measure_journal(psql, env, support, load_runs)
+        measure_budget(psql, env, support, load_runs)
     for file, (_, down) in zip(reversed(files), reversed(migrations), strict=True):
         migrate(down)
         if file != files[0]:  # The first migration owns the version table.
@@ -2635,6 +2735,11 @@ def configure_fixture_logging(env):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--load-runs", type=int, help="also measure this workload in the private fixture")
+    load_runs = parser.parse_args().load_runs
+    if load_runs is not None and load_runs <= 0:
+        parser.error("a load run needs work to measure")
     tools = server_tools()
     env = {name: value for name, value in os.environ.items() if not name.startswith("PG")}
     configure_fixture_logging(env)
@@ -2656,7 +2761,7 @@ def main():
                                env=env, check=True)
 
             check_schema([tools / "psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1",
-                          "-h", root, "-U", "fixture_owner", "-d", "postgres"], env, restart)
+                          "-h", root, "-U", "fixture_owner", "-d", "postgres"], env, restart, load_runs)
         except subprocess.CalledProcessError:
             if log.exists():
                 print(log.read_text())
