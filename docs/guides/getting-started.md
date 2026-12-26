@@ -8254,3 +8254,32 @@ The VM counts shared binaries at collection time. A worker may overshoot between
 Register the current agent with `add_agent`. Keep the previous parent, classifier and destination bindings available with `add_historical_agent`, including their original versioned codecs. Keep the stored input pinned. Pass it to `restore_state` under current authority. The old classifier result selects its original destination and the historical decoder reads the stored output, even when the active version now uses a different representation.
 
 Use `find_active_pin` for new work and `find_subscribers` for new deliveries. The historical entries stay out of that index. If a dependency or its exact codec is missing, restore it or use a validated migration before resuming. A current binding with the same name cannot repair a missing pin.
+
+## Give the run its own memory budget
+
+Pass a separate checked allowance to `worker.run_process`. It covers the run process at garbage collection. Tools, named applications and Lua workers keep their own budgets. The node can exceed a process allowance between collections.
+
+### Drive a run under its own memory budget <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_memory.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/outcome.{type Outcome}
+import dream_agent/worker.{
+  type MemoryBudget, type RunProcess, type Termination, run_process,
+}
+import gleam/erlang/process.{type Pid}
+import gleam/option.{type Option}
+
+pub fn drive(
+  input: input,
+  step: fn(input) -> value,
+  budget: MemoryBudget,
+  evidence: Option(fn(Pid) -> Termination),
+  save: fn(Outcome) -> Result(Nil, failure),
+) -> RunProcess(value, failure) {
+  run_process(input, operation: step, max_run_memory: budget, evidence:, save:)
+}
+```
+
+Bind the evidence lookup to the exact killed process. A kill alone gives `Interrupted(WorkerKilled)`. For confirmed heap enforcement the surviving owner calls `save` with `StoppedAtLimit(MemoryLimit(words))`. Use the organization writer under the original lease and version. Cancel active descendants under current authority and resolve open decisions in the same transaction before calling `agent_stop_run_memory` with the registered instance and the effective word count. Commit before returning success.
+
+`SavedStop` leaves the run closed without a crash or restart. On `UnsavedStop`, reconcile the stop against the stored process exit and run version. Preserve pending external effects for receipt checks.

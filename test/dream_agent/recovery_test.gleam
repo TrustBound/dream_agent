@@ -12,9 +12,10 @@ import dream_agent/goal.{Assessment, EvidenceRef, NotAssessed}
 import dream_agent/identity.{
   DecisionId, DefinitionVersion, RunId, RunVersion, SessionId,
 }
+import dream_agent/limit.{MemoryLimit}
 import dream_agent/outcome.{
   Automatic, Cancelled, ConfigInvalid, CrashThresholdReached, Failed, Manual,
-  Ready, RunChanged, Running, Waiting, WaitingForDecision,
+  Ready, RunChanged, Running, StoppedAtLimit, Waiting, WaitingForDecision,
 }
 import dream_agent/recovery.{
   type EligibleWork, type JournalStep, type Snapshot, AwaitAdvance,
@@ -149,6 +150,26 @@ pub fn tests() -> TestSuite {
         )
       },
     ),
+    it("leave a confirmed run memory stop closed without a crash", fn() {
+      // Arrange
+      let run =
+        Run(
+          ..current(),
+          status: outcome.Finished(StoppedAtLimit(MemoryLimit(100_000))),
+        )
+      let recorded = Snapshot(..snapshot(run, [], []), crash_count: 0)
+
+      // Act
+      let actual = recover_journal(recorded)
+
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Recovery(run, RunId(max), [], [], StayClosed)))
+      |> or_fail_with(
+        "Expected to leave a confirmed run memory stop closed without a crash",
+      )
+    }),
     it("keep the original cancellation even at the crash threshold", fn() {
       // Arrange
       let run =
