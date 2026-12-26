@@ -9272,3 +9272,27 @@ pub fn response_cache(request: Request) -> Result(String, ProviderFailure) {
   request |> set_prompt_cache_options |> serialize_request
 }
 ```
+
+## Recheck a cached prefix
+
+Build the current request under fresh authority in stable order. Preserve the ordered tools, stable instructions, changing instructions and messages. Capture the exact reusable bytes selected by the adapter, the trusted scope, model, policy and every contributing origin. Keep the bytes in removable storage. A fork may reuse the same prefix only after `load_cache_match` checks the new audience and all source dependencies together. On a miss, rebuild using permitted inputs. A match does not extend provider expiry or authorize a continuation handle.
+
+### Check a cached request prefix <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/reuse_prefix.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{type CachePrefix, type Source, load_cache_match}
+import dream_errors.{type Error}
+import gleam/set.{type Set}
+
+pub fn reuse_prefix(
+  stored: CachePrefix,
+  current: CachePrefix,
+  audience: AudienceAccess,
+  readable: fn(List(Source), AudienceAccess) ->
+    Result(Set(Source), Error(AgentError)),
+) -> Result(Bool, Error(AgentError)) {
+  load_cache_match(stored, current, for: audience, read: readable)
+}
+```

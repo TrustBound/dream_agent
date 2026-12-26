@@ -19,9 +19,9 @@ import dream_agent/message.{
 }
 import dream_agent/outcome.{AmbiguousToolCalls, HistoryDenied}
 import dream_agent/provider.{
-  type Admission, type AttemptResult, type ModelAttempt, type ModelEvent,
-  type ModelRequest, type Provider, ModelAttempt, ModelRequest, NotAdmitted,
-  run_attempt,
+  type Admission, type AttemptResult, type CachePolicy, type Model,
+  type ModelAttempt, type ModelEvent, type ModelRequest, type Provider,
+  ModelAttempt, ModelRequest, NoCache, NotAdmitted, run_attempt,
 }
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
@@ -32,7 +32,7 @@ import gleam/list.{
 }
 import gleam/option.{None}
 import gleam/result.{try}
-import gleam/set.{type Set, contains}
+import gleam/set.{type Set, contains, from_list}
 
 /// A durable item in its original journal, even after a fork. Give each
 /// message, part and result its own stable item ID within the step.
@@ -104,6 +104,19 @@ pub opaque type History {
   History(entries: List(Entry))
 }
 
+/// Compare the precise reusable portion of two adapter requests.
+/// Store bytes as removable content and bind the scope to the trusted tenant.
+pub type CachePrefix {
+  /// Include every tool, instruction and message origin in wire order.
+  CachePrefix(
+    model: Model,
+    policy: CachePolicy,
+    scope: String,
+    bytes: BitArray,
+    origins: List(Origin),
+  )
+}
+
 type Scope {
   Scope(organization: String, readable: Set(Source))
 }
@@ -144,6 +157,43 @@ pub fn load_history(
   let entries = filter_map(selection.entries, find_entry(_, scope))
   use _ <- try(try_each(entries, validate_entry))
   Ok(History(entries))
+}
+
+/// Compare an existing prefix with freshly encoded authorized content.
+/// Resolve current rights and source availability for every reader together.
+/// A match applies only to this dispatch. Check provider expiry separately.
+///
+/// ### Check a cached request prefix <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/reuse_prefix.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AudienceAccess}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/history.{type CachePrefix, type Source, load_cache_match}
+/// import dream_errors.{type Error}
+/// import gleam/set.{type Set}
+///
+/// pub fn reuse_prefix(
+///   stored: CachePrefix,
+///   current: CachePrefix,
+///   audience: AudienceAccess,
+///   readable: fn(List(Source), AudienceAccess) ->
+///     Result(Set(Source), Error(AgentError)),
+/// ) -> Result(Bool, Error(AgentError)) {
+///   load_cache_match(stored, current, for: audience, read: readable)
+/// }
+/// ```
+pub fn load_cache_match(
+  stored: CachePrefix,
+  current: CachePrefix,
+  for audience: AudienceAccess,
+  read read: fn(List(Source), AudienceAccess) ->
+    Result(Set(Source), Error(AgentError)),
+) -> Result(Bool, Error(AgentError)) {
+  use organization <- try(require_organization(audience))
+  case is_candidate(stored, current) {
+    False -> Ok(False)
+    True -> check_prefix(current.origins, organization, audience, read)
+  }
 }
 
 /// Reauthorize the full journal for a switch to another provider. Supply
@@ -565,4 +615,26 @@ fn is_portable(part: Sourced(ReplyPart)) -> Bool {
     Text(_) | Exchange(..) -> True
     PrivateItem(_) | Reflection(..) -> False
   }
+}
+
+fn is_candidate(stored: CachePrefix, current: CachePrefix) -> Bool {
+  case current.policy, current.origins, current.bytes, current.scope {
+    NoCache, _, _, _ | _, [], _, _ | _, _, <<>>, _ | _, _, _, "" -> False
+    _, _, _, _ -> stored == current
+  }
+}
+
+fn check_prefix(origins, organization, audience, read) {
+  let sources = origins |> flat_map(origin_to_sources) |> unique
+  let recorded = Scope(organization, from_list(sources))
+  case all(origins, has_access(_, recorded)) {
+    False -> Ok(False)
+    True -> check_current(origins, sources, organization, audience, read)
+  }
+}
+
+fn check_current(origins, sources, organization, audience, read) {
+  use readable <- try(read(sources, audience))
+  let scope = Scope(organization, readable)
+  Ok(all(origins, has_access(_, scope)))
 }

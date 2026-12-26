@@ -200,6 +200,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Reauthorize ordered source dependencies and exact provider bytes before prefix reuse.
+
 - Bind supported Responses requests to scoped prompt cache options and explicit stable instruction marks.
 
 - Load agent definitions from authorized Markdown files against explicit model and tool offers.
