@@ -12,6 +12,8 @@
 
 ### Added
 
+- Keep typed local test memories with reader and source checks on both search and removal.
+
 - Bind a typed memory schema to a store and select an audience for each item.
 
 - Measure journal commits, missed notifications, contested claims and shared reservations with a caller-supplied PostgreSQL test workload.

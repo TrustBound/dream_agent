@@ -196,6 +196,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Keep typed local test memories with reader and source checks on both search and removal.
+
 - Bind a typed memory schema to a store and select an audience for each item.
 
 - Reconcile overlapping requests, held funds and duplicate receipts against a scripted provider ledger.
