@@ -26,6 +26,29 @@ SELECT pg_temp.reject($q$INSERT INTO agent_definitions VALUES
   ('red',pg_temp.id(20003),'original',pg_temp.id(20006))$q$,'23505');
 SELECT pg_temp.reject($q$INSERT INTO agent_definition_pins VALUES
   ('red',pg_temp.id(20000),pg_temp.id(20002),pg_temp.id(20003),'original')$q$,'55000');
+-- Isolate an ordinary pause before opening the later approval fixture.
+-- The public API fixture checks authority and decoding. Here the transaction
+-- holds the pinned row and exercises the storage transition under its lease.
+SAVEPOINT historical_resume;
+UPDATE agent_runs SET status='waiting',run_version=pg_temp.id(20040)
+  WHERE organization='red' AND id=pg_temp.id(20000);
+SELECT pg_temp.reject($q$SELECT agent_resume_member('red',pg_temp.id(20000),
+  pg_temp.id(401),2,pg_temp.id(20002),pg_temp.id(20041))$q$,'55000');
+SELECT pg_temp.verify((SELECT status='waiting' AND definition_version='original'
+  AND run_version=pg_temp.id(20040) FROM agent_runs WHERE id=pg_temp.id(20000)),
+  'stale resume leaves the pause unchanged');
+SELECT pg_temp.verify((SELECT r.status='running' AND r.definition_version=p.definition_version
+  AND r.agent_ref=p.agent_ref AND r.run_version=pg_temp.id(20041)
+  AND p.definition_version='original'
+  FROM agent_resume_member('red',pg_temp.id(20000),pg_temp.id(401),2,
+    pg_temp.id(20040),pg_temp.id(20041)) r
+  JOIN agent_definition_pins p ON p.organization=r.organization AND p.run_id=r.id
+   AND p.run_version=pg_temp.id(20040)),
+  'resume advances the run while retaining its historical definition');
+SELECT pg_temp.reject($q$SELECT agent_resume_member('red',pg_temp.id(20000),
+  pg_temp.id(401),2,pg_temp.id(20040),pg_temp.id(20042))$q$,'55000');
+ROLLBACK TO SAVEPOINT historical_resume;
+\echo Verified original workflow definition on resume and stale replay rejection
 SELECT FROM agent_start_step('red',pg_temp.id(20000),pg_temp.id(401),2,'workflow_step',NULL,
   '["review",null]',pg_temp.id(20007),'{}');
 COMMIT;

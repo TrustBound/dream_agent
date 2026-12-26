@@ -1,9 +1,16 @@
 //// Exercise the actual typed storage and turn paths in independent registries.
 
-import dream_access.{Principal, create_agent_ref}
+import dream_access.{
+  Actor, ForPerson, Principal, allow, anyone, create_agent_ref, permission,
+  rules,
+}
+import dream_agent/access.{ResumeRun}
 import dream_agent/agent.{
   type AgentBinding, add_tool, agent, create_binding, get_completion_topic,
   instructions, model,
+}
+import dream_agent/authorization.{
+  AccessDenied, Applied, Current, Inactive, ManagedStore, run_authorized,
 }
 import dream_agent/config.{
   type Definition, type Pin, type Registration, type Registry, Branch, Codec,
@@ -917,6 +924,88 @@ pub fn tests() -> TestSuite {
         "Expected the operation to recover an integer through its registered input description",
       )
     }),
+    it(
+      "prepare the pinned integer workflow after the active definition switched to text",
+      fn() {
+        // Arrange
+        let stored = serialize_input(21, numbers(), definition: digits())
+        let paused = snapshot(stored.pin, Waiting([ProviderTurn]))
+        // Act
+        let assert Ok(Applied(state)) =
+          resume_fixture(
+            paused,
+            stored.body,
+            mixed_registry(),
+            current_authority(paused),
+          )
+        let actual = get_plan(finish(state, "42"))
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(Produced(StoredOutput(paused.pin, "42"))))
+        |> or_fail_with(
+          "Expected the historical integer output under the original version",
+        )
+      },
+    ),
+    it("deny a revoked continuation before decoding the paused input", fn() {
+      // Arrange
+      let stored = serialize_input(21, numbers(), definition: digits())
+      let paused = snapshot(stored.pin, Waiting([ProviderTurn]))
+      let revoked = Inactive(editor(), paused.organization, None, "withdrawn")
+      // Act
+      let actual = resume_fixture(paused, "", mixed_registry(), revoked)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(AccessDenied("withdrawn")))
+      |> or_fail_with("Expected current refusal before any input decoding")
+    }),
+    it(
+      "keep an unavailable pin unresolved when the active codec accepts the data",
+      fn() {
+        // Arrange
+        let pin = Pin(create_agent_ref(nil), DefinitionVersion("missing"))
+        let paused = snapshot(pin, Waiting([ProviderTurn]))
+        // Act
+        let actual =
+          resume_fixture(
+            paused,
+            "\"text\"",
+            mixed_registry(),
+            current_authority(paused),
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(unavailable())
+        |> or_fail_with(
+          "Expected a missing historical version instead of a new active binding",
+        )
+      },
+    ),
+    it("reject input understood only by the newer binding", fn() {
+      // Arrange
+      let stored = serialize_input(21, numbers(), definition: digits())
+      let paused = snapshot(stored.pin, Waiting([ProviderTurn]))
+      let registry = mixed_registry()
+      let assert Ok(active) = find_active_pin(paused.pin.agent, registry)
+      let body = "\"text\""
+      let assert Ok(_) =
+        restore_state(StoredInput(active, body), registry, reference: "active")
+      // Act
+      let actual =
+        resume_fixture(paused, body, registry, current_authority(paused))
+      // Assert
+      let assert Error(Invalid(_, AgentError(_, _, StoredInputInvalid(reason)))) =
+        actual
+      reason
+      |> should
+      |> be_equal(UnableToDecode([DecodeError("Int", "String", [])]))
+      |> or_fail_with(
+        "Expected the pinned integer codec to refuse the new text input",
+      )
+    }),
     it("encode a recovered turn with the historical result type", fn() {
       // Arrange
       let registry = mixed_registry()
@@ -1661,4 +1750,30 @@ fn delivery_registry() -> Registry(Nil) {
     |> add_agent(second, definition: text_definition(DefinitionVersion("next")))
     |> validate_config
   registry
+}
+
+fn editor() {
+  Actor(ForPerson(Principal("lee", "studio", [])), [])
+}
+
+fn current_authority(paused: Run) {
+  let policy = rules() |> allow(anyone(), to: permission(ResumeRun(paused.id)))
+  Current(editor(), paused.organization, None, policy)
+}
+
+fn resume_fixture(paused: Run, body, registry, authority) {
+  let store =
+    ManagedStore(
+      paused,
+      fn(_, _, _) { Ok(authority) },
+      fn(_, _) { Ok(Nil) },
+      fn(locked, _) {
+        restore_state(
+          StoredInput(locked.pin, body),
+          registry,
+          reference: "resume",
+        )
+      },
+    )
+  run_authorized(ResumeRun(paused.id), store, by: editor())
 }
