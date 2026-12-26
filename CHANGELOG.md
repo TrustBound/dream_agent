@@ -14,6 +14,10 @@
 
 ### Added
 
+- Trace a renewal question through ranked documents, graph records and a contract tool in the worked retrieval example.
+
+- Follow a handbook revision through authorized memory and retrieval in the tested guide.
+
 - Decode simple skill headers with the optional YAML reader.
 
 - Apply a validated workflow migration to the expected pause with its receipt links and review dispositions.

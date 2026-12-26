@@ -15,3 +15,5 @@
 [Authorization for people and agents](authorization.html) shows how to separate acting, reviewing and reading.
 
 [Operate the BEAM runtime](operations.html) walks through startup, inspection, draining and takeover during a node replacement.
+
+[Memory and retrieval](memory.html) follows a handbook revision through storage, embedding, authorized search and recall.

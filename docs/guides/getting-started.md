@@ -9055,3 +9055,111 @@ pub fn read_header(
   parse_frontmatter(text)
 }
 ```
+
+## Trace an answer to outside documents
+
+Does contract C7 renew annually? The fixture ranks the renewal policy ahead of its appendix by dot product. A private document would score higher, so the harness excludes it before ranking. The first permitted match points to a graph record stating that C7 governs renewals. The graph record and its destination must both be readable. An independently authorized read-only contract tool returns the annual renewal clause.
+
+The result contains four passages with distinct origins. The policy and appendix explain the ranking, the graph record identifies the connection and the contract supplies the answer. Revoking access to C7 or its graph record prevents the tool call. The [executable fixture](https://github.com/TrustBound/dream_agent/blob/1.0.0/test/dream_agent/document_evidence_test.gleam) checks all three paths offline.
+
+Use this example with original records whose text starts at byte zero. The trusted harness resolves the current audience, binds the key and source to the same immutable contract and authorizes the exact call. Recheck permissions when delivering the answer. For derived documents, carry the complete source chain through the memory store. In a PostgreSQL collection, run the audience predicate and ranking inside the store.
+
+### Retrieve evidence for a renewal question <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/document_evidence.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{type Source, Original}
+import dream_agent/message.{ResultText}
+import dream_agent/passage.{type Passage, Passage}
+import dream_agent/tool.{
+  type Tool, type ToolCall, type ToolFailure, type ToolOutput, Rejected,
+  Returned, ToolOutput, run_tool,
+}
+import dream_errors.{type Error}
+import gleam/bool.{guard}
+import gleam/float.{compare}
+import gleam/json.{string, to_string}
+import gleam/list.{contains, filter, flatten, map, sort}
+import gleam/result.{map_error, try}
+
+// This external index uses two coordinates for the worked example.
+pub type Document {
+  Document(source: Source, heading: String, vector: #(Float, Float))
+}
+
+pub type Link {
+  Link(source: Source, related: Source, record: Source, relation: String)
+}
+
+pub type RetrievalFailure {
+  NoPermittedPath
+  InvalidLookup(Error(AgentError))
+  Declined(ToolFailure)
+  UnexpectedReply(ToolOutput)
+}
+
+// The harness supplies the current permitted originals and an authorized
+// read-only lookup bound to this contract and its immutable source.
+pub fn load_evidence(
+  question: #(Float, Float),
+  documents: List(Document),
+  graph: List(Link),
+  permitted: List(Source),
+  contract: Source,
+  key: String,
+  lookup: Tool(services),
+  call: ToolCall,
+  services: services,
+) -> Result(List(Passage), RetrievalFailure) {
+  let ranked =
+    documents
+    |> filter(fn(document) { contains(permitted, document.source) })
+    |> sort(fn(a, b) { compare(score(question, b), score(question, a)) })
+  use related <- try(find_links(ranked, graph, permitted, contract))
+  use reply <- try(
+    run_tool(lookup, call, services, arguments: to_string(string(key)))
+    |> map_error(InvalidLookup),
+  )
+  use body <- try(require_text(reply))
+  let hits =
+    map(ranked, fn(document) {
+      Passage(Original(document.source), 0, document.heading)
+    })
+  Ok(flatten([hits, related, [Passage(Original(contract), 0, body)]]))
+}
+
+fn find_links(ranked: List(Document), graph: List(Link), permitted, contract) {
+  case ranked, contains(permitted, contract) {
+    [first, ..], True -> require_links(graph, first.source, contract, permitted)
+    _, _ -> Error(NoPermittedPath)
+  }
+}
+
+fn require_links(graph: List(Link), policy, contract, permitted) {
+  let related =
+    graph
+    |> filter(fn(edge) { is_permitted(edge, policy, contract, permitted) })
+    |> map(fn(edge) { Passage(Original(edge.record), 0, edge.relation) })
+  use <- guard(related == [], Error(NoPermittedPath))
+  Ok(related)
+}
+
+fn is_permitted(edge: Link, policy, contract, permitted) -> Bool {
+  case edge.source == policy, edge.related == contract {
+    True, True -> contains(permitted, edge.record)
+    _, _ -> False
+  }
+}
+
+fn require_text(reply) {
+  case reply {
+    Returned(ToolOutput([ResultText(body)])) -> Ok(body)
+    Rejected(reason) -> Error(Declined(reason))
+    Returned(other) -> Error(UnexpectedReply(other))
+  }
+}
+
+fn score(query: #(Float, Float), document: Document) -> Float {
+  query.0 *. document.vector.0 +. query.1 *. document.vector.1
+}
+```
