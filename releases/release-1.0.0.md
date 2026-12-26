@@ -200,6 +200,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Load an authorized published procedure version with its source references.
+
 - Read execution and goal histories with the recorded basis for each judgment.
 
 - Trace a renewal question through ranked documents, graph records and a contract tool in the worked retrieval example.
