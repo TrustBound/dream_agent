@@ -51,6 +51,7 @@ import dream_agent/mcp_content_test
 import dream_agent/mcp_input_test
 import dream_agent/mcp_task_test
 import dream_agent/mcp_test
+import dream_agent/memory_stage_test
 import dream_agent/memory_test
 import dream_agent/message_test
 import dream_agent/migration_test
@@ -173,6 +174,7 @@ pub fn main() {
     stdio_test.tests(),
     files_test.tests(),
     memory_test.tests(),
+    memory_stage_test.tests(),
     recall_test.tests(),
     message_test.tests(),
     mode_test.tests(),

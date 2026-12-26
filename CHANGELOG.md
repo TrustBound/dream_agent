@@ -14,6 +14,8 @@
 
 ### Added
 
+- Compose typed memory lookups and saves with journaled recovery.
+
 - Discover visible tools by stable reference through a typed memory store.
 
 - Bind six memory file commands to an authorized transaction with explicit file budgets, expiry and directory listing rules.
