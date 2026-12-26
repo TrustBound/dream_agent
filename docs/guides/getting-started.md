@@ -8214,3 +8214,7 @@ Start each workflow with `luerl_sandbox:init_workflow/0` before binding approved
 Pass the active duration, reduction budget and work-check interval to `workflow.create_script_budget`. Both durations must be exact positive milliseconds within the Erlang receive range of 1 through 4,294,967,295. A reduction is the VM's unit of work. Supply a positive count. The clock and sampling interval are independent. The worker reacts to replies and its deadline without waiting for the next sample. It may exceed the requested work count between samples. A monitored wait for a child does not consume active time.
 
 The constructor validates configuration without loading Lua or starting a worker. Supply `heap_words` separately for each Lua configuration. The constructor reads the current Erlang minimum heap size and rejects a smaller value. This check validates the configuration. Actual memory accounting occurs at garbage collection in the worker.
+
+## Check Lua format padding
+
+The pinned interpreter checks mandatory field width against the space remaining in the configured string allowance before building padding. It also checks integer precision and required decimal places in fixed and scientific formats. String precision and general number formatting can shorten output. The final byte check still applies. A Lua program can catch the fork’s string error. The managed runner must address this separately before it can guarantee termination.

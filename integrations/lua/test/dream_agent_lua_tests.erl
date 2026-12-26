@@ -106,3 +106,16 @@ inspect([Bin], State) ->
     %% Hold the binary across collection so this exercises the VM check.
     true = erlang:garbage_collect(),
     {[is_binary(Bin)],State}.
+
+%% Use the fork's fixture to distinguish a checked formatting rejection
+%% from a heap stop while constructing padding that must be discarded.
+format_allocation_test() ->
+    State = luerl_sandbox:init_workflow(),
+    Heap = #{size => 100000, kill => true, include_shared_binaries => true,
+             error_logger => false},
+    Flags = #{max_time => 2000, max_string_size => 1024,
+              spawn_opts => [{max_heap_size,Heap}]},
+    ?assertMatch({ok,[1024],_}, luerl_sandbox:run(
+        <<"return #string.format('a%1023s','x')">>,Flags,State)),
+    ?assertMatch({lua_error,string_too_long,_}, luerl_sandbox:run(
+        <<"return string.format('%100000s','x')">>,Flags,State)).

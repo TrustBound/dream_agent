@@ -1,4 +1,4 @@
 [{<<"luerl">>,
   {git,"https://github.com/TrustBound/luerl.git",
-       {ref,"4b84b89c6e8b64de8f97c92abcbb92d421e13886"}},
+       {ref,"b4376e0411ca3d051ce64fa74becd6ff78d387e8"}},
   0}].
