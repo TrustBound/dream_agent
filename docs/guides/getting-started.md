@@ -8880,3 +8880,34 @@ pub fn inspect_matches(
   load_matches(Search(query), connection, for: readers)
 }
 ```
+
+## Register a file store with an agent
+
+Supply your typed file schema and encoder alongside the scoped store. Register it once and pass the current caller to the offered tool on every invocation. Check both names before a move. The integration fixture runs create, insert, replacement, rename, view and deletion against the same temporary state. It checks the rows before and after a refused read, a disallowed destination, traversal and an oversized edit.
+
+### Offer a scoped file store <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/file_agent.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/agent.{type Agent, add_memory}
+import dream_agent/memory.{
+  type Store, memory, owner_audience, set_audience, set_store,
+}
+import dream_agent/schema.{type Schema}
+import dream_agent/store/file_types.{type File}
+import gleam/json.{type Json}
+
+pub fn offer_files(
+  agent: Agent(services, input, output),
+  store: Store(services, File),
+  schema: Schema(File),
+  encode: fn(File) -> Json,
+) -> Agent(services, input, output) {
+  let files =
+    memory(name: "files", schema: schema, to_json: encode, describe: fn(file) {
+      file.path
+    })
+    |> set_store(store)
+    |> set_audience(owner_audience)
+  add_memory(agent, files)
+}
+```
