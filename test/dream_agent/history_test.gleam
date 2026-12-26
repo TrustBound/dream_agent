@@ -442,6 +442,104 @@ pub fn tests() -> TestSuite {
       |> or_fail_with("Expected a provider-bound summary")
     }),
 
+    it(
+      "preserve original coordinates when a fork reuses an item identifier",
+      fn() {
+        // Arrange
+        let original = source("question")
+        let fork =
+          Source(
+            ..original,
+            session: SessionId(v5(nil, "fork")),
+            run: RunId(v5(nil, "branch")),
+          )
+        let local = Sourced(Original(fork), UserText("Fork message"))
+        let prefix =
+          Input(origin("entry"), [
+            question(),
+            Sourced(origin("secret"), UserText("Private")),
+          ])
+        let branch = Input(Original(fork), [local])
+        let entries = [prefix, branch]
+        let selection =
+          Selection(entries, from_list([source("entry"), original]))
+        // Act
+        let assert Ok(view) =
+          load_history(
+            selection,
+            read_selection,
+            for: audience([Some(reader())]),
+          )
+        let actual = #(get_sources(view), get_messages(view))
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #([source("entry"), original], [UserMessage([UserText("Question")])]),
+        )
+        |> or_fail_with(
+          "Expected the original item alone even when the fork reuses its identifier",
+        )
+      },
+    ),
+    it("recheck a handoff after clearing the remaining tool result", fn() {
+      // Arrange
+      let entries = conversation()
+      let assert Ok(previous) =
+        load_history(entries, read_for_audience, for: audience([]))
+      let assert Ok(shared) =
+        load_history(
+          entries,
+          read_for_audience,
+          for: audience([Some(reader())]),
+        )
+      let current =
+        Selection(
+          entries,
+          from_list([
+            source("entry"),
+            source("question"),
+            source("notice"),
+            source("reply"),
+            source("text"),
+            source("call"),
+            source("outcome"),
+            source("summary"),
+          ]),
+        )
+      // Act
+      let assert Ok(after_clear) =
+        load_history(current, read_selection, for: audience([Some(reader())]))
+      let actual = #(
+        get_messages(previous),
+        get_messages(shared),
+        get_messages(after_clear),
+        get_sources(after_clear),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(
+          all_messages(),
+          allowed_messages(),
+          [
+            UserMessage([UserText("Question"), Notice("peer", "received")]),
+            AssistantMessage([AssistantText("Start")]),
+          ],
+          [
+            source("entry"),
+            source("question"),
+            source("notice"),
+            source("reply"),
+            source("text"),
+          ],
+        ),
+      )
+      |> or_fail_with(
+        "Expected the handoff to withhold the private summary, cleared tool exchange and their source references",
+      )
+    }),
     it("retain all source identities when only the author reads", fn() {
       // Arrange
       let entries = conversation()
