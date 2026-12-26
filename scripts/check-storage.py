@@ -2537,6 +2537,7 @@ def check_memory_search(psql, env, support, execute):
     install = (directory / "install.sql").read_text()
     search = (directory / "search.sql").read_text()
     exercise = (ROOT / "test/sql/memory_search.sql").read_text().replace(":query", search)
+    exercise = exercise.replace(":removal", (directory / "forget.sql").read_text())
     execute(support + "BEGIN; CREATE EXTENSION vector; " +
             "SELECT pg_temp.verify(vector_available,'pgvector detected') FROM (" +
             capability.strip().removesuffix(";") + ") v; SET LOCAL ROLE fixture_migrator;" +

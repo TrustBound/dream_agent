@@ -20,6 +20,55 @@ INSERT INTO agent_memory_entries
   (99004,'lee',ARRAY['sales','review'],false,'policy','[1,0]')
  ) v(n,owner_id,roles,only_owner,document,coords);
 -- Bind each reader separately. A hidden, higher-scoring row must never win.
+SAVEPOINT bulk_membership;
+-- An independent entry can share a body across collections.
+INSERT INTO agent_memory_entries SELECT organization,pg_temp.id(99010),reference,
+ owner_id,everyone,permitted_roles,only_owner,origin,document,embedding,space
+ FROM agent_memory_entries WHERE reference=pg_temp.id(99001);
+CREATE FUNCTION pg_temp.remove_entries(readers agent_reader_columns[], sources uuid[], targets uuid[])
+ RETURNS bigint LANGUAGE plpgsql AS $$
+ DECLARE changed bigint;
+ BEGIN
+   EXECUTE $statement$
+:removal
+$statement$ INTO changed USING pg_temp.id(99000),readers,sources,pg_temp.id(99009),targets;
+   RETURN changed;
+ END
+$$;
+DO $bulk$
+DECLARE
+ sales agent_reader_columns := ('red','lee',ARRAY['sales'],false);
+ review agent_reader_columns := ('red','pat',ARRAY['review'],false);
+ other agent_reader_columns := ('blue','lee',ARRAY['review'],false);
+ sources uuid[] := ARRAY(SELECT pg_temp.id(n) FROM generate_series(99001,99007) n);
+ targets uuid[] := ARRAY[pg_temp.id(99001),pg_temp.id(99002),pg_temp.id(99003),pg_temp.id(99004),pg_temp.id(99007)];
+BEGIN
+ PERFORM pg_temp.verify(pg_temp.remove_entries(ARRAY[sales,other],sources,targets)=0,
+   'a mismatched tenant cannot remove any entry');
+ PERFORM pg_temp.verify(pg_temp.remove_entries(ARRAY[sales,NULL],sources,targets)=0,
+   'a missing reader cannot remove any entry');
+ PERFORM pg_temp.verify(pg_temp.remove_entries(ARRAY[sales,review],sources,NULL)=0,
+   'missing targets never mean the whole collection');
+ PERFORM pg_temp.verify(pg_temp.remove_entries(ARRAY[sales,review],
+   array_remove(sources,pg_temp.id(99006)),ARRAY[pg_temp.id(99004)])=0,
+   'a missing transitive source blocks the derived entry');
+ PERFORM pg_temp.verify(pg_temp.remove_entries(ARRAY[sales,review],sources,targets)=2,
+   'distinct roles permit the two shared entries');
+ PERFORM pg_temp.verify(pg_temp.remove_entries(ARRAY[sales,review],sources,targets)=0,
+   'repeating the same removal changes no additional entries');
+ PERFORM pg_temp.verify((SELECT array_agg(reference ORDER BY reference)=ARRAY[pg_temp.id(99002),pg_temp.id(99003)]
+   FROM agent_memory_entries WHERE collection=pg_temp.id(99000)),
+   'preserve restricted entries');
+ PERFORM pg_temp.verify(EXISTS(SELECT FROM agent_memory_entries WHERE collection=pg_temp.id(99010))
+   AND EXISTS(SELECT FROM agent_content_bodies WHERE reference=pg_temp.id(99001)),
+   'preserve another collection and its shared source');
+ PERFORM agent_use_organization('blue');
+ PERFORM pg_temp.verify(EXISTS(SELECT FROM agent_memory_entries WHERE reference=pg_temp.id(99007)),
+   'foreign membership survives the red mutation');
+END
+$bulk$;
+ROLLBACK TO SAVEPOINT bulk_membership;
+\echo Verified bulk removal against current readers, transitive sources and requested membership
 CREATE FUNCTION pg_temp.search(mode text, readers agent_reader_columns[], sources uuid[])
  RETURNS TABLE(reference uuid,body bytea,origin jsonb,owner_id text,everyone boolean,
    permitted_roles text[],only_owner boolean,score double precision)
