@@ -794,6 +794,25 @@ def check_competing_answers(psql, env, support):
     print("Verified competing answers, role revocation and one durable wake-up")
 
 
+def check_sponsor_status(psql, env, support):
+    scope = support + "SET ROLE fixture_writer; SET dream_agent.organization='red';"
+    compete_for_work(psql, env, scope, """
+        BEGIN;
+        WITH submission AS (
+          SELECT ROW('red',pg_temp.id(93001),'v1','alex','suspend')::agent_sponsor_change AS change
+        )
+        SELECT agent_save_sponsor_change(change,
+          ROW(pg_current_xact_id(),'alex',change,'allow',pg_temp.id(93003)),pg_temp.id(93005))='suspended'
+          FROM submission;
+    """, """
+        SELECT pg_temp.verify(agent_lock_sponsor_status('red',pg_temp.id(93001))='suspended',
+          'a waiting start sees the committed suspension');
+    """)
+    verify = support + (ROOT / "test/sql/reload_sponsor_status.sql").read_text()
+    subprocess.run(psql, input=verify, text=True, env=env, check=True)
+    print("Verified sponsor suspension serialized with a start, restore and actor attribution")
+
+
 def check_live_reviewer(psql, env, support):
     setup = """
         SET ROLE fixture_migrator;
@@ -2399,6 +2418,7 @@ def check_schema(psql, env, restart):
     check_helper_admission(psql, env, support)
     check_wakeup_listener(psql, env, support)
     check_live_reviewer(psql, env, support)
+    check_sponsor_status(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_timers.sql").read_text())
     check_timer_races(psql, env, support)
     check_lease_renewal(psql, env, support)

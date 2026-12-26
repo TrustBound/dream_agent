@@ -2,8 +2,8 @@
 //// authority. The runtime must resolve the current binding and check the principal before dispatch.
 
 import dream_access.{
-  type AgentRef, type AuditRecord, type Principal, type Rules, Action, Actor,
-  AsItself, AuditRecord, Deny, InvalidScope,
+  type Actor, type AgentRef, type AuditRecord, type Principal, type Rules,
+  type Verdict, Action, Actor, Allow, AsItself, AuditRecord, Deny, InvalidScope,
 }
 import dream_agent/access.{type Operation, CancelRun, ResumeRun, Start}
 import dream_agent/action.{type ActionRef}
@@ -50,7 +50,7 @@ import dream_agent/topic.{
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
 import gleam/json.{type Json, string, to_string}
-import gleam/list.{all, append, contains, map, reverse, try_map}
+import gleam/list.{all, any, append, contains, map, reverse, try_map}
 import gleam/option.{type Option, None, Some, unwrap}
 import gleam/result.{try}
 import gleam/time/duration.{type Duration, to_seconds_and_nanoseconds}
@@ -246,11 +246,65 @@ pub type StartSource {
   ScheduledBy(tick: Tick)
 }
 
+/// The current start gate for one organization and stable agent reference.
+pub type SponsorStatus {
+  /// Evaluate the current start rules and sponsor membership.
+  StartsEnabled
+  /// A sponsor has stopped new independent starts.
+  StartsSuspended
+}
+
+/// A requested change to independent starts. This cannot grant a Start rule.
+pub type SponsorChange {
+  /// Block submitted and scheduled starts.
+  SuspendAgent
+  /// Remove the suspension and keep all current permission checks.
+  RestoreAgent
+}
+
+/// The protected state supplied by the harness under the same lock as starts.
+pub type SponsorScope(services) {
+  /// The current authenticated principal and transaction-bound services.
+  SponsorScope(person: Principal, services: services)
+}
+
+/// A private audit fact for the requested change.
+pub type SponsorRecord {
+  /// Include the active definition and the current person, even on refusal.
+  SponsorRecord(
+    pin: Pin,
+    by: Principal,
+    change: SponsorChange,
+    verdict: Verdict,
+  )
+}
+
+/// An adapter for one transaction. Bind the active registration, current
+/// membership, audit and gate to the same organization and agent lock.
+pub type SponsorChangeWriter(transaction, services) {
+  /// Authenticate the caller in load. Apply only an allowed change, returning
+  /// the stored gate. Roll back both writes on any error.
+  SponsorChangeWriter(
+    transaction: transaction,
+    registry: Registry(services),
+    load: fn(transaction, Pin, Principal) ->
+      Result(SponsorScope(services), Error(AgentError)),
+    record: fn(transaction, SponsorRecord) -> Result(Nil, Error(AgentError)),
+    apply: fn(transaction, SponsorRecord) ->
+      Result(SponsorStatus, Error(AgentError)),
+  )
+}
+
 /// Current facts from the protected start transaction.
 pub type StartScope(services) {
   /// Authenticate the submitter or recheck the exact due occurrence under
-  /// lock. Reject a revoked source or a disabled agent before returning.
-  StartScope(source: StartSource, services: services, rules: Rules(Operation))
+  /// lock. Reject a revoked source and supply the current suspension state.
+  StartScope(
+    source: StartSource,
+    services: services,
+    rules: Rules(Operation),
+    status: SponsorStatus,
+  )
 }
 
 /// The adapter must retain its locks until the decision and any new work
@@ -541,6 +595,58 @@ pub fn save_publication(
         publisher.nanoseconds,
       )
     }
+  }
+}
+
+/// Recheck the active registration and current sponsors before changing
+/// independent starts. Supply a transaction-bound writer. Never treat a
+/// restoration as permission to start an agent.
+///
+/// ### Change the gate for independent starts <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/sponsor_change.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AgentRef, type Principal}
+/// import dream_agent/authorization.{type ManagedResult}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{
+///   type SponsorChange, type SponsorChangeWriter, type SponsorStatus,
+///   save_sponsor_change,
+/// }
+/// import dream_errors.{type Error}
+///
+/// pub fn change_starts(
+///   agent: AgentRef,
+///   writer: SponsorChangeWriter(transaction, services),
+///   person: Principal,
+///   change: SponsorChange,
+/// ) -> Result(ManagedResult(SponsorStatus), Error(AgentError)) {
+///   save_sponsor_change(agent, writer, by: person, change:)
+/// }
+/// ```
+pub fn save_sponsor_change(
+  agent: AgentRef,
+  writer: SponsorChangeWriter(transaction, services),
+  by caller: Principal,
+  change change: SponsorChange,
+) -> Result(ManagedResult(SponsorStatus), Error(AgentError)) {
+  use pin <- try(find_active_pin(agent, writer.registry))
+  use scope <- try(writer.load(writer.transaction, pin, caller))
+  use Nil <- try(validate_start_source(
+    SubmittedBy(caller),
+    SubmittedBy(scope.person),
+  ))
+  use sponsors <- try(find_sponsor_loader(pin, writer.registry))
+  let request =
+    SponsorRecord(
+      pin,
+      scope.person,
+      change,
+      Deny("A current sponsor is required."),
+    )
+  case sponsors {
+    None -> save_sponsor_refusal(writer, request)
+    Some(loader) ->
+      authorize_sponsor_change(writer, request, scope.services, loader)
   }
 }
 
@@ -2002,6 +2108,68 @@ fn require_started_run(
   }
 }
 
+fn authorize_sponsor_change(
+  writer: SponsorChangeWriter(transaction, services),
+  request: SponsorRecord,
+  services: services,
+  loader: SponsorLoader(services),
+) -> Result(ManagedResult(SponsorStatus), Error(AgentError)) {
+  case loader.load(request.by.organization, services) {
+    Error(reason) -> {
+      let denied =
+        SponsorRecord(..request, verdict: Deny("Sponsor lookup failed."))
+      use Nil <- try(writer.record(writer.transaction, denied))
+      Error(reason)
+    }
+    Ok(people) -> apply_sponsor_change(writer, request, people)
+  }
+}
+
+fn apply_sponsor_change(
+  writer: SponsorChangeWriter(transaction, services),
+  request: SponsorRecord,
+  people: List(Principal),
+) -> Result(ManagedResult(SponsorStatus), Error(AgentError)) {
+  let person = request.by
+  case
+    all(people, is_current_organization(_, person.organization)),
+    any(people, is_current_sponsor(_, person.id))
+  {
+    True, True ->
+      save_sponsor_status(writer, SponsorRecord(..request, verdict: Allow))
+    _, _ -> save_sponsor_refusal(writer, request)
+  }
+}
+
+fn is_current_organization(person: Principal, organization: String) -> Bool {
+  person.organization == organization
+}
+
+fn is_current_sponsor(person: Principal, id: String) -> Bool {
+  person.id == id
+}
+
+fn save_sponsor_refusal(
+  writer: SponsorChangeWriter(transaction, services),
+  request: SponsorRecord,
+) -> Result(ManagedResult(SponsorStatus), Error(AgentError)) {
+  use Nil <- try(writer.record(writer.transaction, request))
+  Ok(AccessDenied("A current sponsor is required."))
+}
+
+fn save_sponsor_status(
+  writer: SponsorChangeWriter(transaction, services),
+  request: SponsorRecord,
+) -> Result(ManagedResult(SponsorStatus), Error(AgentError)) {
+  use Nil <- try(writer.record(writer.transaction, request))
+  use saved <- try(writer.apply(writer.transaction, request))
+  case request.change, saved {
+    SuspendAgent, StartsSuspended | RestoreAgent, StartsEnabled ->
+      Ok(Applied(saved))
+    _, _ -> Error(create_error(RuleScopeMismatch))
+  }
+}
+
 fn run_sponsored_start(
   attempt: StartAttempt(store, services, payload, value),
   sponsors: SponsorLoader(services),
@@ -2015,7 +2183,7 @@ fn run_sponsored_start(
     Error(failure) -> save_sponsor_failure(checked, failure)
     Ok(people) -> {
       let authority =
-        create_start_authority(attempt.pin, organization, people, scope.rules)
+        create_start_authority(attempt.pin, organization, people, scope)
       apply_start_authority(checked, authority)
     }
   }
@@ -2045,12 +2213,24 @@ fn create_start_authority(
   pin: Pin,
   organization: String,
   people: List(Principal),
-  rules: Rules(Operation),
+  scope: StartScope(services),
 ) -> ManagedAuthority {
   let actor = Actor(AsItself(pin.agent, organization, people), [])
   case people {
     [] -> Inactive(actor, organization, None, "No current sponsors.")
-    _ -> Current(actor, organization, None, rules)
+    _ -> get_sponsored_authority(actor, organization, scope)
+  }
+}
+
+fn get_sponsored_authority(
+  actor: Actor,
+  organization: String,
+  scope: StartScope(services),
+) -> ManagedAuthority {
+  case scope.status {
+    StartsSuspended ->
+      Inactive(actor, organization, None, "Independent starts are suspended.")
+    StartsEnabled -> Current(actor, organization, None, scope.rules)
   }
 }
 
