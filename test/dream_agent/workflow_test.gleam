@@ -88,9 +88,9 @@ import dream_agent/workflow.{
   ScriptRecord, SendFeedback, Single, Snapshot, Stage, Started, StepDone,
   StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot, StopReview, TimerDue,
   TimerElapsed, ToolAction, ToolEntry, Unconfirmed, Unstarted, Voters, Workflow,
-  Writer, create_revision_stage, create_script_budget, invocation_to_key,
-  run_review_step, run_revision_stage, run_script, run_script_replay,
-  run_script_with_journal, run_step, run_workflow, workflow,
+  Writer, create_revision_stage, create_script_budget, create_script_helper,
+  invocation_to_key, run_review_step, run_revision_stage, run_script,
+  run_script_replay, run_script_with_journal, run_step, run_workflow, workflow,
 }
 import dream_errors.{type Error, Conflict, Failed, Invalid}
 import dream_test/matchers.{be_equal, be_true, or_fail_with, should}
@@ -181,14 +181,73 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it(
+      "decode typed helper results for individual and parallel assignments",
+      fn() {
+        // Arrange
+        let source =
+          "local d=assign{agent='classify',say='invoice'} local g=assign_all({{agent='classify',say='invoice'},{agent='classify',say='return'}}) return d,g[1],g[2]"
+        // Act
+        let actual = run_host_steps(source, desk_journal())
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(["accounts", "accounts", "service"]))
+        |> or_fail_with("Expected projected registered desk outputs")
+      },
+    ),
+    it("reject a result from another helper before projection", fn() {
+      // Arrange
+      let source = "return assign{agent='classify',say='mismatch'}"
+      // Act
+      let actual = run_host_steps(source, desk_journal())
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(invalid_registration()))
+      |> or_fail_with("Expected a mismatched producing pin")
+    }),
+    it("reject a malformed result from a registered helper", fn() {
+      // Arrange
+      let source = "return assign{agent='classify',say='malformed'}"
+      // Act
+      let actual = run_host_steps(source, desk_journal())
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid stored output",
+          AgentError(None, None, StoredOutputInvalid(UnexpectedEndOfInput)),
+        )),
+      )
+      |> or_fail_with("Expected decoder failure")
+    }),
+    it("reject a different producing pin during replay", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say='a'}"
+      let saved =
+        lua_history(source, [
+          ScriptChildren(AssignOne(saved_child()), [
+            StoredOutput(parent().run.pin, encode("wrong")),
+          ]),
+        ])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), saved)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(invalid_registration()))
+      |> or_fail_with("Expected a pinned replay")
+    }),
     it("rebuild every host call without invoking a live operation", fn() {
       // Arrange
       let source =
         "local v=assign{agent='r',say='a'} local g=assign_all({{agent='r',say='a'}}) note('kept') return v,g[1],now()"
       let saved =
         lua_history(source, [
-          ScriptChildren(AssignOne(saved_child()), ["stored"]),
-          ScriptChildren(AssignGroup([saved_child()]), ["group"]),
+          ScriptChildren(AssignOne(saved_child()), [script_body("stored")]),
+          ScriptChildren(AssignGroup([saved_child()]), [script_body("group")]),
           ScriptLog("kept"),
           ScriptClock(from_unix_seconds(7)),
         ])
@@ -206,7 +265,7 @@ pub fn tests() -> TestSuite {
         "local v=assign{agent='r',say='a'} return v,assign{agent='r',say='a'}"
       let saved =
         lua_history(source, [
-          ScriptChildren(AssignOne(saved_child()), ["stored"]),
+          ScriptChildren(AssignOne(saved_child()), [script_body("stored")]),
         ])
       // Act
       let actual = run_lua_replay(lua_definition(source), saved)
@@ -298,7 +357,7 @@ pub fn tests() -> TestSuite {
       let source = "return assign{agent='unknown',say='a'}"
       let saved =
         lua_history(source, [
-          ScriptChildren(AssignOne(saved_child()), ["stored"]),
+          ScriptChildren(AssignOne(saved_child()), [script_body("stored")]),
         ])
       // Act
       let actual = run_lua_replay(lua_definition(source), saved)
@@ -322,7 +381,7 @@ pub fn tests() -> TestSuite {
       let source = "return assign{agent='r',say='b'}"
       let saved =
         lua_history(source, [
-          ScriptChildren(AssignOne(saved_child()), ["stored"]),
+          ScriptChildren(AssignOne(saved_child()), [script_body("stored")]),
         ])
       // Act
       let actual = run_lua_replay(lua_definition(source), saved)
@@ -801,6 +860,22 @@ pub fn tests() -> TestSuite {
     it("reject a missing child report", fn() {
       // Arrange
       let source = "return assign{agent='r',say='missing'}"
+      // Act
+      let actual = run_host(source)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(ScriptHostFailed))),
+        )),
+      )
+      |> or_fail_with("Expected the checked script outcome")
+    }),
+    it("reject a child job that exits before replying", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say='gone'}"
       // Act
       let actual = run_host(source)
       // Assert
@@ -10231,8 +10306,22 @@ fn script_journal() -> ScriptJournal(String) {
     })
   let helpers =
     from_list([
-      #("r", #(binding(), definition())),
-      #("old", #(binding(), text_definition(DefinitionVersion("old")))),
+      #(
+        "r",
+        create_script_helper(
+          binding(),
+          definition: definition(),
+          present: script_text,
+        ),
+      ),
+      #(
+        "old",
+        create_script_helper(
+          binding(),
+          definition: text_definition(DefinitionVersion("old")),
+          present: script_text,
+        ),
+      ),
     ])
   ScriptJournal(steps, mapped_registry(), helpers, start_script_child)
 }
@@ -10259,7 +10348,7 @@ fn start_script_child(owner, key, dispatch, reply) {
       let assert True =
         children
         == [ScriptAssignment("r", pin, "a"), ScriptAssignment("r", pin, "b")]
-      Ok(spawn(fn() { reply(Ok(["A", "B"])) }))
+      Ok(spawn(fn() { reply(Ok([script_body("A"), script_body("B")])) }))
     }
     AssignOne(child) -> start_script_single(key, child, reply)
   }
@@ -10268,9 +10357,13 @@ fn start_script_child(owner, key, dispatch, reply) {
 fn start_script_single(key, child: ScriptAssignment, reply) {
   case child.message {
     "a" -> start_script_answer(key, reply)
+    "gone" -> Ok(spawn(fn() { Nil }))
     "missing" -> Ok(spawn(fn() { reply(Ok([])) }))
     "failed" -> Ok(spawn(fn() { reply(Error(Nil)) }))
-    "big" -> Ok(spawn(fn() { reply(Ok([gleam_string_repeat("x", 1025)])) }))
+    "big" ->
+      Ok(
+        spawn(fn() { reply(Ok([script_body(gleam_string_repeat("x", 1025))])) }),
+      )
     "self" -> Ok(self())
     _ -> Error(Nil)
   }
@@ -10278,7 +10371,7 @@ fn start_script_single(key, child: ScriptAssignment, reply) {
 
 fn start_script_answer(key, reply) {
   let assert True = key == step("demo/lua/2")
-  Ok(spawn(fn() { reply(Ok(["A"])) }))
+  Ok(spawn(fn() { reply(Ok([script_body("A")])) }))
 }
 
 fn lua_access(key) {
@@ -10326,4 +10419,70 @@ fn run_lua_replay(definition: ScriptDefinition, history: ScriptHistory) {
     decoder: decode_list(decode_text),
     evidence: None,
   )
+}
+
+fn script_text(value: String) {
+  value
+}
+
+fn script_body(value) {
+  StoredOutput(child_pin(), encode(value))
+}
+
+fn desk_journal() {
+  let assert Ok(registry) =
+    front_desk()
+    |> add_agent(binding(), definition: definition())
+    |> validate_config
+  let helper =
+    create_script_helper(
+      classifier(),
+      definition: desk_codec(),
+      present: format_desk,
+    )
+  ScriptJournal(
+    ..script_journal(),
+    registry:,
+    helpers: from_list([#("classify", helper)]),
+    start: start_desk,
+  )
+}
+
+fn format_desk(value) {
+  case value {
+    Billing -> "accounts"
+    Returns -> "service"
+    Unknown -> panic as "unexpected"
+  }
+}
+
+fn start_desk(_, key, dispatch, reply) {
+  let pin = Pin(create_agent_ref(namespace_oid), desk_codec().version)
+  let reports = get_reports(dispatch, key, pin)
+  Ok(spawn(fn() { reply(Ok(reports)) }))
+}
+
+fn get_reports(dispatch, key, pin) {
+  case dispatch {
+    AssignOne(child) -> get_desk_answer(child, key, pin)
+    AssignGroup(_) -> get_desk_group(key, pin)
+  }
+}
+
+fn get_desk_answer(child: ScriptAssignment, key, pin) {
+  let assert True = key == step("demo/lua/1")
+  get_desk_report(child.message, pin)
+}
+
+fn get_desk_report(message, pin) {
+  case message {
+    "mismatch" -> [script_body("billing")]
+    "malformed" -> [StoredOutput(pin, "")]
+    _ -> [StoredOutput(pin, encode("billing"))]
+  }
+}
+
+fn get_desk_group(key, pin) {
+  let assert True = key == step("demo/lua/2")
+  [StoredOutput(pin, encode("billing")), StoredOutput(pin, encode("returns"))]
 }
