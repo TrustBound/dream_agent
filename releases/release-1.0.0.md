@@ -192,6 +192,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Sign each authorized Titan V2 InvokeModel request and save reported usage before decoding its vector.
+
 - Send a float-vector batch through the trusted transport and save usage before correlating indexed vectors.
 
 - Pair original input with checked model output for a typed, replayable update stage.

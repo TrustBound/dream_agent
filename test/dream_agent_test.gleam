@@ -15,6 +15,7 @@ import dream_agent/authorization_risk_test
 import dream_agent/authorization_test
 import dream_agent/batch_test
 import dream_agent/bedrock_claude_test
+import dream_agent/bedrock_embedding_test
 import dream_agent/bedrock_provider_test
 import dream_agent/bedrock_stream_test
 import dream_agent/bedrock_test
@@ -148,6 +149,7 @@ pub fn main() {
     subagent_test.tests(),
     team_test.tests(),
     summary_test.tests(),
+    bedrock_embedding_test.tests(),
     bedrock_test.tests(),
     bedrock_stream_test.tests(),
     bedrock_provider_test.tests(),
