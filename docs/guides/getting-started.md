@@ -8607,3 +8607,38 @@ pub fn preview(definition: Memory(services, String), note: String) -> String {
 ```
 
 The store binds the trusted writer and tenant. Save the exact item together with its evaluated audience and original source. An owner must still have permission to read. For a shared read, apply every reader’s current permission and the item audience in the same query. Distinct readers may qualify through different roles. A memory save grants no authority to publish a procedure.
+
+## Exercise a local memory store
+
+Start a collection for the lifetime of its owner process. Supply pure search and source checks. The source check must verify the current audience against the source and every dependency, including removals. Bind the writer after authorization, and supply a fresh access decision to each find or forget operation. The store checks the same row conditions for both operations. Each reader can qualify through a different role. Provide only tools that enforce the same checks.
+
+### Bind a local collection to a writer <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/local_store.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/history.{type Source}
+import dream_agent/memory.{type Search, type Store}
+import dream_agent/store/in_memory.{
+  type Collection, create_in_memory_store, start_collection, stop_collection,
+}
+import dream_agent/tool.{type Tool}
+
+pub fn collection(
+  matches: fn(Search, String) -> Bool,
+  visible: fn(Source, AudienceAccess) -> Bool,
+) -> Collection(String) {
+  start_collection(matches:, visible:)
+}
+
+pub fn notes(
+  collection: Collection(String),
+  writer: AudienceAccess,
+  tools: fn() -> List(Tool(services)),
+) -> Store(services, String) {
+  create_in_memory_store(collection, writer:, tools:)
+}
+
+pub fn close(collection: Collection(String)) -> Nil {
+  stop_collection(collection)
+}
+```
