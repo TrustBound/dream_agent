@@ -8139,3 +8139,22 @@ For a PostgreSQL adapter, migration 93 stores `agent_sponsor_status` by organiza
 Update each `SponsorWriter.load` to supply the fourth field of `StartScope` from the protected store. Hold `agent_lock_sponsor_status` through admission and map the stored state to `StartsEnabled` or `StartsSuspended`. A suspension blocks new submitted and scheduled starts. Restoration leaves sponsor membership and the ordinary `Start` check in force. Existing runs use their own controls.
 
 [Authorization for people and agents](authorization.html) shows how to separate acting, reviewing and reading.
+
+## Test the authorization boundary
+
+The tests in `test/dream_agent/authorization_risk_test.gleam` use the [OWASP 2026 agent risk categories](https://genai.owasp.org/agentic-applications-2026/asi01-agent-goal-hijack/) to exercise specific permission checks. The tests observe both the transaction’s private audit record and calls to the protected operation. Check your own policy, sandbox, transport and storage separately. A permitted request can still be unsafe.
+
+| Risk | Example stopped by the authorization check |
+| --- | --- |
+| ASI01 | Substituting another goal for the one the actor may assess |
+| ASI02 | Dispatching a changed revision under a grant for the prior version |
+| ASI03 | Calling a tool after losing the required role |
+| ASI04 | Substituting an unapproved server for a permitted server |
+| ASI05 | Calling a shell tool through an explicitly denied path |
+| ASI06 | Turning a memory write into a publication of changed instructions |
+| ASI07 | Adding a second agent to a permitted publication path |
+| ASI08 | Propagating work to a different workflow definition |
+| ASI09 | Relying on receipt access to approve an action |
+| ASI10 | Acting under a sponsor’s administrative rights |
+
+Also check the audience when reusing data. The shared-history test keeps an authorized receipt and excludes a summary that depends on an inaccessible source. The adapter must enforce the full audience in the store before returning any content.
