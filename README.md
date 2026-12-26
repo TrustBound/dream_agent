@@ -97,6 +97,8 @@ The first release is in development. Check out the release branch and run `make 
 
 [Getting started](docs/guides/getting-started.md) explains the example and its assumptions.
 
+[Authorization for people and agents](docs/guides/authorization.md) shows how to check each participant independently.
+
 ## Requirements
 
 CI uses Gleam 1.19.2 and Erlang/OTP 28 with native coverage. The runtime dependencies are `dream_access`, `dream_errors`, `dream_uuid`, `gleam_erlang`, `gleam_json`, `gleam_stdlib` and `gleam_time`. The standalone step API needs no database or managed runtime.

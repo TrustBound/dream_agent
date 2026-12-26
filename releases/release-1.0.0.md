@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Check the permissions of agents, reviewers and readers separately with the new authorization guide.
+
 - Protect independent starts with an audited sponsor change and a transaction-scoped status check.
 
 - Recover a reviewer’s choice of draft, feedback or stop through the original workflow decision.
