@@ -36,6 +36,26 @@ def expect_type_error(root, problem, expression, markers, imports=""):
     print(f"Detected {problem}")
 
 
+def check_vote_forms(copy):
+    imports = ("import dream_agent/workflow.{type Voter, Voters, add_vote_stage}\n"
+               "pub type Decision { Pass Hold }")
+    expect_type_error(copy, "a voting stage without a first member",
+                      'Voters(others: [])',
+                      ["Incorrect arity", "first"], imports)
+    expect_type_error(copy, "a text veto where a typed decision is required",
+                      'fn(voter: Voter(Nil, String, Decision, String)) { '
+                      'add_vote_stage(definition, Voters(voter, []), veto: ["hold"], tie: Hold) }',
+                      ["Type mismatch", "Decision", "String"], imports)
+    expect_type_error(copy, "a panel with incompatible choices",
+                      'fn(one: Voter(Nil, String, Decision, String), '
+                      'two: Voter(Nil, String, Int, String)) { Voters(one, [two]) }',
+                      ["Type mismatch", "Decision", "Int"], imports)
+    expect_type_error(copy, "a voting stage following an incompatible result",
+                      'fn(voter: Voter(Nil, Int, Decision, String)) { '
+                      'add_vote_stage(definition, Voters(voter, []), veto: [], tie: Hold) }',
+                      ["Type mismatch", "Int", "String"], imports)
+
+
 def check_map_forms(copy):
     imports = ("import dream_agent/workflow.{add_map_stage}\n"
                "import dream_agent/config.{type Definition}")
@@ -115,6 +135,7 @@ def main():
         copy = Path(directory) / package
         shutil.copytree(".", copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
         check_schedule_forms(copy)
+        check_vote_forms(copy)
         check_map_forms(copy)
         check_parallel_forms(copy)
         check_agent_capacity(copy)

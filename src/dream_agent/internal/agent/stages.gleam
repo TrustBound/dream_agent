@@ -57,8 +57,13 @@ pub type Branch {
   )
 }
 
+pub type JoinOrder {
+  ByPosition
+  ByCommit(decided: fn(List(#(Int, String))) -> Result(Bool, Error(AgentError)))
+}
+
 pub type Batch {
-  Batch(rule: Requirement, branches: List(Branch))
+  Batch(rule: Requirement, branches: List(Branch), order: JoinOrder)
 }
 
 pub type DispatchInput {

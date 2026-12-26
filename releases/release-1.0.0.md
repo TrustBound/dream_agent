@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Resume unfinished voters, check the durable commit order and resolve tied counts with the caller’s choice.
+
 - Preserve the request revision across a delayed MCP catalog read and reject malformed tool descriptions without returning a partial list. A stale prepared request now reports `ToolListChanged`. Check freshness per audience and follow each opaque continuation explicitly.
 
 - Drive one agent directly or compose it with a helper or a scheduler using the same typed input and result.
