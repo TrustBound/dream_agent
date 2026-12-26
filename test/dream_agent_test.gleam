@@ -85,6 +85,7 @@ import dream_agent/timer_test
 import dream_agent/tool_test
 import dream_agent/topic_test
 import dream_agent/trace_test
+import dream_agent/transition_test
 import dream_agent/turn_test
 import dream_agent/usage_test
 import dream_agent/wakeup_test
@@ -184,6 +185,7 @@ pub fn main() {
     topic_test.tests(),
     hook_test.tests(),
     trace_test.tests(),
+    transition_test.tests(),
     turn_test.tests(),
     usage_test.tests(),
     wakeup_test.tests(),

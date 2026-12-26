@@ -8283,3 +8283,11 @@ pub fn drive(
 Bind the evidence lookup to the exact killed process. A kill alone gives `Interrupted(WorkerKilled)`. For confirmed heap enforcement the surviving owner calls `save` with `StoppedAtLimit(MemoryLimit(words))`. Use the organization writer under the original lease and version. Cancel active descendants under current authority and resolve open decisions in the same transaction before calling `agent_stop_run_memory` with the registered instance and the effective word count. Commit before returning success.
 
 `SavedStop` leaves the run closed without a crash or restart. On `UnsavedStop`, reconcile the stop against the stored process exit and run version. Preserve pending external effects for receipt checks.
+
+## Check a paused workflow before changing its definition
+
+Use `transition.validate_mapping` with the full authorized history of completed and outstanding work and a separate inventory from the proposed definition. The adapter resolves each registered input and result codec to its immutable reference. Record the exact selected child pin, timer identity and absolute due time, decision, or tool and action revision. Each key includes the loop position. Preserve the original journal coordinates for a completed effect.
+
+For example, rename the completed step from `lookup` to `fetch` by linking those two versioned step keys. Link the consuming join as well. Its new dependency list must refer to `fetch` in the corresponding position. A changed receipt, different attempt, or dropped dependency fails validation. An inserted future step has no recorded work to carry over.
+
+`Compatible` means the proposed inventory accounts for the original work. An in-flight attempt still needs reconciliation before dispatch. `Rejected` identifies the step to inspect. `DifferentRun` means the inventories disagree about the tenant or run. Leave the run paused on any conflict. Check current authority, approvals, lease and paused version at commit.
