@@ -9005,3 +9005,27 @@ pub fn stage_store(
   create_run_store(RunMemory(collection, key.run), writer:, tools:)
 }
 ```
+
+## Publish a stored procedure version
+
+Bind the publisher to an authenticated caller and a single transaction. Lock the exact stored version, its source chain and the effective application policy or validate their revisions at commit. Append the audit record with the decision ID, transaction time and effective policy identity. Only an allowed verdict publishes this version. Commit denials and review requests as decisions without publishing. An ordinary save cannot grant publication rights. Recheck current access and content availability every time instructions are loaded.
+
+### Authorize a specific version <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/publish_version.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/authorization.{type ManagedResult}
+import dream_agent/error.{type AgentError}
+import dream_agent/identity.{type DecisionId}
+import dream_agent/procedure.{
+  type Publisher, type Version, save_publication_decision,
+}
+import dream_errors.{type Error}
+
+pub fn publish_version(
+  version: Version,
+  decision: DecisionId,
+  publisher: Publisher,
+) -> Result(ManagedResult(DecisionId), Error(AgentError)) {
+  save_publication_decision(version, decision:, using: publisher)
+}
+```
