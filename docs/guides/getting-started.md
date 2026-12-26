@@ -8202,3 +8202,9 @@ The PostgreSQL fixtures hold the escalation open until the competing transaction
 Bind evidence to the exact review as well as the action and revision. A case record from another decision cannot resolve the current one, even when both decisions concern the same refund. Pending evidence, revoked permission and changed details leave the original review paused.
 
 After takeover reload the existing decision and its history. A duplicate submission cannot add a second approval or wake. If cancellation wins, a late answer stays in refusal history and leaves the run cancelled.
+
+## Verify the optional Lua interpreter
+
+The optional Lua workflow integration uses the TrustBound Luerl fork. From the repository root, run `(cd integrations/lua && rebar3 eunit)` to verify the pinned interpreter. The package check runs this suite too. Rebar3 builds the parser and scanner from the same commit as the interpreter. Ordinary Gleam applications can use the agent loop without loading Lua.
+
+Start each workflow with `luerl_sandbox:init_workflow/0` before binding approved host functions. Pass the resulting state and explicit controls to `luerl_sandbox:run/3`. Supply `max_time` explicitly. A trusted host function can call `luerl_sandbox:await_reply/2` with a monitored job PID and a fresh reply reference. Only this wait pauses the script clock. The harness owns the child deadline and cancellation. When setting `max_reductions`, pass `reduction_interval` as whole milliseconds from 1 through 4,294,967,295. The tests cover removed globals, denied calls, a permitted host function, fresh state, the explicit sampling interval and the fork’s string boundary. The test inputs do not select runtime settings. The managed workflow runner and replay still require their own integration.

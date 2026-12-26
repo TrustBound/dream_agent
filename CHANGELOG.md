@@ -12,6 +12,8 @@
 
 ### Added
 
+- Verify the pinned TrustBound Luerl workflow sandbox in package CI.
+
 - Exercise role and case review under competing cancellation, duplicate submission and recovery.
 
 - Exercise competing deadlines, transfers and answers while an escalation holds the decision lock.
