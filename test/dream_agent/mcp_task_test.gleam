@@ -51,6 +51,80 @@ import snippets/open_input.{ask_peer}
 
 pub fn tests() -> TestSuite {
   describe("Durable MCP tasks", [
+    it(
+      "retain the action through a changed provider call and a later task poll",
+      fn() {
+        // Arrange
+        let first = binding()
+        let next =
+          Invocation(
+            ..first.invocation,
+            run_id: RunId(max),
+            attempt: AttemptId(nil),
+            call_id: "provider-retry",
+          )
+        let retry = InputBinding(..first, invocation: next)
+        let saved = save_for(retry)
+        let intent = first.invocation.action_ref
+        // Act
+        let actual = finish_on_fresh_connection(saved)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          intent,
+          ActionRevision(namespace_url),
+          AttemptId(nil),
+          RunId(max),
+          "provider-retry",
+          IntegerId(8),
+          IntegerId(9),
+          RemoteTaskId("task/α"),
+        ))
+        |> or_fail_with(
+          "Keep the intended action despite new run, provider, task and poll identities",
+        )
+      },
+    ),
+    it(
+      "reject the first task for another intentional action with identical wire IDs",
+      fn() {
+        // Arrange
+        let first = binding()
+        let second =
+          Invocation(
+            ..first.invocation,
+            action_ref: ActionRef(max),
+            attempt: AttemptId(nil),
+          )
+        let key =
+          InputKey(InputBinding(..first, invocation: second), IntegerId(8))
+        let saved = save_for(first)
+        // Act
+        let actual = recover_work(key, journal(Some(Recorded(saved))))
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(cause(TaskBindingChanged)))
+        |> or_fail_with("Never correlate intent by provider or RPC ID")
+      },
+    ),
+    it("reject a stale handle when the approved details have changed", fn() {
+      // Arrange
+      let first = binding()
+      let changed =
+        Invocation(..first.invocation, revision: ActionRevision(max))
+      let key =
+        InputKey(InputBinding(..first, invocation: changed), IntegerId(8))
+      let saved = save_for(first)
+      // Act
+      let actual = recover_work(key, journal(Some(Recorded(saved))))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(cause(TaskBindingChanged)))
+      |> or_fail_with("Keep approved details with their original task")
+    }),
     it("record the zero hint and preserve the effective deadline", fn() {
       // Arrange
       let seed = offer(",\"pollIntervalMs\":0")
@@ -847,9 +921,13 @@ fn connect(server, client_tasks, server_tasks) {
 }
 
 fn ask(fields, client_tasks, server_tasks) {
+  ask_for(fields, client_tasks, server_tasks, binding())
+}
+
+fn ask_for(fields, client_tasks, server_tasks, source) {
   let #(revision, transport, wire) =
     connect("service", client_tasks, server_tasks)
-  let assert Ok(exchange) = ask_peer(revision, tool(8), binding())
+  let assert Ok(exchange) = ask_peer(revision, tool(8), source)
   let _sent = receive_forever(wire)
   let assert Ok(Matched(IntegerId(8))) =
     accept_document(
@@ -888,10 +966,11 @@ fn stored() {
   snapshot
 }
 
-fn poll_result(saved, fields) {
+fn poll_result(saved: TaskSnapshot, fields) {
   let store = journal(Some(Recorded(saved)))
   let #(revision, transport, wire) = connect("service", True, True)
-  let assert Ok(pending) = check_state(origin(), revision, store, IntegerId(9))
+  let assert Ok(pending) =
+    check_state(saved.record.task.origin, revision, store, IntegerId(9))
   let #(id, document) = read_document(receive_forever(wire))
   let assert Ok(Matched(IntegerId(9))) =
     accept_document(
@@ -1060,4 +1139,32 @@ fn build_server_extensions(server_tasks) {
     True -> "{\"extensions\":{\"io.modelcontextprotocol/tasks\":{}}}"
     False -> "{}"
   }
+}
+
+fn save_for(source) {
+  let assert Ok(TaskCreated(seed)) =
+    ask_for(fields("working", ""), True, True, source)
+  let assert Ok(Recorded(saved)) =
+    record_handle(seed, journal(None), ManualPolling, from_unix_seconds(1))
+  saved
+}
+
+fn finish_on_fresh_connection(saved) {
+  let #(id, _, reply) =
+    poll(saved, details("completed", ",\"result\":{\"content\":[]}"))
+  let store = journal(Some(Recorded(saved)))
+  let assert Ok(Recorded(done)) =
+    record_progress(reply, store, ManualPolling, from_unix_seconds(2))
+  let task = done.record.task
+  let call = task.origin.binding.invocation
+  #(
+    call.action_ref,
+    call.revision,
+    call.attempt,
+    call.run_id,
+    call.call_id,
+    task.origin.id,
+    id,
+    task.id,
+  )
 }

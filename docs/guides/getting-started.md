@@ -8174,3 +8174,9 @@ To check a saved task, establish a fresh authorized revision for the same regist
 For `AwaitInput`, authorize each stored request and collect the required decisions. The transport adapter owns `tasks/update` for checked responses and `tasks/cancel` for remote cancellation. A local cancellation does not establish that the destination stopped. For `Finished`, validate the payload before use. A completed transport operation can still report a business failure. If cancellation has committed, retain verified evidence and notify authorized subscribers without resuming the run.
 
 Migration 94 provides `agent_save_mcp_task` and `agent_save_late_mcp_task`. Grant the trusted writer select and insert on `agent_mcp_tasks` and `agent_mcp_task_history` with the existing protected attempt, body, timer and evidence permissions. The active writer supplies the original attempt, the scoped handle reference and a fresh observation reference linked to its predecessor. Reuse that reference after an uncertain commit. Commit the transaction before exposing its receipt. The late writer verifies the source and attempt and submits action evidence to the original feed. A matching replay publishes once.
+
+## Distinguish an action from its task
+
+When a worker takes over, recover the original invocation from the task key. A status check uses a fresh RPC ID. It keeps the original action reference, revision, attempt, run and provider call ID even though the lease generation changed. No poll starts a new tool attempt.
+
+If the harness separately authorizes a new attempt for the same intent, carry the stable action reference into that invocation. Record its own attempt, run and provider call. A changed target or arguments need a new revision and current authorization. Another intentional operation needs a new reference even if its arguments match. Never use a remote task ID, provider call ID or lease generation as the destination’s duplicate protection key.

@@ -12,6 +12,8 @@
 
 ### Added
 
+- Verify the original action reference across provider call changes and remote task recovery.
+
 - Recover negotiated MCP tasks with `save_task`, `load_task`, `start_task_poll` and `save_task_poll`. Handle the new `TaskCreated` exchange result. Migration 94 stores handles and observations.
 
 - Verify denied agent operations, attributed audit records and mixed-source history in authorization regression tests.
