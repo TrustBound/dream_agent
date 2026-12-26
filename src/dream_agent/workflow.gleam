@@ -796,6 +796,42 @@ pub fn add_parallel_stage(
   ))
 }
 
+/// Apply one pinned worker to each item. Preserve the input positions even
+/// when values repeat. All positions must succeed. Drive the resulting
+/// NeedParallel with the same ordered replies or run_parallel_stage.
+///
+/// ### Check every item in a list <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/map_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, type AgentBinding, agent}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/workflow.{add_map_stage}
+///
+/// pub fn check_items(
+///   worker: AgentBinding(services, item, checked),
+///   codec: Definition(item, checked),
+/// ) -> Agent(services, List(item), List(checked)) {
+///   agent(name: "checks") |> add_map_stage(worker, definition: codec)
+/// }
+/// ```
+pub fn add_map_stage(
+  agent: Agent(services, input, List(item)),
+  worker: AgentBinding(services, item, output),
+  definition definition: Definition(item, output),
+) -> Agent(services, input, List(output)) {
+  let branch = create_stage_branch(#(worker, definition))
+  // The stage stores both callbacks with the registered worker codec.
+  add_link(
+    agent,
+    Child(
+      [branch.target],
+      require_scalar,
+      fn(values) { build_mapped_batch(values, branch) },
+      fn(receipt) { parse_mapped_outputs(receipt, definition) },
+    ),
+  )
+}
+
 /// Inspect the original key, success rule and ordered inputs in a local harness.
 /// Resolve current access separately before executing a branch.
 ///
@@ -1877,6 +1913,25 @@ fn build_batch(
   rule: Requirement,
 ) {
   Scatter(Batch(rule, map(branches, create_stage_argument(_, value))))
+}
+
+fn build_mapped_batch(values: List(item), branch: StageBranch(item, output)) {
+  Scatter(Batch(Every, map(values, create_stage_argument(branch, _))))
+}
+
+fn parse_mapped_outputs(
+  receipt: Receipt,
+  definition: Definition(item, output),
+) -> Result(List(output), Error(AgentError)) {
+  // Both drivers validate each position and collect required parts in order.
+  try_map(receipt.parts, parse_mapped_output(_, definition))
+}
+
+fn parse_mapped_output(
+  part: #(Int, String),
+  definition: Definition(item, output),
+) -> Result(output, Error(AgentError)) {
+  parse_output(part.1, definition.output)
 }
 
 fn create_stage_argument(

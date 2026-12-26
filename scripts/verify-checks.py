@@ -36,6 +36,23 @@ def expect_type_error(root, problem, expression, markers, imports=""):
     print(f"Detected {problem}")
 
 
+def check_map_forms(copy):
+    imports = ("import dream_agent/workflow.{add_map_stage}\n"
+               "import dream_agent/config.{type Definition}")
+    expect_type_error(copy, "a map stage following a scalar",
+                      'fn(codec: Definition(String, String)) { '
+                      'add_map_stage(definition, helper, definition: codec) }',
+                      ["Type mismatch", "List(", "String"], imports)
+    expect_type_error(copy, "a worker with a different item type",
+                      'fn(parent: Agent(Nil, String, List(Int)), codec: Definition(String, String)) { '
+                      'add_map_stage(parent, helper, definition: codec) }',
+                      ["Type mismatch", "Int", "String"], imports)
+    expect_type_error(copy, "a mapped definition with a different output",
+                      'fn(parent: Agent(Nil, String, List(String)), codec: Definition(String, Int)) { '
+                      'add_map_stage(parent, helper, definition: codec) }',
+                      ["Type mismatch", "Int", "String"], imports)
+
+
 def check_parallel_forms(copy):
     imports = ("import dream_agent/workflow.{AllRequired, add_parallel_stage}\n"
                "import dream_agent/config.{type Definition}")
@@ -98,6 +115,7 @@ def main():
         copy = Path(directory) / package
         shutil.copytree(".", copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
         check_schedule_forms(copy)
+        check_map_forms(copy)
         check_parallel_forms(copy)
         check_agent_capacity(copy)
         guide = copy / "build/dev/docs" / package / "guides/index.html"
