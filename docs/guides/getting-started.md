@@ -9186,3 +9186,32 @@ pub fn read_goal_history(
   load_goal_history(query, using: reader, by: person)
 }
 ```
+
+## Load trusted instructions
+
+Use `load_procedure` with a library bound to the current audience. Resolve the effective policy for the exact version, including any withdrawal. A previous allow alone is insufficient. Join the version to its immutable content and check all sources in the same transaction. Return no body if a source has disappeared. Keep the origin with the resulting instructions and recheck access on reuse. This example chooses a block for the current request.
+
+### Read published instructions <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/read_procedure.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{type Sourced}
+import dream_agent/procedure.{type Library, type Version, load_procedure}
+import dream_agent/provider.{type InstructionBlock, CurrentInstructions}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn read_procedure(
+  target: Version,
+  readers: AudienceAccess,
+  library: Library,
+) -> Result(Option(Sourced(InstructionBlock)), Error(AgentError)) {
+  load_procedure(
+    target,
+    for: readers,
+    using: library,
+    as_block: CurrentInstructions,
+  )
+}
+```

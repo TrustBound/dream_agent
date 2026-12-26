@@ -7,13 +7,14 @@ import dream_agent/access.{
 }
 import dream_agent/authorization.{AccessDenied, Applied, Current}
 import dream_agent/error.{AgentError, agent_error_to_dream_error}
-import dream_agent/history.{Original, Source, Sourced}
+import dream_agent/history.{Original, Source, Sourced, Untraceable}
 import dream_agent/identity.{DecisionId, RunId, SessionId}
 import dream_agent/memory.{Search}
 import dream_agent/outcome.{HistoryDenied}
 import dream_agent/procedure.{
-  type Version, Policy, Publisher, Resolution, Version,
+  type Version, Library, Policy, Publisher, Resolution, Version,
 }
+import dream_agent/provider.{CurrentInstructions}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
@@ -22,10 +23,86 @@ import gleam/erlang/process.{new_subject, receive_forever, send}
 import gleam/option.{None, Some}
 import snippets/local_store.{close, collection, notes as open_notes}
 import snippets/publish_version.{publish_version}
+import snippets/read_procedure.{read_procedure}
 import snippets/typed_memory.{notes, record}
 
 pub fn tests() -> TestSuite {
   describe("Procedure publication", [
+    it("load the authorized version and preserve the exact origin", fn() {
+      // Arrange
+      let first = target("first")
+      let decision = publication(first)
+      let readers = SharedAccess(AllRows(person()), [])
+      let origin = Original(Source("red", SessionId(nil), RunId(max), 1, nil))
+      let library =
+        Library(fn(_, _) { Ok(Some(decision)) }, fn(version, id, audience) {
+          read_body(version, id, audience, origin)
+        })
+      // Act
+      let actual = read_procedure(first, readers, library)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Some(Sourced(origin, CurrentInstructions("step")))))
+      |> or_fail_with("Keep the source attached to the authorized instructions")
+    }),
+    it(
+      "do not read an edit using the earlier receipt or a denied decision",
+      fn() {
+        // Arrange
+        let readers = SharedAccess(AllRows(person()), [])
+        let first = publication(target("first"))
+        let second = target("second")
+        let denial = publication(second)
+        let stale = Library(fn(_, _) { Ok(Some(first)) }, fn(_, _, _) { panic })
+        let denied =
+          Library(fn(_, _) { Ok(Some(denial)) }, fn(_, _, _) { panic })
+        let withdrawn = Library(fn(_, _) { Ok(None) }, fn(_, _, _) { panic })
+        // Act
+        let actual = #(
+          read_procedure(second, readers, stale),
+          read_procedure(second, readers, denied),
+          read_procedure(target("first"), readers, withdrawn),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(Ok(None), Ok(None), Ok(None)))
+        |> or_fail_with(
+          "A publication authorizes only the reviewed version under current policy",
+        )
+      },
+    ),
+    it("withhold removed and untraceable instructions", fn() {
+      // Arrange
+      let readers = SharedAccess(AllRows(person()), [])
+      let first = target("first")
+      let decision = publication(first)
+      let removed =
+        Library(fn(_, _) { Ok(Some(decision)) }, fn(_, _, _) { Ok(None) })
+      let unknown =
+        Library(fn(_, _) { Ok(Some(decision)) }, fn(_, _, _) {
+          Ok(Some(Sourced(Untraceable, "secret")))
+        })
+      let failure =
+        agent_error_to_dream_error(AgentError(
+          None,
+          None,
+          HistoryDenied("Unverified memory origin"),
+        ))
+      // Act
+      let actual = #(
+        read_procedure(first, readers, removed),
+        read_procedure(first, readers, unknown),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(None), Error(failure)))
+      |> or_fail_with(
+        "Approval cannot restore a deleted or unverifiable source",
+      )
+    }),
     it("store an ordinary note without publishing a revised procedure", fn() {
       // Arrange
       let actor = person()
@@ -153,4 +230,24 @@ fn resolve(target: Version) {
     Current(person(), "red", None, policy()),
     Some(Policy("rules", version)),
   ))
+}
+
+fn publication(version) {
+  let receipt = new_subject()
+  let publisher =
+    Publisher(resolve, fn(decision) {
+      send(receipt, decision)
+      Ok(Nil)
+    })
+  let assert Ok(_) = publish_version(version, DecisionId(max), publisher)
+  receive_forever(receipt)
+}
+
+fn read_body(version, id, audience, origin) {
+  let assert #(True, True, True) = #(
+    version == target("first"),
+    id == DecisionId(max),
+    audience == SharedAccess(AllRows(person()), []),
+  )
+  Ok(Some(Sourced(origin, "step")))
 }
