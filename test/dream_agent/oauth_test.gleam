@@ -8,10 +8,10 @@ import dream_agent/failure.{
   AuthorizationResourceChanged, BrowserSessionChanged, BrowserStateChanged,
   ConnectionLost, GrantBindingChanged, GrantScopesChanged,
   InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidChallenge,
-  InvalidDocument, InvalidIssuerLocation, InvalidPacket, InvalidResourceLocation,
-  InvalidTokenResponse, MissingBrowserState, RepeatedAuthorizationParameter,
-  RepeatedChallengeParameter, RepeatedMember, ResourceDiscoveryCrashed,
-  ServerDiscoveryCrashed, StateConsumptionCrashed,
+  InvalidCodeVerifier, InvalidDocument, InvalidIssuerLocation, InvalidPacket,
+  InvalidResourceLocation, InvalidTokenResponse, MissingBrowserState,
+  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
+  ResourceDiscoveryCrashed, ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/oauth.{
   type AuthorizationCode, type Binding, type BrowserState, type Issuer,
@@ -30,6 +30,7 @@ import gleam/dict.{from_list}
 import gleam/dynamic/decode.{DecodeError}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/option.{type Option, None, Some}
+import gleam/result.{is_ok}
 import gleam/set.{from_list as scope_set}
 import snippets/browser_state.{check_browser}
 import snippets/oauth_authorization.{authorization_fields}
@@ -843,6 +844,173 @@ pub fn tests() -> TestSuite {
       )
       |> or_fail_with(
         "Expected to withhold authorization fields for absent browser state",
+      )
+    }),
+
+    it("reject a short verifier at both steps", fn() {
+      // Arrange
+      let original = binding()
+      let assert Ok(pending) = check_discovery(original, metadata())
+      let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      let proof = StoredVerifier(original, secret)
+      let state = BrowserState("private")
+      let code = AuthorizationCode("approved")
+      // Act
+      let fields = authorization_fields(pending, state, CodeVerifier(secret))
+      let request = prepare_exchange(original, proof, code)
+      // Assert
+      let reason =
+        Invalid(
+          "Invalid PKCE verifier",
+          AgentError(None, None, McpFailed("catalog", InvalidCodeVerifier)),
+        )
+      #(fields, request)
+      |> should
+      |> be_equal(#(Error(reason), Error(reason)))
+      |> or_fail_with(
+        "Expected matching verifier checks before redirect and exchange",
+      )
+    }),
+
+    it("accept the shortest valid verifier at both steps", fn() {
+      // Arrange
+      let original = binding()
+      let assert Ok(pending) = check_discovery(original, metadata())
+      let secret = "AaZz09-._~BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      let proof = StoredVerifier(original, secret)
+      let state = BrowserState("private")
+      let code = AuthorizationCode("approved")
+      // Act
+      let fields = authorization_fields(pending, state, CodeVerifier(secret))
+      let request = prepare_exchange(original, proof, code)
+      // Assert
+      #(is_ok(fields), is_ok(request))
+      |> should
+      |> be_equal(#(True, True))
+      |> or_fail_with(
+        "Expected matching verifier checks before redirect and exchange",
+      )
+    }),
+
+    it("accept the longest valid verifier at both steps", fn() {
+      // Arrange
+      let original = binding()
+      let assert Ok(pending) = check_discovery(original, metadata())
+      let secret =
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+      let proof = StoredVerifier(original, secret)
+      let state = BrowserState("private")
+      let code = AuthorizationCode("approved")
+      // Act
+      let fields = authorization_fields(pending, state, CodeVerifier(secret))
+      let request = prepare_exchange(original, proof, code)
+      // Assert
+      #(is_ok(fields), is_ok(request))
+      |> should
+      |> be_equal(#(True, True))
+      |> or_fail_with(
+        "Expected matching verifier checks before redirect and exchange",
+      )
+    }),
+
+    it("reject an oversized verifier at both steps", fn() {
+      // Arrange
+      let original = binding()
+      let assert Ok(pending) = check_discovery(original, metadata())
+      let secret =
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+      let proof = StoredVerifier(original, secret)
+      let state = BrowserState("private")
+      let code = AuthorizationCode("approved")
+      // Act
+      let fields = authorization_fields(pending, state, CodeVerifier(secret))
+      let request = prepare_exchange(original, proof, code)
+      // Assert
+      let reason =
+        Invalid(
+          "Invalid PKCE verifier",
+          AgentError(None, None, McpFailed("catalog", InvalidCodeVerifier)),
+        )
+      #(fields, request)
+      |> should
+      |> be_equal(#(Error(reason), Error(reason)))
+      |> or_fail_with(
+        "Expected matching verifier checks before redirect and exchange",
+      )
+    }),
+
+    it("reject a non-ASCII verifier at both steps", fn() {
+      // Arrange
+      let original = binding()
+      let assert Ok(pending) = check_discovery(original, metadata())
+      let secret = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxé"
+      let proof = StoredVerifier(original, secret)
+      let state = BrowserState("private")
+      let code = AuthorizationCode("approved")
+      // Act
+      let fields = authorization_fields(pending, state, CodeVerifier(secret))
+      let request = prepare_exchange(original, proof, code)
+      // Assert
+      let reason =
+        Invalid(
+          "Invalid PKCE verifier",
+          AgentError(None, None, McpFailed("catalog", InvalidCodeVerifier)),
+        )
+      #(fields, request)
+      |> should
+      |> be_equal(#(Error(reason), Error(reason)))
+      |> or_fail_with(
+        "Expected matching verifier checks before redirect and exchange",
+      )
+    }),
+
+    it("reject a verifier with a trailing space at both steps", fn() {
+      // Arrange
+      let original = binding()
+      let assert Ok(pending) = check_discovery(original, metadata())
+      let secret = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
+      let proof = StoredVerifier(original, secret)
+      let state = BrowserState("private")
+      let code = AuthorizationCode("approved")
+      // Act
+      let fields = authorization_fields(pending, state, CodeVerifier(secret))
+      let request = prepare_exchange(original, proof, code)
+      // Assert
+      let reason =
+        Invalid(
+          "Invalid PKCE verifier",
+          AgentError(None, None, McpFailed("catalog", InvalidCodeVerifier)),
+        )
+      #(fields, request)
+      |> should
+      |> be_equal(#(Error(reason), Error(reason)))
+      |> or_fail_with(
+        "Expected matching verifier checks before redirect and exchange",
+      )
+    }),
+
+    it("reject a reserved character at both steps", fn() {
+      // Arrange
+      let original = binding()
+      let assert Ok(pending) = check_discovery(original, metadata())
+      let secret = "0000000000000000000000000000000000000000000:"
+      let proof = StoredVerifier(original, secret)
+      let state = BrowserState("private")
+      let code = AuthorizationCode("approved")
+      // Act
+      let fields = authorization_fields(pending, state, CodeVerifier(secret))
+      let request = prepare_exchange(original, proof, code)
+      // Assert
+      let reason =
+        Invalid(
+          "Invalid PKCE verifier",
+          AgentError(None, None, McpFailed("catalog", InvalidCodeVerifier)),
+        )
+      #(fields, request)
+      |> should
+      |> be_equal(#(Error(reason), Error(reason)))
+      |> or_fail_with(
+        "Expected matching verifier checks before redirect and exchange",
       )
     }),
 

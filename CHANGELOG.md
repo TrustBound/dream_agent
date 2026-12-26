@@ -12,6 +12,8 @@
 
 ### Added
 
+- Check PKCE verifier syntax before producing a browser challenge or token request.
+
 - Verify the original action reference across provider call changes and remote task recovery.
 
 - Recover negotiated MCP tasks with `save_task`, `load_task`, `start_task_poll` and `save_task_poll`. Handle the new `TaskCreated` exchange result. Migration 94 stores handles and observations.

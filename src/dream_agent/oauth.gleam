@@ -10,9 +10,9 @@ import dream_agent/failure.{
   AuthorizationIssuerUnlisted, AuthorizationRefused,
   AuthorizationResourceChanged, BrowserSessionChanged, BrowserStateChanged,
   GrantBindingChanged, GrantScopesChanged, InvalidAuthorizationQuery,
-  InvalidAuthorizationResponse, InvalidIssuerLocation, InvalidPacket,
-  InvalidResourceLocation, InvalidTokenResponse, MissingBrowserState,
-  RepeatedAuthorizationParameter, ResourceDiscoveryCrashed,
+  InvalidAuthorizationResponse, InvalidCodeVerifier, InvalidIssuerLocation,
+  InvalidPacket, InvalidResourceLocation, InvalidTokenResponse,
+  MissingBrowserState, RepeatedAuthorizationParameter, ResourceDiscoveryCrashed,
   ServerDiscoveryCrashed, StateConsumptionCrashed,
 }
 import dream_agent/internal/agent/callback.{run_guarded}
@@ -238,7 +238,8 @@ type Answer {
 }
 
 /// Build the unencoded authorization fields for the checked sign-in.
-/// Provide a fresh browser state and an adapter-validated RFC 7636 verifier.
+/// Provide fresh browser state and a securely generated RFC 7636 verifier.
+/// Check for 43 to 128 ASCII letters, digits or characters from `-._~` before hashing.
 /// The S256 challenge can travel to the issuer. The verifier stays private.
 /// Authorize the endpoint, add applicable scopes and encode the fields once.
 ///
@@ -269,6 +270,7 @@ pub fn build_authorization_fields(
   let ClientId(client) = pending.binding.client_id
   let Resource(resource) = pending.binding.resource
   let CodeVerifier(secret) = verifier
+  use _ <- try(validate_verifier(secret, pending.binding))
   let challenge = base64_url_encode(build_hash(from_string(secret)), False)
   Ok([
     #("response_type", "code"),
@@ -283,7 +285,7 @@ pub fn build_authorization_fields(
 
 /// Prepare a public client's authorization code exchange inside the trusted
 /// adapter. Check the stored verifier's binding against the live callback.
-/// Supply a validated verifier from private storage. This function neither
+/// Recheck RFC 7636 syntax before encoding the proof. This function neither
 /// consumes state nor sends a request. Never log the request or proof.
 ///
 /// ### Prepare a private authorization code exchange <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/oauth_token_request.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
@@ -314,6 +316,7 @@ pub fn build_token_request(
     current,
     AuthorizationBindingChanged,
   ))
+  use _ <- try(validate_verifier(proof.secret, current))
   let ClientId(client) = current.client_id
   let Resource(resource) = current.resource
   let AuthorizationCode(value) = code
@@ -1018,6 +1021,42 @@ fn validate_issuer(
         pending.binding,
         AuthorizationIssuerMissing,
       )
+  }
+}
+
+// RFC 7636 section 4.1 permits ASCII only, so each valid character is one byte.
+fn validate_verifier(
+  secret: String,
+  binding: Binding,
+) -> Result(Nil, Error(AgentError)) {
+  let bytes = from_string(secret)
+  require_match(
+    has_verifier_size(byte_size(bytes)) && is_unreserved(bytes),
+    binding,
+    InvalidCodeVerifier,
+  )
+}
+
+fn has_verifier_size(size: Int) -> Bool {
+  size >= 43 && size <= 128
+}
+
+fn is_unreserved(bytes: BitArray) -> Bool {
+  case bytes {
+    <<>> -> True
+    <<byte, rest:bits>>
+      if byte >= 65
+      && byte <= 90
+      || byte >= 97
+      && byte <= 122
+      || byte >= 48
+      && byte <= 57
+    -> is_unreserved(rest)
+    <<"-":utf8, rest:bits>>
+    | <<".":utf8, rest:bits>>
+    | <<"_":utf8, rest:bits>>
+    | <<"~":utf8, rest:bits>> -> is_unreserved(rest)
+    _ -> False
   }
 }
 

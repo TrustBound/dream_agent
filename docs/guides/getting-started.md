@@ -8180,3 +8180,7 @@ Migration 94 provides `agent_save_mcp_task` and `agent_save_late_mcp_task`. Gran
 When a worker takes over, recover the original invocation from the task key. A status check uses a fresh RPC ID. It keeps the original action reference, revision, attempt, run and provider call ID even though the lease generation changed. No poll starts a new tool attempt.
 
 If the harness separately authorizes a new attempt for the same intent, carry the stable action reference into that invocation. Record its own attempt, run and provider call. A changed target or arguments need a new revision and current authorization. Another intentional operation needs a new reference even if its arguments match. Never use a remote task ID, provider call ID or lease generation as the destination’s duplicate protection key.
+
+## Check the private PKCE verifier
+
+The adapter generates a fresh, high-entropy PKCE verifier and stores it privately. Dream Agent checks the syntax in `build_authorization_fields` before creating the S256 challenge and again in `build_token_request` after matching the binding. RFC 7636 section 4.1 permits 43 to 128 ASCII letters, digits and characters from `-._~`. An invalid value returns `InvalidCodeVerifier` without including the secret. Never trim or repair the value.
