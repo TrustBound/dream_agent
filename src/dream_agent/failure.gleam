@@ -180,6 +180,12 @@ pub type ScriptError {
   WorkerKilled
   /// The optional interpreter could not complete the operation.
   InterpreterFailed
+  /// A host request did not match the declared Lua interface.
+  InvalidScriptCall
+  /// The alias was absent or did not match its registered definition.
+  AgentNotAllowed(alias: String)
+  /// A job or journal failed to provide a committed reply.
+  ScriptHostFailed
 }
 
 /// Workflow journal faults. A child's own error remains separate.
