@@ -14,6 +14,8 @@
 
 ### Added
 
+- Identify invalidated descendants and external copies after a source removal.
+
 - Reauthorize ordered source dependencies and exact provider bytes before prefix reuse.
 
 - Bind supported Responses requests to scoped prompt cache options and explicit stable instruction marks.

@@ -9296,3 +9296,9 @@ pub fn reuse_prefix(
   load_cache_match(stored, current, for: audience, read: readable)
 }
 ```
+
+## Reconcile copies after removal
+
+Register each external handle in `agent_external_copies` with the organization and exact content reference before dispatch. Store the processor and remote identifiers in the harness. Bind each derivative to every original or intermediate source in `agent_content_sources`. Check `agent_content_available` in the authorized read before reuse, including during queue delivery, diagnostics, provider continuation and cache lookup.
+
+After an authorized removal commits, call `agent_invalidated_copies` with the removed reference in the same tenant. The query includes the original, related derivatives and any registered external handles. Invalidate local caches and reconcile external handles with their processors. A returned handle proves neither delivery nor erasure. Retain external confirmations separately. Reconcile restored markers and registrations before reopening reads. No schedule is implied.
