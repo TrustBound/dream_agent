@@ -12,6 +12,8 @@
 
 ### Added
 
+- Compile the eight workflow type checks in a separate consumer during the package checks.
+
 - Resume modern MCP tool requests from correlated form and URL decisions with a durable dispatch claim.
 
 - Drive a typed revision stage with an explicit review count and recover committed feedback in the original writer session.

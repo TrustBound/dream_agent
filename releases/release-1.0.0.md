@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Check stage inputs, voters, vetoes, topic payloads and route coverage from a downstream package.
+
 - Migration 92 links MCP requests and their answers to an original action attempt across restarts.
 
 - Build a reusable revision stage and return private history after acceptance or a final rejection.

@@ -1,0 +1,5 @@
+name = "workflow_consumer"
+version = "1.0.0"
+
+[dependencies]
+dream_agent = { path = "../.." }
