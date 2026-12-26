@@ -25,11 +25,14 @@ import dream_agent/failure.{
   type ScriptError, type WorkflowFailure, AgentNotAllowed, ExpectedRouteChoices,
   InvalidReviewCount, InvalidScriptDuration, InvalidScriptHeap,
   InvalidScriptWork, InvalidStringBudget, InvalidSuccessCount,
-  InvalidWorkInterval, ScriptFailed, ScriptHostFailed, WorkflowChanged,
-  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable,
+  InvalidWorkInterval, ScriptDiverged, ScriptFailed, ScriptHostFailed,
+  ScriptIdentityChanged, WorkflowChanged, WorkflowIncomplete,
+  WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/guardrail.{InputText, OutputText}
-import dream_agent/identity.{type DecisionId, type RunId, type SessionId, RunId}
+import dream_agent/identity.{
+  type DecisionId, type DefinitionVersion, type RunId, type SessionId, RunId,
+}
 import dream_agent/internal/agent/contract.{create_contract}
 import dream_agent/internal/agent/stages.{
   type Branch, type JoinOrder, type Receipt, type Requirement, type Routing,
@@ -76,7 +79,7 @@ import gleam/list.{
   take, try_fold, try_map,
 }
 import gleam/option.{type Option, None, Some}
-import gleam/result.{map_error, try}
+import gleam/result.{map as gleam_result_map, map_error, try}
 import gleam/set.{type Set, contains, insert, new}
 import gleam/time/calendar.{utc_offset}
 import gleam/time/duration.{type Duration, to_seconds_and_nanoseconds}
@@ -118,6 +121,41 @@ pub type ScriptJournal(services) {
   )
 }
 
+/// Exact source and its harness-assigned revision. Store the source in a
+/// protected body. Never substitute a newer version during reconstruction.
+pub type ScriptDefinition {
+  /// Resolve the original body using the current reader's authority.
+  ScriptDefinition(version: DefinitionVersion, source: String)
+}
+
+/// An ordered prefix of committed host calls, distinct from an execution attempt.
+pub type ScriptHistory {
+  /// Each member belongs to the same parent run, workflow and script.
+  ScriptHistory(
+    step: StepKey,
+    definition: Content(ScriptDefinition),
+    access: Access,
+    calls: List(ScriptRecord),
+  )
+}
+
+/// One committed request and its answer. The order in the history identifies
+/// the one-based call number, and the key independently identifies the slot.
+pub type ScriptRecord {
+  /// Preserve the complete arguments, including the resolved helper pins.
+  ScriptRecord(step: StepKey, access: Access, fact: Content(ScriptFact))
+}
+
+/// Keep the request and its result together so a clock cannot answer a note.
+pub type ScriptFact {
+  /// A committed journal time.
+  ScriptClock(at: Timestamp)
+  /// A note already appended.
+  ScriptLog(text: String)
+  /// A completed child or group, with every output in argument order.
+  ScriptChildren(dispatch: ScriptDispatch, outputs: List(String))
+}
+
 type ScriptMailbox
 
 type ScriptRequest {
@@ -131,6 +169,7 @@ type ScriptReply {
   ScriptValue(String)
   ScriptRecorded
   ScriptJob(Pid)
+  ScriptOutputs(List(String))
   JournalProblem(Error(AgentError))
 }
 
@@ -2598,6 +2637,164 @@ pub fn run_script_with_journal(
     Some(host),
     script_failure,
   )
+}
+
+/// Check a committed prefix against the current parent, exact script and
+/// registered child definitions. Load all committed calls under current
+/// authority. Return an error for missing history instead of fabricating an
+/// empty prefix. The existing journal handles the first unfinished call.
+///
+/// ### Rebuild a report <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/replay_script.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/subagent.{type Parent}
+/// import dream_agent/workflow.{
+///   type ScriptBudget, type ScriptDefinition, type ScriptHistory,
+///   type ScriptJournal, type StepKey, run_script_replay,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/dynamic/decode.{list, string}
+/// import gleam/option.{None}
+///
+/// pub fn resume_report(
+///   definition: ScriptDefinition,
+///   load: fn(Parent, StepKey) -> Result(ScriptHistory, Error(AgentError)),
+///   journal: ScriptJournal(services),
+///   budget: ScriptBudget,
+/// ) -> Result(List(String), Error(AgentError)) {
+///   run_script_replay(
+///     definition,
+///     key: "report",
+///     load:,
+///     journal:,
+///     budget:,
+///     decoder: list(string),
+///     evidence: None,
+///   )
+/// }
+/// ```
+pub fn run_script_replay(
+  definition: ScriptDefinition,
+  key key: String,
+  load load: fn(Parent, StepKey) -> Result(ScriptHistory, Error(AgentError)),
+  journal journal: ScriptJournal(services),
+  budget budget: ScriptBudget,
+  decoder decoder: Decoder(value),
+  evidence evidence: Option(fn(Pid) -> ScriptTermination),
+) -> Result(value, Error(AgentError)) {
+  let step = get_script_pin(key, journal)
+  use history <- try(load(journal.steps.parent, step))
+  use Nil <- try(require_observation(
+    step,
+    create_named_binding(step),
+    history.access,
+  ))
+  use entries <- try(validate_script_history(definition, key, history, journal))
+  let host = fn(position, request, mailbox) {
+    get_script_call(key, position, request, mailbox, journal, entries)
+  }
+  use result <- try(run_script_worker(
+    definition.source,
+    budget,
+    validate_script_return(_, size(entries), decoder),
+    evidence,
+    Some(host),
+    script_failure,
+  ))
+  result
+}
+
+@external(erlang, "dream_agent_script_ffi", "count_calls")
+fn count_script_calls() -> Int
+
+fn validate_script_return(data, expected, decoder) {
+  let calls = count_script_calls()
+  case calls < expected {
+    True -> Ok(Error(script_failure(ScriptDiverged(calls + 1))))
+    False -> gleam_result_map(decode_result(data, decoder), Ok)
+  }
+}
+
+fn get_script_pin(key: String, journal: ScriptJournal(services)) {
+  let run = journal.steps.parent.run
+  StepKey(run.organization, run.id, run.pin, key)
+}
+
+fn validate_script_history(
+  definition: ScriptDefinition,
+  key,
+  history: ScriptHistory,
+  journal,
+) {
+  use saved <- try(get_script_content(history.step, history.definition))
+  case #(history.step, saved) == #(get_script_pin(key, journal), definition) {
+    True -> Ok(index_map(history.calls, create_script_slot) |> from_list)
+    False -> Error(script_failure(ScriptIdentityChanged))
+  }
+}
+
+fn create_script_slot(record, index) {
+  #(index + 1, record)
+}
+
+fn get_script_call(key, position, request, mailbox, journal, history) {
+  case get(history, position) {
+    Error(Nil) -> run_script_position(key, position, request, mailbox, journal)
+    Ok(record) -> get_script_record(key, position, request, record, journal)
+  }
+}
+
+fn get_script_record(key, position, request, record: ScriptRecord, journal) {
+  let name = key <> "/lua/" <> int_to_string(position)
+  case record.step == get_script_pin(name, journal) {
+    False -> Error(ScriptDiverged(position))
+    True -> load_script_answer(request, record, position, journal)
+  }
+}
+
+fn get_script_content(step: StepKey, body: Content(value)) {
+  case body {
+    Available(value) -> Ok(value)
+    Removed -> Error(workflow_error(step, WorkflowResultMissing(step.key)))
+  }
+}
+
+fn load_script_answer(request, record: ScriptRecord, position, journal) {
+  case require_script_fact(record) {
+    Ok(fact) -> get_script_answer(request, fact, position, journal)
+    Error(reason) -> Ok(JournalProblem(reason))
+  }
+}
+
+fn require_script_fact(record: ScriptRecord) {
+  let step = record.step
+  use Nil <- try(require_observation(
+    step,
+    create_named_binding(step),
+    record.access,
+  ))
+  get_script_content(step, record.fact)
+}
+
+fn get_script_answer(request, fact, position, journal) {
+  case request, fact {
+    ScriptTime, ScriptClock(at) -> Ok(ScriptValue(to_rfc3339(at, utc_offset)))
+    ScriptNote(text), ScriptLog(saved) if text == saved -> Ok(ScriptRecorded)
+    ScriptSingle(item), ScriptChildren(AssignOne(saved), [value]) ->
+      get_script_children([item], [saved], [value], position, journal)
+    ScriptGroup(items), ScriptChildren(AssignGroup(saved), values) ->
+      get_script_children(items, saved, values, position, journal)
+    _, _ -> Error(ScriptDiverged(position))
+  }
+}
+
+fn get_script_children(items, saved, values, position, journal) {
+  let children = try_map(items, get_script_target(_, journal))
+  case #(children, length(values)) == #(Ok(saved), length(saved)) {
+    True -> Ok(ScriptOutputs(values))
+    False -> Error(ScriptDiverged(position))
+  }
 }
 
 @external(erlang, "dream_agent_script_ffi", "reply")

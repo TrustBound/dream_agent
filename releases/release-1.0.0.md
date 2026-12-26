@@ -192,6 +192,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Resume Lua workflows from their authorized, versioned call history.
+
 - Journal Lua assignments, parallel groups, clock reads and notes under a stable script key.
 
 - Create a stand-in actor per run. Record owner consent and withdrawal through a trusted writer. Check the committed change against the authenticated owner, agent reference, grant ID and requested expiry.

@@ -27,9 +27,9 @@ import dream_agent/failure.{
   InvalidScriptDuration, InvalidScriptHeap, InvalidScriptResult,
   InvalidScriptWork, InvalidStringBudget, InvalidSuccessCount,
   InvalidWorkInterval, LuaError, MissingExecution, ReductionLimit,
-  ScriptCancelled, ScriptFailed, ScriptHostFailed, StringTooLong, TimeLimit,
-  WorkerKilled, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
-  WorkflowUnavailable,
+  ScriptCancelled, ScriptDiverged, ScriptFailed, ScriptHostFailed,
+  ScriptIdentityChanged, StringTooLong, TimeLimit, WorkerKilled, WorkflowChanged,
+  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/goal.{Assessment, EvidenceRef, NotAssessed}
 import dream_agent/guardrail.{Trip, input_guardrail, output_guardrail}
@@ -70,28 +70,29 @@ import dream_agent/usage.{Usage}
 import dream_agent/workflow.{
   type Ballot, type FeedbackReceipt, type GroupStop, type Invocation, type Plan,
   type Progress, type Report, type ReviewRecord, type ReviewRound,
-  type ScriptAssignment, type ScriptJournal, type Snapshot, type StepFact,
-  type StepJournal, type StepKey, type StepPlan, type StepSnapshot,
-  type ToolAction, type Work, type Workflow, type Writer, AcceptDraft,
-  AcceptedDraft, AllRequired, AssignGroup, AssignOne, Assigned, AtLeast,
-  AwaitingRevision, Ballot, Begin, BestEffort, BranchReport,
-  ConfirmedCancellation, ConfirmedHeapStop, Continue, Delay, DraftAccepted,
-  DraftSelected, FeedbackJournal, FeedbackPending, FeedbackReceipt,
-  FeedbackRequested, GroupStop, InvokeTool, NoteRecorded, ObservedRandom,
-  ObservedTime, Parallel, Partial, PartialSuccess, Plan, QuestionAnswered,
-  QuestionFor, QuestionOpen, ReadRandom, ReadTime, RecordNote, Recorded, Report,
-  RequiredComplete, RequiredFailed, RequiredPending, ReturnFeedback,
-  ReviewBoundary, ReviewJournal, ReviewRecord, ReviewReply, ReviewRequest,
-  ReviewRound, ReviewSnapshot, ReviewStopped, Reviewing, Revising, Revision,
-  RevisionAccepted, Routed, Runner, ScriptAssignment, ScriptJournal,
-  SendFeedback, Single, Snapshot, Stage, Started, StepDone, StepJournal, StepKey,
-  StepPaused, StepPlan, StepSnapshot, StopReview, TimerDue, TimerElapsed,
-  ToolAction, ToolEntry, Unconfirmed, Unstarted, Voters, Workflow, Writer,
-  create_revision_stage, create_script_budget, invocation_to_key,
-  run_review_step, run_revision_stage, run_script, run_script_with_journal,
-  run_step, run_workflow, workflow,
+  type ScriptAssignment, type ScriptDefinition, type ScriptHistory,
+  type ScriptJournal, type Snapshot, type StepFact, type StepJournal,
+  type StepKey, type StepPlan, type StepSnapshot, type ToolAction, type Work,
+  type Workflow, type Writer, AcceptDraft, AcceptedDraft, AllRequired,
+  AssignGroup, AssignOne, Assigned, AtLeast, AwaitingRevision, Ballot, Begin,
+  BestEffort, BranchReport, ConfirmedCancellation, ConfirmedHeapStop, Continue,
+  Delay, DraftAccepted, DraftSelected, FeedbackJournal, FeedbackPending,
+  FeedbackReceipt, FeedbackRequested, GroupStop, InvokeTool, NoteRecorded,
+  ObservedRandom, ObservedTime, Parallel, Partial, PartialSuccess, Plan,
+  QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom, ReadTime, RecordNote,
+  Recorded, Report, RequiredComplete, RequiredFailed, RequiredPending,
+  ReturnFeedback, ReviewBoundary, ReviewJournal, ReviewRecord, ReviewReply,
+  ReviewRequest, ReviewRound, ReviewSnapshot, ReviewStopped, Reviewing, Revising,
+  Revision, RevisionAccepted, Routed, Runner, ScriptAssignment, ScriptChildren,
+  ScriptClock, ScriptDefinition, ScriptHistory, ScriptJournal, ScriptLog,
+  ScriptRecord, SendFeedback, Single, Snapshot, Stage, Started, StepDone,
+  StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot, StopReview, TimerDue,
+  TimerElapsed, ToolAction, ToolEntry, Unconfirmed, Unstarted, Voters, Workflow,
+  Writer, create_revision_stage, create_script_budget, invocation_to_key,
+  run_review_step, run_revision_stage, run_script, run_script_replay,
+  run_script_with_journal, run_step, run_workflow, workflow,
 }
-import dream_errors.{type Error, Failed, Invalid}
+import dream_errors.{type Error, Conflict, Failed, Invalid}
 import dream_test/matchers.{be_equal, be_true, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
@@ -180,6 +181,352 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it("rebuild every host call without invoking a live operation", fn() {
+      // Arrange
+      let source =
+        "local v=assign{agent='r',say='a'} local g=assign_all({{agent='r',say='a'}}) note('kept') return v,g[1],now()"
+      let saved =
+        lua_history(source, [
+          ScriptChildren(AssignOne(saved_child()), ["stored"]),
+          ScriptChildren(AssignGroup([saved_child()]), ["group"]),
+          ScriptLog("kept"),
+          ScriptClock(from_unix_seconds(7)),
+        ])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), saved)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(["stored", "group", "1970-01-01T00:00:07Z"]))
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("resume the first unrecorded position", fn() {
+      // Arrange
+      let source =
+        "local v=assign{agent='r',say='a'} return v,assign{agent='r',say='a'}"
+      let saved =
+        lua_history(source, [
+          ScriptChildren(AssignOne(saved_child()), ["stored"]),
+        ])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), saved)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(["stored", "A"]))
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject a different revision before the first call", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say='a'}"
+      let saved = lua_history(source, [])
+      let history =
+        ScriptHistory(
+          ..saved,
+          definition: Available(ScriptDefinition(
+            DefinitionVersion("old"),
+            source,
+          )),
+        )
+      // Act
+      let actual = run_lua_replay(lua_definition(source), history)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Workflow script changed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(ScriptIdentityChanged)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject substituted source under the original version", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say='a'}"
+      let saved = lua_history(source, [])
+      let history =
+        ScriptHistory(
+          ..saved,
+          definition: Available(lua_definition("return 1")),
+        )
+      // Act
+      let actual = run_lua_replay(lua_definition(source), history)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Workflow script changed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(ScriptIdentityChanged)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject a different workflow key", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say='a'}"
+      let saved = lua_history(source, [])
+      let history = ScriptHistory(..saved, step: step("other"))
+      // Act
+      let actual = run_lua_replay(lua_definition(source), history)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Workflow script changed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(ScriptIdentityChanged)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject a changed helper alias", fn() {
+      // Arrange
+      let source = "return assign{agent='unknown',say='a'}"
+      let saved =
+        lua_history(source, [
+          ScriptChildren(AssignOne(saved_child()), ["stored"]),
+        ])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), saved)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Workflow script call changed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(ScriptDiverged(1))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject changed child input", fn() {
+      // Arrange
+      let source = "return assign{agent='r',say='b'}"
+      let saved =
+        lua_history(source, [
+          ScriptChildren(AssignOne(saved_child()), ["stored"]),
+        ])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), saved)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Workflow script call changed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(ScriptDiverged(1))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject a missing parallel output", fn() {
+      // Arrange
+      let source = "return assign_all({{agent='r',say='a'}})"
+      let saved =
+        lua_history(source, [ScriptChildren(AssignGroup([saved_child()]), [])])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), saved)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Workflow script call changed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(ScriptDiverged(1))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject reordered calls", fn() {
+      // Arrange
+      let source = "note('kept') return now()"
+      let saved =
+        lua_history(source, [
+          ScriptClock(from_unix_seconds(7)),
+          ScriptLog("kept"),
+        ])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), saved)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Workflow script call changed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(ScriptDiverged(1))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject a shorter call sequence before decoding", fn() {
+      // Arrange
+      let source = "note('kept') return 1"
+      let saved =
+        lua_history(source, [
+          ScriptLog("kept"),
+          ScriptClock(from_unix_seconds(7)),
+        ])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), saved)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Workflow script call changed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(ScriptDiverged(2))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject a changed note inside pcall", fn() {
+      // Arrange
+      let source = "pcall(note,'changed')"
+      let saved = lua_history(source, [ScriptLog("kept")])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), saved)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Workflow script call changed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(ScriptDiverged(1))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject an unrelated record slot", fn() {
+      // Arrange
+      let source = "return now()"
+      let saved = lua_history(source, [ScriptClock(from_unix_seconds(7))])
+      let history =
+        ScriptHistory(..saved, calls: [
+          ScriptRecord(
+            step("other"),
+            lua_access("other"),
+            Available(ScriptClock(from_unix_seconds(7))),
+          ),
+        ])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), history)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Conflict(
+          "Workflow script call changed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(ScriptDiverged(1))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject a removed source", fn() {
+      // Arrange
+      let source = "return now()"
+      let saved = lua_history(source, [])
+      let history = ScriptHistory(..saved, definition: Removed)
+      // Act
+      let actual = run_lua_replay(lua_definition(source), history)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowResultMissing("demo"))))
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject denied history before execution", fn() {
+      // Arrange
+      let source = "return now()"
+      let saved = lua_history(source, [])
+      let history = ScriptHistory(..saved, access: AccessDenied)
+      // Act
+      let actual = run_lua_replay(lua_definition(source), history)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowUnavailable("demo", AccessDenied))))
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject a deleted result without resampling", fn() {
+      // Arrange
+      let source = "return now()"
+      let saved = lua_history(source, [])
+      let history =
+        ScriptHistory(..saved, calls: [
+          ScriptRecord(step("demo/lua/1"), lua_access("demo/lua/1"), Removed),
+        ])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), history)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowResultMissing("demo/lua/1"))))
+      |> or_fail_with("Expected the original call contract")
+    }),
+    it("reject a revoked record without resampling", fn() {
+      // Arrange
+      let source = "return now()"
+      let saved = lua_history(source, [])
+      let history =
+        ScriptHistory(..saved, calls: [
+          ScriptRecord(
+            step("demo/lua/1"),
+            AccessDenied,
+            Available(ScriptClock(from_unix_seconds(7))),
+          ),
+        ])
+      // Act
+      let actual = run_lua_replay(lua_definition(source), history)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(problem(WorkflowUnavailable("demo/lua/1", AccessDenied))),
+      )
+      |> or_fail_with("Expected the original call contract")
+    }),
     it("journal ordered group single note and clock calls", fn() {
       // Arrange
       let source =
@@ -9932,4 +10279,51 @@ fn start_script_single(key, child: ScriptAssignment, reply) {
 fn start_script_answer(key, reply) {
   let assert True = key == step("demo/lua/2")
   Ok(spawn(fn() { reply(Ok(["A"])) }))
+}
+
+fn lua_access(key) {
+  let pin = parent().run.pin
+  Authorized(WorkflowInvocation(pin.agent, pin.version, key))
+}
+
+fn saved_child() {
+  ScriptAssignment("r", child_pin(), "a")
+}
+
+fn lua_definition(source) {
+  ScriptDefinition(DefinitionVersion("script-v1"), source)
+}
+
+fn lua_history(source, facts) {
+  ScriptHistory(
+    step("demo"),
+    Available(lua_definition(source)),
+    lua_access("demo"),
+    index_map(facts, create_lua_record),
+  )
+}
+
+fn create_lua_record(fact, index) {
+  let key = "demo/lua/" <> int_to_string(index + 1)
+  ScriptRecord(step(key), lua_access(key), Available(fact))
+}
+
+fn run_lua_replay(definition: ScriptDefinition, history: ScriptHistory) {
+  let assert Ok(budget) =
+    create_script_budget(
+      duration: milliseconds(2000),
+      reductions: 1_000_000_000,
+      interval: milliseconds(1),
+      heap_words: 100_000,
+      string_bytes: 1024,
+    )
+  run_script_replay(
+    definition,
+    key: "demo",
+    load: fn(_, _) { Ok(history) },
+    journal: script_journal(),
+    budget:,
+    decoder: decode_list(decode_text),
+    evidence: None,
+  )
 }

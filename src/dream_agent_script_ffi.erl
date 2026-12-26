@@ -1,5 +1,5 @@
 -module(dream_agent_script_ffi).
--export([get_minimum_heap/0, execute/6, call/3, reply/2]).
+-export([get_minimum_heap/0, execute/6, call/3, reply/2, count_calls/0]).
 
 %% The worker inherits the node's minimum heap size at spawn.
 get_minimum_heap() ->
@@ -96,13 +96,17 @@ text(_) -> invalid().
 
 invalid() -> error({host,invalid_script_call}).
 
+count_calls() ->
+    case get({?MODULE,position}) of undefined -> 0; N -> N end.
+
 dispatch({Host,Bytes},Request) ->
-    Position = case get({?MODULE,position}) of undefined -> 1; N -> N+1 end,
+    Position = count_calls()+1,
     put({?MODULE,position},Position),
     Owner = self(),
     Ref = make_ref(),
     case Host(Position,Request,{Owner,Ref}) of
         {ok,{journal_problem,Reason}} -> error({journal,Reason});
+        {ok,{script_outputs,Values}} -> outputs(Request,Values,Bytes);
         {ok,script_recorded} -> [];
         {ok,{script_value,Time}} -> [checked(Time,Bytes)];
         {ok,{script_job,Job}} when Job =/= Owner ->

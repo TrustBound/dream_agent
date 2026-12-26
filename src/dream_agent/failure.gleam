@@ -186,6 +186,10 @@ pub type ScriptError {
   AgentNotAllowed(alias: String)
   /// A job or journal failed to provide a committed reply.
   ScriptHostFailed
+  /// The saved parent, script revision or source changed.
+  ScriptIdentityChanged
+  /// First call position whose arguments, operation or receipt changed.
+  ScriptDiverged(call: Int)
 }
 
 /// Workflow journal faults. A child's own error remains separate.

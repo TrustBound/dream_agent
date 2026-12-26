@@ -34,13 +34,13 @@ import dream_agent/failure.{
   RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
   RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
   ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
-  ScheduleInvalid, SchedulePrecisionLoss, ScriptExhausted, ScriptFailed,
-  ScriptStopped, ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed,
-  StateMismatch, TaskBindingChanged, TaskChanged, TaskUnavailable,
-  TaskUnsupported, TimestampInUse, ToolListChanged, UnclosedFrontmatter,
-  UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine, UnknownSchedule,
-  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
-  WorkflowUnavailable, WrongResponse,
+  ScheduleInvalid, SchedulePrecisionLoss, ScriptDiverged, ScriptExhausted,
+  ScriptFailed, ScriptIdentityChanged, ScriptStopped, ServerDiscoveryCrashed,
+  SourceNotRead, StateConsumptionCrashed, StateMismatch, TaskBindingChanged,
+  TaskChanged, TaskUnavailable, TaskUnsupported, TimestampInUse, ToolListChanged,
+  UnclosedFrontmatter, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
+  UnknownSchedule, UnmatchedResponse, WorkflowChanged, WorkflowIncomplete,
+  WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -240,6 +240,10 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     | McpFailed(_, InvalidPacket(_)) -> Invalid("Invalid MCP message", error)
     McpFailed(_, RemoteFailure(..)) ->
       Failed("MCP server returned an error", error)
+    WorkflowFailed(ScriptFailed(ScriptIdentityChanged)) ->
+      Conflict("Workflow script changed", error)
+    WorkflowFailed(ScriptFailed(ScriptDiverged(_))) ->
+      Conflict("Workflow script call changed", error)
     WorkflowFailed(ScriptFailed(_)) -> Failed("Workflow script failed", error)
     WorkflowFailed(WorkflowChanged(_)) ->
       Conflict("Workflow step changed", error)
