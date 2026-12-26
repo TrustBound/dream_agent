@@ -12,6 +12,8 @@
 
 ### Added
 
+- Run Lua with a checked decoder, explicit string and heap protection and correlated termination evidence.
+
 - Check mandatory Lua format padding before allocating the result.
 
 - Validate explicit Lua durations and work budgets before starting scripts.

@@ -22,10 +22,13 @@ import dream_agent/execution.{
   InputKey, InputSource, ReaderId, Run, RunAudience, SharedOrder,
 }
 import dream_agent/failure.{
-  type WorkflowFailure, ExpectedRouteChoices, InvalidReviewCount,
-  InvalidScriptDuration, InvalidScriptHeap, InvalidScriptWork,
-  InvalidSuccessCount, InvalidWorkInterval, MissingExecution, WorkflowChanged,
-  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable,
+  type WorkflowFailure, ExpectedRouteChoices, HeapLimit, InterpreterFailed,
+  InvalidLua, InvalidReviewCount, InvalidScriptDuration, InvalidScriptHeap,
+  InvalidScriptResult, InvalidScriptWork, InvalidStringBudget,
+  InvalidSuccessCount, InvalidWorkInterval, LuaError, MissingExecution,
+  ReductionLimit, ScriptCancelled, ScriptFailed, StringTooLong, TimeLimit,
+  WorkerKilled, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable,
 }
 import dream_agent/goal.{Assessment, EvidenceRef, NotAssessed}
 import dream_agent/guardrail.{Trip, input_guardrail, output_guardrail}
@@ -69,21 +72,22 @@ import dream_agent/workflow.{
   type StepFact, type StepJournal, type StepKey, type StepPlan,
   type StepSnapshot, type ToolAction, type Work, type Workflow, type Writer,
   AcceptDraft, AcceptedDraft, AllRequired, Assigned, AtLeast, AwaitingRevision,
-  Ballot, Begin, BestEffort, BranchReport, Continue, Delay, DraftAccepted,
-  DraftSelected, FeedbackJournal, FeedbackPending, FeedbackReceipt,
-  FeedbackRequested, GroupStop, InvokeTool, ObservedRandom, ObservedTime,
-  Parallel, Partial, PartialSuccess, Plan, QuestionAnswered, QuestionFor,
-  QuestionOpen, ReadRandom, ReadTime, Recorded, Report, RequiredComplete,
-  RequiredFailed, RequiredPending, ReturnFeedback, ReviewBoundary, ReviewJournal,
-  ReviewRecord, ReviewReply, ReviewRequest, ReviewRound, ReviewSnapshot,
-  ReviewStopped, Reviewing, Revising, Revision, RevisionAccepted, Routed, Runner,
-  SendFeedback, Single, Snapshot, Stage, Started, StepDone, StepJournal, StepKey,
-  StepPaused, StepPlan, StepSnapshot, StopReview, TimerDue, TimerElapsed,
-  ToolAction, ToolEntry, Unstarted, Voters, Workflow, Writer,
-  create_revision_stage, create_script_budget, invocation_to_key,
-  run_review_step, run_revision_stage, run_step, run_workflow, workflow,
+  Ballot, Begin, BestEffort, BranchReport, ConfirmedCancellation,
+  ConfirmedHeapStop, Continue, Delay, DraftAccepted, DraftSelected,
+  FeedbackJournal, FeedbackPending, FeedbackReceipt, FeedbackRequested,
+  GroupStop, InvokeTool, ObservedRandom, ObservedTime, Parallel, Partial,
+  PartialSuccess, Plan, QuestionAnswered, QuestionFor, QuestionOpen, ReadRandom,
+  ReadTime, Recorded, Report, RequiredComplete, RequiredFailed, RequiredPending,
+  ReturnFeedback, ReviewBoundary, ReviewJournal, ReviewRecord, ReviewReply,
+  ReviewRequest, ReviewRound, ReviewSnapshot, ReviewStopped, Reviewing, Revising,
+  Revision, RevisionAccepted, Routed, Runner, SendFeedback, Single, Snapshot,
+  Stage, Started, StepDone, StepJournal, StepKey, StepPaused, StepPlan,
+  StepSnapshot, StopReview, TimerDue, TimerElapsed, ToolAction, ToolEntry,
+  Unconfirmed, Unstarted, Voters, Workflow, Writer, create_revision_stage,
+  create_script_budget, invocation_to_key, run_review_step, run_revision_stage,
+  run_script, run_step, run_workflow, workflow,
 }
-import dream_errors.{type Error, Invalid}
+import dream_errors.{type Error, Failed, Invalid}
 import dream_test/matchers.{be_equal, be_true, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
@@ -91,9 +95,12 @@ import dream_uuid.{
   max, namespace_dns, namespace_oid, namespace_url, nil,
   to_string as uuid_to_string,
 }
-import gleam/dynamic/decode.{field, map, success}
+import gleam/dynamic/decode.{
+  field, int as decode_int, list as decode_list, map, success,
+}
 import gleam/erlang/process.{
-  type Subject, new_subject, receive_forever, send, spawn,
+  type Subject, new_subject, receive_forever, self, send, send_abnormal_exit,
+  spawn,
 }
 import gleam/int.{to_string as int_to_string}
 import gleam/json.{
@@ -167,12 +174,497 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it("report an unexpected worker exit without leaking the exit reason", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(1),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      let decoder =
+        map(decode_list(decode_int), fn(_) {
+          send_abnormal_exit(self(), "private")
+        })
+      // Act
+      let actual = run_script("return 7", budget:, decoder:, evidence: None)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(InterpreterFailed)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected a private worker exit")
+    }),
+    it("return every decoded result", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "return 7,42",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: None,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([7, 42]))
+      |> or_fail_with("Expected to return every decoded result")
+    }),
+    it("accept an empty return list", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "return",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: None,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok([]))
+      |> or_fail_with("Expected to accept an empty return list")
+    }),
+    it("reject incompatible result values", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "return 'private'",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: None,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(InvalidScriptResult)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected to reject incompatible result values")
+    }),
+    it("reject a recursive return table", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "local v={} v.self=v return v",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: None,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(InvalidScriptResult)),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected to reject a recursive return table")
+    }),
+    it("keep invalid Lua private", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "return (",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: None,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(InvalidLua))),
+        )),
+      )
+      |> or_fail_with("Expected to keep invalid Lua private")
+    }),
+    it("keep a script error private", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "error('private')",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: None,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(LuaError))),
+        )),
+      )
+      |> or_fail_with("Expected to keep a script error private")
+    }),
+    it("stop even inside a protected call", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "pcall(string.rep,'x',1025) return 1",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: None,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(StringTooLong(1024))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected to stop even inside a protected call")
+    }),
+    it("interrupt busy execution at the deadline", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(200),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "while true do end",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: None,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(TimeLimit(200)))),
+        )),
+      )
+      |> or_fail_with("Expected to interrupt busy execution at the deadline")
+    }),
+    it("leave an unexplained kill unclassified", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "local t={} for i=1,10000000 do t[i]=i end",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: None,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(WorkerKilled))),
+        )),
+      )
+      |> or_fail_with("Expected to leave an unexplained kill unclassified")
+    }),
+    it("preserve uncertain evidence", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "local t={} for i=1,10000000 do t[i]=i end",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: Some(fn(_) { Unconfirmed }),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(WorkerKilled))),
+        )),
+      )
+      |> or_fail_with("Expected to preserve uncertain evidence")
+    }),
+    it("accept a heap termination record", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "local t={} for i=1,10000000 do t[i]=i end",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: Some(fn(_) { ConfirmedHeapStop }),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(
+            None,
+            None,
+            WorkflowFailed(ScriptFailed(HeapLimit(100_000))),
+          ),
+        )),
+      )
+      |> or_fail_with("Expected to accept a heap termination record")
+    }),
+    it("preserve a confirmed cancellation", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "local t={} for i=1,10000000 do t[i]=i end",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: Some(fn(_) { ConfirmedCancellation }),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(ScriptCancelled))),
+        )),
+      )
+      |> or_fail_with("Expected to preserve a confirmed cancellation")
+    }),
+    it("preserve uncertainty if evidence fails", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1_000_000_000,
+          interval: milliseconds(4_294_967_295),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "local t={} for i=1,10000000 do t[i]=i end",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: Some(fn(_) { panic as "private" }),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Failed(
+          "Workflow script failed",
+          AgentError(None, None, WorkflowFailed(ScriptFailed(WorkerKilled))),
+        )),
+      )
+      |> or_fail_with("Expected to preserve uncertainty if evidence fails")
+    }),
+    it("stop at the sampled work budget", fn() {
+      // Arrange
+      let assert Ok(budget) =
+        create_script_budget(
+          duration: milliseconds(60_000),
+          reductions: 5_000_000,
+          interval: milliseconds(1),
+          heap_words: 100_000,
+          string_bytes: 1024,
+        )
+      // Act
+      let actual =
+        run_script(
+          "while true do end",
+          budget:,
+          decoder: decode_list(decode_int),
+          evidence: None,
+        )
+      // Assert
+      has_sampled_work(actual)
+      |> should
+      |> be_true
+      |> or_fail_with("Expected the sampled work count")
+    }),
+    it("reject a string allowance of 0 bytes", fn() {
+      // Arrange
+      let bytes = 0
+      // Act
+      let actual =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1,
+          interval: milliseconds(1),
+          heap_words: 100_000,
+          string_bytes: bytes,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "String budget must be positive",
+          AgentError(None, None, ConfigInvalid(InvalidStringBudget(bytes))),
+        )),
+      )
+      |> or_fail_with("Expected invalid string bytes")
+    }),
+    it("reject a string allowance of -1 bytes", fn() {
+      // Arrange
+      let bytes = -1
+      // Act
+      let actual =
+        create_script_budget(
+          duration: milliseconds(2000),
+          reductions: 1,
+          interval: milliseconds(1),
+          heap_words: 100_000,
+          string_bytes: bytes,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "String budget must be positive",
+          AgentError(None, None, ConfigInvalid(InvalidStringBudget(bytes))),
+        )),
+      )
+      |> or_fail_with("Expected invalid string bytes")
+    }),
     it("reject zero script duration before execution", fn() {
       // Arrange
       let value = milliseconds(0)
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: value,
           interval: milliseconds(1),
@@ -195,6 +687,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: value,
           interval: milliseconds(1),
@@ -219,6 +712,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: value,
           interval: milliseconds(1),
@@ -243,6 +737,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: value,
           interval: milliseconds(1),
@@ -267,6 +762,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: milliseconds(1),
           interval: value,
@@ -289,6 +785,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: milliseconds(1),
           interval: value,
@@ -313,6 +810,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: milliseconds(1),
           interval: value,
@@ -337,6 +835,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: milliseconds(1),
           interval: value,
@@ -361,6 +860,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: milliseconds(1),
           interval: milliseconds(1),
@@ -385,6 +885,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: milliseconds(1),
           interval: milliseconds(1),
@@ -409,6 +910,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           duration:,
           reductions: 1,
           interval: duration,
@@ -432,6 +934,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: duration,
           reductions: 1,
@@ -451,6 +954,7 @@ pub fn tests() -> TestSuite {
       // Act
       let actual =
         create_script_budget(
+          string_bytes: 1024,
           heap_words: 100_000,
           duration: duration,
           reductions: 1,
@@ -8993,4 +9497,14 @@ fn open_boundary(saved) {
 
 fn changed_boundary() {
   Error(problem(WorkflowChanged(decision_step().key)))
+}
+
+fn has_sampled_work(actual: Result(List(Int), Error(AgentError))) -> Bool {
+  case actual {
+    Error(Failed(
+      _,
+      AgentError(None, None, WorkflowFailed(ScriptFailed(ReductionLimit(used)))),
+    )) -> used >= 5_000_000
+    _ -> False
+  }
 }

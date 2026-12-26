@@ -4,7 +4,8 @@ check:
 	sh scripts/check.sh
 
 test:
-	gleam test
+	cd integrations/lua && rebar3 eunit
+	ERL_LIBS="$(CURDIR)/integrations/lua/_build/test/lib$${ERL_LIBS:+:$$ERL_LIBS}" gleam test
 
 check-snippets:
 	gleam run -m dream_snippets
