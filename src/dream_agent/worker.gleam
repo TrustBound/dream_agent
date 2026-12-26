@@ -1,7 +1,9 @@
-//// Explicit per-process heap accounting for managed tools and named
+//// Explicit per-process heap accounting for managed runs, tools and named
 //// application functions. A worker can exceed the requested size between
 //// collections. The harness owns any independent termination evidence.
 
+import dream_agent/limit.{MemoryLimit}
+import dream_agent/outcome.{type Outcome, StoppedAtLimit}
 import gleam/erlang/process.{type Pid}
 import gleam/option.{type Option, None, Some, unwrap}
 
@@ -46,6 +48,18 @@ pub type WorkerStop {
   WorkerKilled
   /// The callback did not produce an answer.
   WorkerFailed
+}
+
+/// Result observed by the run owner outside the capped process.
+pub type RunProcess(value, failure) {
+  /// The callback returned normally.
+  Returned(value)
+  /// A confirmed memory stop was committed. Leave the run closed.
+  SavedStop(Outcome)
+  /// Reconcile the exact stop before any further admission.
+  UnsavedStop(Outcome, failure)
+  /// A cancellation, unknown kill or callback failure needs separate handling.
+  Interrupted(WorkerStop)
 }
 
 type Exit {
@@ -140,6 +154,58 @@ pub fn run_application(
   case run_worker(words, operation, input) {
     Ok(value) -> Ok(value)
     Error(reason) -> Error(get_stop(reason, policy, words))
+  }
+}
+
+/// Execute under a separate run budget. Bind save to the original run,
+/// instance, version and lease. Confirm only after the transaction commits.
+/// Never charge this stop to the unexpected crash counter.
+///
+/// ### Drive a run under its own memory budget <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_memory.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/outcome.{type Outcome}
+/// import dream_agent/worker.{
+///   type MemoryBudget, type RunProcess, type Termination, run_process,
+/// }
+/// import gleam/erlang/process.{type Pid}
+/// import gleam/option.{type Option}
+///
+/// pub fn drive(
+///   input: input,
+///   step: fn(input) -> value,
+///   budget: MemoryBudget,
+///   evidence: Option(fn(Pid) -> Termination),
+///   save: fn(Outcome) -> Result(Nil, failure),
+/// ) -> RunProcess(value, failure) {
+///   run_process(input, operation: step, max_run_memory: budget, evidence:, save:)
+/// }
+/// ```
+pub fn run_process(
+  input: input,
+  operation operation: fn(input) -> value,
+  max_run_memory allowance: MemoryBudget,
+  evidence evidence: Option(fn(Pid) -> Termination),
+  save save: fn(Outcome) -> Result(Nil, failure),
+) -> RunProcess(value, failure) {
+  let policy = WorkerPolicy(allowance, evidence)
+  let result = run_application(input, operation:, policy:, override: None)
+  get_process_result(result, save)
+}
+
+fn get_process_result(result, save) {
+  case result {
+    Ok(value) -> Returned(value)
+    Error(MemoryExceeded(words)) -> save_memory_stop(words, save)
+    Error(other) -> Interrupted(other)
+  }
+}
+
+fn save_memory_stop(words, save) {
+  let outcome = StoppedAtLimit(MemoryLimit(words))
+  case save(outcome) {
+    Ok(Nil) -> SavedStop(outcome)
+    Error(problem) -> UnsavedStop(outcome, problem)
   }
 }
 

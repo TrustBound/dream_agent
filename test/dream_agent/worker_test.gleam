@@ -1,7 +1,10 @@
+import dream_agent/limit.{MemoryLimit}
+import dream_agent/outcome.{StoppedAtLimit}
 import dream_agent/worker.{
-  Bytes, Cancelled, HeapStopped, HeapWords, Mebibytes, MemoryExceeded,
-  Unconfirmed, WorkerCancelled, WorkerFailed, WorkerKilled, WorkerPolicy,
-  create_memory_budget, run_application,
+  Bytes, Cancelled, HeapStopped, HeapWords, Interrupted, Mebibytes,
+  MemoryExceeded, Returned, SavedStop, Unconfirmed, UnsavedStop, WorkerCancelled,
+  WorkerFailed, WorkerKilled, WorkerPolicy, create_memory_budget,
+  run_application,
 }
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
@@ -13,9 +16,70 @@ import gleam/erlang/process.{
 import gleam/function.{identity}
 import gleam/option.{None, Some}
 import gleam/string.{repeat}
+import snippets/run_memory.{drive}
 
 pub fn tests() -> TestSuite {
   describe("Worker memory", [
+    it("enforce a run budget distinct from the tool allowance", fn() {
+      // Arrange
+      let assert Some(run) = create_memory_budget(HeapWords(200_000))
+      let tools = worker_policy(None)
+      // Act
+      let actual = #(
+        drive(Nil, get_heap, run, None, unexpected),
+        run_application(Nil, operation: get_heap, policy: tools, override: None),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Returned(200_000), Ok(100_000)))
+      |> or_fail_with("Expected independent process budgets")
+    }),
+    it("commit a confirmed heap stop from the surviving owner", fn() {
+      // Arrange
+      let owner = self()
+      let run = worker_policy(None).budget
+      let expected = StoppedAtLimit(MemoryLimit(100_000))
+      let save = fn(stop) {
+        case #(self(), stop) == #(owner, expected) {
+          True -> Ok(Nil)
+          False -> Error(Nil)
+        }
+      }
+      // Act
+      let actual = drive(100_000, run_list, run, Some(confirm_heap), save)
+      // Assert
+      actual
+      |> should
+      |> be_equal(SavedStop(expected))
+      |> or_fail_with("Expected one terminal memory outcome")
+    }),
+    it("retain a rejected memory stop for reconciliation", fn() {
+      // Arrange
+      let run = worker_policy(None).budget
+      let expected = StoppedAtLimit(MemoryLimit(100_000))
+      // Act
+      let actual =
+        drive(100_000, run_list, run, Some(confirm_heap), fn(_) {
+          Error("stale")
+        })
+      // Assert
+      actual
+      |> should
+      |> be_equal(UnsavedStop(expected, "stale"))
+      |> or_fail_with("Expected the original stop without a restart")
+    }),
+    it("keep unconfirmed run deaths out of memory accounting", fn() {
+      // Arrange
+      let run = worker_policy(None).budget
+      // Act
+      let actual = drive(Nil, stop_worker, run, None, unexpected)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Interrupted(WorkerKilled))
+      |> or_fail_with("Expected no memory stop")
+    }),
     it("stop the stage when the owner disappears", fn() {
       // Arrange
       let gate = new_subject()
@@ -272,4 +336,8 @@ fn run_waiter(gate) {
 fn wait_for_owner(gate) -> Nil {
   send(gate, self())
   receive_forever(new_subject())
+}
+
+fn unexpected(_) -> Result(Nil, Nil) {
+  panic as "unexpected save"
 }

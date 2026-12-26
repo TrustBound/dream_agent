@@ -55,8 +55,8 @@ pub type Limit {
   MessageLimit(policy: MessagePolicy)
   /// Rounds.
   RoundLimit(rounds: Int)
-  /// Run memory in megabytes.
-  MemoryLimit(megabytes: Int)
+  /// Effective memory allowance in VM heap words on the execution node.
+  MemoryLimit(words: Int)
 }
 
 /// Which members occupy a slot in a shared run tree, including the lead.

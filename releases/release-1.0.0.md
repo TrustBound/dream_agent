@@ -192,6 +192,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Run managed callbacks with a separate heap allowance and record confirmed memory stops without a crash restart.
+
 - Verify recovery of historical routes after a destination codec changes without activating another subscription.
 
 - Pass a required worker memory policy to batch controls and use per-tool or application overrides. Lua keeps its separate mandatory heap allowance.
