@@ -2736,6 +2736,8 @@ def check_schema(psql, env, restart, load_runs):
     execute(settlement + (ROOT / "test/sql/reload_usage_settlement.sql").read_text())
     check_budget_race(psql, env, support)
     check_memory_search(psql, env, support, execute)
+    execute(support + (ROOT / "test/sql/tenant_rollback.sql").read_text())
+    execute(support + (ROOT / "test/sql/reload_tenant_rollback.sql").read_text())
     check_provider_ledger(psql, env, support, execute)
     execute(support + (ROOT / "test/sql/reload_shared_budget.sql").read_text())
     check_remote_wait(psql, env, support)
