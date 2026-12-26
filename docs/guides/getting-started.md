@@ -3680,6 +3680,10 @@ pub fn developer_diagnostics(
 }
 ```
 
+For PostgreSQL replay, establish the listener before reading committed events. Bind the currently authorized feed, cursor feed, cursor position, authorized visibility and currently permitted event IDs to `priv/feed/resume.sql` in a tenant transaction. Supply both cursor fields as SQL null for a first read. Reject a false `cursor_matches` as a feed mismatch. A matching cursor with a null event ID means the query found no permitted entries. Keep each original feed position, including gaps.
+
+Resolve permissions and source visibility for every recipient within the trusted store. Read content only after authorization. Route each typed entry through the appropriate subscription and recheck access at delivery. On a notification, reconnect or restart, read the journal again after the last acknowledged cursor. Sending to a subject does not acknowledge delivery.
+
 ### Deliver a committed entry <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/route_event.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam

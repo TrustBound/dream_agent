@@ -14,6 +14,8 @@
 
 ### Added
 
+- Resume a PostgreSQL feed after a scoped cursor and verify diagnostic access again during live delivery.
+
 - Resolve and record the effective policy for each procedure publication.
 
 - Check every reader and transitive source when removing requested memberships from a PostgreSQL collection.
