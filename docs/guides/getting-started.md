@@ -8467,3 +8467,24 @@ pub fn update_report(
   writer |> update(with: operation, reference:)
 }
 ```
+
+## Correlate OpenAI embeddings and preserve usage
+
+Send a float-vector batch through the trusted transport and save usage before correlating indexed vectors. The send callback must authorize and admit the request before posting to the supplied path. Use NativeDimensions for a model with a fixed width and RequestDimensions to ask the provider for a specific width. Save usage against this request and reconcile missing or invalid reports through the harness. Use safe typed transport failures. The adapter never retries automatically.
+
+### Request an embedding width <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/openai_vectors.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/embedder.{type Embedder}
+import dream_agent/openai.{
+  type EmbeddingService, RequestDimensions, create_openai_embedding,
+}
+import gleam/option.{type Option}
+
+pub fn vectors(size: Int) -> Option(Embedder(EmbeddingService)) {
+  create_openai_embedding(
+    "text-embedding-3-small",
+    dimensions: RequestDimensions(size),
+  )
+}
+```

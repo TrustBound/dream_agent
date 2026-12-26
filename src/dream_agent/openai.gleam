@@ -1,7 +1,11 @@
 //// Encode authorized OpenAI Responses inputs and read private streamed replies.
 //// This module makes no network calls and holds no credentials.
 
-import dream_agent/failure.{type ProviderFailure}
+import dream_agent/embedder.{
+  type Embedder, Embedding, IndexedEmbedding, create_embedder,
+}
+import dream_agent/error.{type AgentError}
+import dream_agent/failure.{type ProviderFailure, ResponseUnreadable}
 import dream_agent/internal/openai/binding.{provider_name}
 import dream_agent/internal/openai/request.{
   type Context, First, Follow, Private, get_sources, serialize_body,
@@ -9,15 +13,40 @@ import dream_agent/internal/openai/request.{
 import dream_agent/internal/openai/response.{
   type State, apply_event, create_bound_state, create_state,
 }
+import dream_agent/internal/provider/problem.{create_error}
+import dream_agent/outcome.{ProviderFailed}
 import dream_agent/provider.{
   type EventStream, type Model, type ModelEvent, type ModelRequest,
   type ModelResponse, Model, ModelOptions, apply_chunk, create_event_stream,
   get_stream_result,
 }
+import dream_agent/usage.{type Usage, Usage}
+import dream_errors.{type Error}
+import gleam/dynamic/decode.{dynamic, field, float, one_of, run, success}
 import gleam/erlang/process.{type Subject}
+import gleam/int.{to_float}
+import gleam/json.{array, int, object, parse, string, to_string}
 import gleam/list.{map}
 import gleam/option.{type Option, None, Some}
-import gleam/result.{map as map_result, try}
+import gleam/result.{map as map_result, map_error, try}
+
+/// Expected vector width and whether the model accepts a width parameter.
+pub type EmbeddingDimensions {
+  /// Validate the model's native width without sending a dimensions field.
+  NativeDimensions(expected: Int)
+  /// Request this width and validate every returned vector.
+  RequestDimensions(expected: Int)
+}
+
+/// The trusted harness admits and authenticates each POST and saves usage.
+/// A successful send returns the private JSON body. Supply safe typed errors.
+pub type EmbeddingService {
+  /// The send callback receives the endpoint path and exact request body.
+  EmbeddingService(
+    send: fn(String, String) -> Result(String, ProviderFailure),
+    save_usage: fn(String, Usage) -> Result(Nil, Error(AgentError)),
+  )
+}
 
 /// Incremental reader for a single private Responses stream.
 pub opaque type ResponseStream {
@@ -340,6 +369,107 @@ pub fn create_held_stream(
   use sources <- try(get_sources(request.input, request.context, added))
   let state = create_bound_state(events, request.input.cache_key, sources)
   Ok(ResponseStream(create_event_stream(state, handle: apply_event)))
+}
+
+/// Build a float-vector adapter for the OpenAI embeddings endpoint.
+/// Save usage before checking vector completeness so a malformed batch
+/// cannot hide reported spend. The harness owns admission and credentials.
+///
+/// ### Request an embedding width <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/openai_vectors.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/embedder.{type Embedder}
+/// import dream_agent/openai.{
+///   type EmbeddingService, RequestDimensions, create_openai_embedding,
+/// }
+/// import gleam/option.{type Option}
+///
+/// pub fn vectors(size: Int) -> Option(Embedder(EmbeddingService)) {
+///   create_openai_embedding(
+///     "text-embedding-3-small",
+///     dimensions: RequestDimensions(size),
+///   )
+/// }
+/// ```
+pub fn create_openai_embedding(
+  model: String,
+  dimensions dimensions: EmbeddingDimensions,
+) -> Option(Embedder(EmbeddingService)) {
+  create_embedder(
+    fn(service, documents) {
+      run_embeddings(service, documents, model, dimensions)
+    },
+    dimensions: dimensions.expected,
+  )
+}
+
+fn run_embeddings(service: EmbeddingService, documents, model, dimensions) {
+  let body = serialize_embeddings(documents, model, dimensions)
+  use raw <- try(
+    service.send("/v1/embeddings", body) |> map_error(embedding_error),
+  )
+  use data <- try(parse(raw, dynamic) |> map_error(invalid_embeddings))
+  use usage <- try(
+    run(data, embedding_usage()) |> map_error(invalid_embeddings),
+  )
+  use Nil <- try(record_usage(service, model, usage))
+  run(data, embedding_data()) |> map_error(invalid_embeddings)
+}
+
+fn serialize_embeddings(documents, model, dimensions) {
+  let fields = [
+    #("model", string(model)),
+    #("input", array(documents, string)),
+    #("encoding_format", string("float")),
+  ]
+  case dimensions {
+    NativeDimensions(_) -> object(fields)
+    RequestDimensions(width) -> object([#("dimensions", int(width)), ..fields])
+  }
+  |> to_string
+}
+
+fn embedding_usage() {
+  use counts <- field("usage", token_counts())
+  success(counts)
+}
+
+fn token_counts() {
+  use prompt <- field("prompt_tokens", decode.int)
+  use total <- field("total_tokens", decode.int)
+  success(#(prompt, total))
+}
+
+fn record_usage(service: EmbeddingService, model, usage) {
+  let #(prompt, total) = usage
+  case valid_usage(prompt, total) {
+    True -> service.save_usage(model, Usage(prompt, 0, 0, 0, 1, 0))
+    False -> Error(invalid_embeddings(Nil))
+  }
+}
+
+fn valid_usage(prompt, total) {
+  prompt >= 0 && prompt == total
+}
+
+fn embedding_data() {
+  use rows <- field("data", decode.list(embedding_row()))
+  success(rows)
+}
+
+fn embedding_row() {
+  let coordinate = one_of(float, or: [decode.map(decode.int, to_float)])
+  use index <- field("index", decode.int)
+  use values <- field("embedding", decode.list(coordinate))
+  success(IndexedEmbedding(index, Embedding(values)))
+}
+
+fn invalid_embeddings(_reason) {
+  embedding_error(ResponseUnreadable("Invalid OpenAI embedding response"))
+}
+
+fn embedding_error(failure) {
+  create_error(ProviderFailed(provider_name, failure))
 }
 
 fn conversation_to_context(conversation: Conversation) -> Context {
