@@ -200,6 +200,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Check the spelling and folder identity of portable skill names on request.
+
 - Show how to register a scoped file store with an agent and verify state across authorized and denied commands.
 
 - Bind optional PostgreSQL memory and apply reader and source checks before ranking.

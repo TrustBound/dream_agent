@@ -23,26 +23,28 @@ import dream_agent/failure.{
   InvalidRequest, InvalidResourceLocation, InvalidRestartCount,
   InvalidRestartPeriod, InvalidReviewCount, InvalidScriptDuration,
   InvalidScriptHeap, InvalidScriptWork, InvalidSkillCompatibilityLength,
-  InvalidSkillDescriptionLength, InvalidSkillNameLength, InvalidStringBudget,
-  InvalidSuccessCount, InvalidTokenMeasurement, InvalidTokenResponse,
-  InvalidTokenThreshold, InvalidTreeDepth, InvalidWarmDuration,
-  InvalidWorkInterval, MissingBrowserState, MissingExecution, MissingFrontmatter,
-  MissingRemoteReply, MissingSkillDescription, MissingSkillDocument,
-  MissingSkillName, NonTextSkillCompatibility, NonTextSkillDescription,
-  NonTextSkillName, NonTextSkillTools, OperationDenied, OperationFailed,
-  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
-  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
-  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
-  RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
-  RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
-  ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
-  ScheduleInvalid, SchedulePrecisionLoss, ScriptDiverged, ScriptExhausted,
-  ScriptFailed, ScriptIdentityChanged, ScriptStopped, ServerDiscoveryCrashed,
-  SourceNotRead, StateConsumptionCrashed, StateMismatch, TaskBindingChanged,
-  TaskChanged, TaskUnavailable, TaskUnsupported, TimestampInUse, ToolListChanged,
-  UnclosedFrontmatter, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
-  UnknownSchedule, UnmatchedResponse, WorkflowChanged, WorkflowIncomplete,
-  WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
+  InvalidSkillDescriptionLength, InvalidSkillNameLength, InvalidSkillSpelling,
+  InvalidStringBudget, InvalidSuccessCount, InvalidTokenMeasurement,
+  InvalidTokenResponse, InvalidTokenThreshold, InvalidTreeDepth,
+  InvalidWarmDuration, InvalidWorkInterval, MissingBrowserState,
+  MissingExecution, MissingFrontmatter, MissingRemoteReply,
+  MissingSkillDescription, MissingSkillDocument, MissingSkillName,
+  NonTextSkillCompatibility, NonTextSkillDescription, NonTextSkillName,
+  NonTextSkillTools, OperationDenied, OperationFailed, Overloaded,
+  PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch, RejectedPost,
+  RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure, RemoteFailure,
+  RemoteJobChanged, RemoteProtocolFailure, RemoteRestrictionsChanged,
+  RemoteScopeChanged, RemoteSetupFailed, RepeatedAuthorizationParameter,
+  RepeatedChallengeParameter, RepeatedMember, ResourceDiscoveryCrashed,
+  ReusedRequest, SandboxInterrupted, SandboxMismatch, ScheduleInvalid,
+  SchedulePrecisionLoss, ScriptDiverged, ScriptExhausted, ScriptFailed,
+  ScriptIdentityChanged, ScriptStopped, ServerDiscoveryCrashed,
+  SkillFolderMismatch, SourceNotRead, StateConsumptionCrashed, StateMismatch,
+  TaskBindingChanged, TaskChanged, TaskUnavailable, TaskUnsupported,
+  TimestampInUse, ToolListChanged, UnclosedFrontmatter, UnexpectedRemoteReply,
+  UnexpectedRequest, UnfinishedLine, UnknownSchedule, UnmatchedResponse,
+  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -269,6 +271,10 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Skill compatibility must be text", error)
     ConfigInvalid(InvalidSkillCompatibilityLength) ->
       Invalid("Skill compatibility exceeds 500 characters", error)
+    ConfigInvalid(InvalidSkillSpelling) ->
+      Invalid("Invalid skill name spelling", error)
+    ConfigInvalid(SkillFolderMismatch) ->
+      Invalid("Skill name and folder differ", error)
     ConfigInvalid(InvalidSkillNameLength) ->
       Invalid("Skill name must contain 1 to 64 characters", error)
     ConfigInvalid(NonTextSkillName) -> Invalid("Skill name must be text", error)
