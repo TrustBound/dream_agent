@@ -2413,6 +2413,7 @@ def check_schema(psql, env, restart):
     execute(support + (ROOT / "test/sql/reload_report.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_opening.sql").read_text())
     check_mcp_inputs(psql, env, support)
+    execute(support + (ROOT / "test/sql/reload_mcp_tasks.sql").read_text())
     check_competing_decisions(psql, env, support)
     check_competing_park(psql, env, support)
     check_helper_admission(psql, env, support)

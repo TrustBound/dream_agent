@@ -125,6 +125,14 @@ pub type McpFailure {
   InputPending
   /// No matching elicitation mode was negotiated for this input.
   InputUnsupported
+  /// The tool request did not negotiate tasks with this peer.
+  TaskUnsupported
+  /// The task, endpoint or originating action no longer matches.
+  TaskBindingChanged
+  /// No polling can proceed for the recovered state.
+  TaskUnavailable
+  /// A caller supplied a nonpositive fallback polling interval.
+  InvalidPollInterval
   /// The caller changed authorization contexts between pages.
   CatalogAudienceChanged
   /// An outbound ID was already used by this client on this connection.

@@ -329,7 +329,12 @@ pub type LegacyAnswer {
 /// A transport-local revision captured before resolving the authorized catalog.
 pub opaque type ToolRevision {
   /// A list-change notification invalidates outstanding reads and prepared calls.
-  ToolRevision(session: Session, stamp: Reference, modes: ElicitationModes)
+  ToolRevision(
+    session: Session,
+    stamp: Reference,
+    modes: ElicitationModes,
+    tasks: Bool,
+  )
 }
 
 /// The harness resolves the current trusted declaration for the selected server.
@@ -1405,6 +1410,16 @@ pub fn get_input_modes(revision: ToolRevision) -> ElicitationModes {
 }
 
 @internal
+pub fn has_tasks(revision: ToolRevision) -> Bool {
+  revision.tasks
+}
+
+@internal
+pub fn start_task_exchange(revision: ToolRevision, call: Call) -> Pending {
+  start_pending(revision.session, ModernCall(revision.stamp, call, _))
+}
+
+@internal
 pub fn start_tool_exchange(
   revision: ToolRevision,
   tool: ToolCall(value),
@@ -1610,6 +1625,7 @@ fn handle_revision(
           state.session,
           state.stamp,
           get_modes(client.capabilities),
+          has_task_support(client, state),
         )),
       )
     _, _ ->
@@ -1875,6 +1891,18 @@ fn match_handshake(
       Legacy(version, capabilities, elicits)
     }
     False -> VersionRequired([version])
+  }
+}
+
+fn has_task_support(client: Discovery, state: State) -> Bool {
+  let offered = json_dict(client.capabilities, identity, identity)
+  let server = properties(list.map(to_list(state.capabilities), build_property))
+  let tasks =
+    field("io.modelcontextprotocol/tasks", dict(string, dynamic), success)
+  let decoder = field("extensions", tasks, success)
+  case parse_json(json_text(offered), decoder), run(server, decoder) {
+    Ok(_), Ok(_) -> True
+    _, _ -> False
   }
 }
 
