@@ -12,6 +12,8 @@
 
 ### Added
 
+- Verify one definition through direct stepping, child admission, an external message and an optional schedule.
+
 - Apply one registered worker per list item with `add_map_stage` and collect results in input order.
 
 - Use `every` with a positive duration. Replace pre-release `SchedulePlan.utc` reads with `plan.cadence` and match `DailyAt` or `Every`.
