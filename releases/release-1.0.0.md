@@ -200,6 +200,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Discover visible tools by stable reference through a typed memory store.
+
 - Check Agent Skills field lengths on request while preserving original values and custom loader behavior.
 
 - Recall permitted memory into model input with ordered provenance and fresh reader checks.
