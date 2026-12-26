@@ -111,6 +111,52 @@ pub fn tests() -> TestSuite {
         "Expected a reauthorized signed block before later history",
       )
     }),
+    it("rebuild a summary from permitted originals after a reader change", fn() {
+      // Arrange
+      let original =
+        Input(origin("entry"), [
+          question(),
+          Sourced(origin("secret"), UserText("withheld")),
+        ])
+      let assert Ok(prior) =
+        load_history([original], read_for_audience, for: audience([]))
+      let assert Ok(old) =
+        read_summary(saved_summary(), prior, source("summary"))
+      let unknown =
+        Reply(origin("reply"), [Sourced(Untraceable, Text("unverified"))])
+      let assert Ok(clean) =
+        load_history(
+          [Input(origin("entry"), [question()])],
+          read_for_audience,
+          for: audience([Some(reader())]),
+        )
+      let assert Ok(expected) =
+        request_summary(clean, request, BufferedSummary, RejectSchema)
+      let fresh = source("replacement")
+      let response = replace(saved_summary(), "private", "permitted")
+      // Act
+      let assert Ok(view) =
+        load_history(
+          [old.entry, original, unknown],
+          read_for_audience,
+          for: audience([Some(reader())]),
+        )
+      let assert Ok(wire) =
+        request_summary(view, request, BufferedSummary, RejectSchema)
+      let assert Ok(rebuilt) = read_summary(response, view, fresh)
+      let actual = #(wire, rebuilt.entry.origin, get_messages(view))
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(expected, Derived(fresh, [source("entry"), source("question")]), [
+          UserMessage([UserText("Question")]),
+        ]),
+      )
+      |> or_fail_with(
+        "Expected only the permitted question and its original journal coordinates",
+      )
+    }),
     it("request a buffered summary of exactly the authorized transcript", fn() {
       // Arrange
       let assert Ok(original) = shared_history()
