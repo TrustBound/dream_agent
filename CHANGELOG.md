@@ -12,6 +12,8 @@
 
 ### Added
 
+- Register named application functions and restore their typed results from the workflow journal.
+
 - Validate a workflow migration against recorded invocation identities and original receipts before committing any change.
 
 - Show how to drive one agent and combine optional stages in the composition guide.

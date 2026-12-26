@@ -915,8 +915,8 @@ fn get_destination_structure(route: Route) -> Structure {
 pub fn create_workflow_agent(
   name: String,
   contract: LocalContract,
-) -> Agent(services, String, String) {
-  Agent(..agent(name:), path: Script(contract))
+) -> Agent(services, input, output) {
+  Agent(name, None, [], [], [], [], [], None, None, Script(contract), None)
 }
 
 /// Share the local plan with the registry and pure transition driver.
