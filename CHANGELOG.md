@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Wait for the first claim fixture to load before starting the competing VM. Both workers still contend for the same pending wake.
+
 - Reject outdated MCP tool lists received after a list-change notification. Preserve the outcome of calls already dispatched.
 
 - Stop active batch workers that trap linked exits when the coordinator detects caller loss.
