@@ -12,6 +12,8 @@
 
 ### Added
 
+- Exercise role and case review under competing cancellation, duplicate submission and recovery.
+
 - Exercise competing deadlines, transfers and answers while an escalation holds the decision lock.
 
 - Exercise status reads and independent destination capabilities after receipt loss.

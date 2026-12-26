@@ -8196,3 +8196,9 @@ Check duplicate protection and rejection of outdated writes separately. A destin
 Treat a selected deadline or a displayed approval as a reference to a particular decision version. When escalation wins the lock, resolve the current reviewer and version before applying any competing operation. A superseded deadline cannot close the new version. A refused submission stays in the private history.
 
 The PostgreSQL fixtures hold the escalation open until the competing transaction waits on its lock. After commit and reconnect they check the reviewer, version, refusal records, closure and wake-up. An accepted decision still requires current authority at dispatch and a destination check when the write is applied.
+
+## Recover the original review
+
+Bind evidence to the exact review as well as the action and revision. A case record from another decision cannot resolve the current one, even when both decisions concern the same refund. Pending evidence, revoked permission and changed details leave the original review paused.
+
+After takeover reload the existing decision and its history. A duplicate submission cannot add a second approval or wake. If cancellation wins, a late answer stays in refusal history and leaves the run cancelled.
