@@ -210,6 +210,14 @@ pub type ConfigFault {
   InvalidRestartPeriod(value: Int)
   /// ShutdownGrace requires a positive duration.
   InvalidRegistryShutdown(value: Int)
+  /// The Lua worker needs a heap supported by this VM.
+  InvalidScriptHeap(words: Int)
+  /// Active script time must fit a positive Erlang receive timeout.
+  InvalidScriptDuration(duration: Duration)
+  /// A work check must fit a positive Erlang receive timeout.
+  InvalidWorkInterval(interval: Duration)
+  /// A script must have a positive budget of VM reductions.
+  InvalidScriptWork(reductions: Int)
   /// Keeping a waiting process warm requires a positive duration.
   InvalidWarmDuration(duration: Duration)
   /// A publication window must be explicitly positive.

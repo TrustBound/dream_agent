@@ -85,3 +85,24 @@ reply() ->
         {Caller,Tag} ->
             receive after 1000 -> Caller ! {Tag,7} end
     end.
+
+%% These fixtures identify the cause by construction. A bare killed
+%% reply alone cannot distinguish a memory stop from an external kill.
+worker_heap_test() ->
+    State = luerl_sandbox:init_workflow(),
+    {ok,Bound} = luerl:set_table_keys_dec([<<"inspect">>],fun inspect/2,State),
+    Heap = #{size => 100000, kill => true, include_shared_binaries => true,
+             error_logger => false},
+    Flags = #{max_time => 2000, spawn_opts => [{max_heap_size,Heap}]},
+    ?assertMatch({ok,[true],_}, luerl_sandbox:run(<<"return inspect('ok')">>,Flags,Bound)),
+    ?assertEqual({error,killed}, luerl_sandbox:run(
+        <<"return inspect(string.rep('x',1000000))">>,Flags,Bound)),
+    ?assertEqual({error,killed}, luerl_sandbox:run(
+        <<"local t={} for i=1,10000000 do t[i]=i end">>,Flags,Bound)).
+
+inspect([Bin], State) ->
+    {max_heap_size,#{include_shared_binaries := true, size := 100000, kill := true}} =
+        process_info(self(),max_heap_size),
+    %% Hold the binary across collection so this exercises the VM check.
+    true = erlang:garbage_collect(),
+    {[is_binary(Bin)],State}.

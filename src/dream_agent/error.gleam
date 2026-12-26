@@ -21,15 +21,16 @@ import dream_agent/failure.{
   InvalidPollInterval, InvalidPublicationWindow, InvalidReadCapacity,
   InvalidRecentCount, InvalidRegistryShutdown, InvalidRemoteValue,
   InvalidRequest, InvalidResourceLocation, InvalidRestartCount,
-  InvalidRestartPeriod, InvalidReviewCount, InvalidSuccessCount,
+  InvalidRestartPeriod, InvalidReviewCount, InvalidScriptDuration,
+  InvalidScriptHeap, InvalidScriptWork, InvalidSuccessCount,
   InvalidTokenMeasurement, InvalidTokenResponse, InvalidTokenThreshold,
-  InvalidTreeDepth, InvalidWarmDuration, MissingBrowserState, MissingExecution,
-  MissingFrontmatter, MissingRemoteReply, MissingSkillDescription,
-  MissingSkillDocument, MissingSkillName, NonTextSkillDescription,
-  NonTextSkillName, NonTextSkillTools, OperationDenied, OperationFailed,
-  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
-  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
-  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
+  InvalidTreeDepth, InvalidWarmDuration, InvalidWorkInterval,
+  MissingBrowserState, MissingExecution, MissingFrontmatter, MissingRemoteReply,
+  MissingSkillDescription, MissingSkillDocument, MissingSkillName,
+  NonTextSkillDescription, NonTextSkillName, NonTextSkillTools, OperationDenied,
+  OperationFailed, Overloaded, PackageNotFound, PostFailed, PostInterrupted,
+  ProviderMismatch, RejectedPost, RemoteAttemptChanged, RemoteDisconnected,
+  RemoteEventFailure, RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
   RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
   RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
   ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
@@ -268,6 +269,17 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid runtime restart period", error)
     ConfigInvalid(InvalidPublicationWindow(_)) ->
       Invalid("Publication window must be positive", error)
+    ConfigInvalid(InvalidScriptHeap(_)) ->
+      Invalid("Script heap is below the VM minimum", error)
+    ConfigInvalid(InvalidScriptDuration(_)) ->
+      Invalid(
+        "Script duration must be 1 to 4294967295 whole milliseconds",
+        error,
+      )
+    ConfigInvalid(InvalidWorkInterval(_)) ->
+      Invalid("Work interval must be 1 to 4294967295 whole milliseconds", error)
+    ConfigInvalid(InvalidScriptWork(_)) ->
+      Invalid("Script work budget must be positive", error)
     ConfigInvalid(InvalidWarmDuration(_)) ->
       Invalid("Warm duration must be positive", error)
     ConfigInvalid(InvalidRegistryShutdown(_)) ->
