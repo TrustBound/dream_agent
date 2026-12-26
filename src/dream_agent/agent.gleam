@@ -18,6 +18,7 @@ import dream_agent/internal/agent/stages.{
   Linked, ModelOnly, Script, Sequence, Structure, add_child, add_delivery,
   build_launch, get_targets,
 }
+import dream_agent/memory.{type Memory, get_memory_tools}
 import dream_agent/outcome.{
   type Reason, AmbiguousAgent, ConfigInvalid, GuardrailCrashed,
   GuardrailRejected, UnknownAgent,
@@ -30,7 +31,7 @@ import dream_errors.{type Error}
 import gleam/dynamic.{type Dynamic}
 import gleam/function.{identity}
 import gleam/json.{type Json}
-import gleam/list.{any, filter, reverse, try_map}
+import gleam/list.{any, filter, fold, reverse, try_map}
 import gleam/option.{type Option, None, Some, unwrap}
 import gleam/result.{map, try}
 
@@ -551,6 +552,30 @@ pub fn output(
       get_choices(schema),
     )
   Agent(..agent, reader: Some(reader), path: build_model_path(agent.path))
+}
+
+/// Offer the store's typed tools in declaration order. Discovery never
+/// grants access. Apply the current tool and collection rules at dispatch.
+/// Publication requires a separate version-specific decision.
+///
+/// ### Offer typed memory operations <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/offer_memory.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type Agent, add_memory}
+/// import dream_agent/memory.{type Memory}
+///
+/// pub fn offer_memory(
+///   agent: Agent(services, input, output),
+///   collection: Memory(services, item),
+/// ) -> Agent(services, input, output) {
+///   agent |> add_memory(collection)
+/// }
+/// ```
+pub fn add_memory(
+  agent: Agent(services, input, output),
+  memory: Memory(services, item),
+) -> Agent(services, input, output) {
+  fold(get_memory_tools(memory), agent, add_tool)
 }
 
 /// Attach a tool whose services match those of the agent. This grants

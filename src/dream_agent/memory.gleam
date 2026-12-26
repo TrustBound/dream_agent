@@ -492,6 +492,14 @@ pub fn save_item(
   memory.collection.store.save(item, memory.select(item), origin)
 }
 
+/// Materialize only the store's registered operations.
+@internal
+pub fn get_memory_tools(
+  memory: Memory(services, item),
+) -> List(Tool(services)) {
+  memory.collection.store.tools()
+}
+
 @internal
 pub fn get_memory_sources(
   origin: Origin,

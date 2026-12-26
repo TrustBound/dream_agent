@@ -16,10 +16,11 @@ import dream_agent/access.{
   create_publish_action, create_tool_ref,
 }
 import dream_agent/action.{ActionRef, ActionRevision}
-import dream_agent/agent.{type Agent, agent, create_binding}
+import dream_agent/agent.{type Agent, agent, create_binding, get_tools}
 import dream_agent/config.{Pin}
 import dream_agent/goal.{EvidenceRef, GoalRef}
 import dream_agent/identity.{DecisionId, DefinitionVersion, RunId, SessionId}
+import dream_agent/memory.{Store}
 import dream_agent/schema.{string_schema}
 import dream_agent/tool.{
   type ToolCall, type ToolFailure, type ToolOutput, get_contract, text_output,
@@ -34,11 +35,13 @@ import gleam/option.{None, Some}
 import snippets/completion_channel.{completion_channel}
 import snippets/echo_tool.{echo_tool}
 import snippets/memory_predicate.{memory_predicate}
+import snippets/offer_memory.{offer_memory}
 import snippets/publication_access.{publication_access}
 import snippets/registered_tool.{inspect_tool, register_tool}
 import snippets/skill_tools.{skill_tools}
 import snippets/text_channel.{text_channel}
 import snippets/tool_access.{tool_access}
+import snippets/typed_memory.{notes}
 
 pub fn tests() -> TestSuite {
   describe("Managed operation permissions", [
@@ -261,6 +264,40 @@ pub fn tests() -> TestSuite {
       |> be_equal([])
       |> or_fail_with("Expected to offer no skill tools for an empty selection")
     }),
+    it(
+      "separate tool permission, memory access and instruction publication",
+      fn() {
+        // Arrange
+        let store =
+          Store(
+            fn(_, _) { panic as "read" },
+            fn(_, _, _) { panic as "save" },
+            fn(_, _) { panic as "forget" },
+            fn() { [echo_tool()] },
+          )
+        let assert [offered] =
+          agent(name: "notes") |> offer_memory(notes(store)) |> get_tools
+        let binding = register_tool(offered, max)
+        let collection = WriteMemory(MemoryRef(nil))
+        let ordinary = permit(collection)
+        let tool_only = permit(CallTool(create_tool_ref(max)))
+        let permission =
+          PublishProcedure(ProcedureRef(nil), ProcedureVersion("r1"))
+        // Act
+        let actual = #(
+          tool_access(binding, ordinary, person(), "studio"),
+          tool_access(binding, tool_only, person(), "studio"),
+          verdict(tool_only, collection),
+          verdict(ordinary, permission),
+          verdict(tool_only, permission),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(unmatched(), Allow, unmatched(), unmatched(), unmatched()))
+        |> or_fail_with("Expected no implicit grant across access boundaries")
+      },
+    ),
     it("require permission even for a selected skill tool", fn() {
       // Arrange
       let offered = register_tool(echo_tool(), max)
