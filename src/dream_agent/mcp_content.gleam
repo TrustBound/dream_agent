@@ -5,6 +5,7 @@
 import dream_agent/error.{type AgentError}
 import dream_agent/failure.{InvalidPacket}
 import dream_agent/identity.{type RpcId}
+import dream_agent/internal/mcp/inputs.{build_inputs}
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/mcp.{
   type Answer, type Call, type Session, Call, Legacy, get_server_name,
@@ -356,17 +357,8 @@ fn build_modern_reply(kind: String, request: Read) -> Decoder(Content) {
 }
 
 fn build_input_request() -> Decoder(Content) {
-  use inputs <- optional_field(
-    "inputRequests",
-    None,
-    decode_map(dict(string, dynamic), Some),
-  )
-  use state <- optional_field("requestState", None, decode_map(string, Some))
-  case inputs, state {
-    None, None ->
-      failure(InputRequested, expected: "input requests or request state")
-    _, _ -> success(InputRequested)
-  }
+  use _ <- then(build_inputs())
+  success(InputRequested)
 }
 
 fn build_modern_content(request: Read) -> Decoder(Content) {

@@ -1259,6 +1259,42 @@ def check_claim_race(psql, env, support):
     compete_for_work(psql, env, connection, first, second)
 
 
+def check_mcp_inputs(psql, env, support):
+    # A fresh connection has no access to the previous process or its callbacks.
+    connection = support + """
+        SET ROLE fixture_writer;
+        SET dream_agent.organization='red';
+    """
+    claim = """agent_claim_mcp_continuation('red',pg_temp.id(92000),pg_temp.id(92006),2,
+        pg_temp.id(92033),pg_temp.id(92022),pg_temp.id(92023),pg_temp.id(92024),pg_temp.id(92011),
+        ARRAY[ROW(pg_temp.id(92040),pg_temp.id(92050),pg_temp.id(92014))::agent_mcp_answer,
+              ROW(pg_temp.id(92041),pg_temp.id(92051),pg_temp.id(92015))::agent_mcp_answer],
+        pg_temp.id(92016))"""
+    first = f"BEGIN; SELECT {claim};"
+    second = f"SELECT pg_temp.verify(NOT {claim}, 'a concurrent worker must not resend the answers');"
+    compete_for_work(psql, env, connection, first, second)
+    verify = connection + f"""
+        BEGIN;
+        SELECT pg_temp.verify(NOT {claim}, 'lost acknowledgement cannot repeat a continuation');
+        SELECT pg_temp.verify((SELECT convert_from(b.body,'UTF8')::jsonb->>'requestState'='Ab+c/=  0007'
+          FROM agent_mcp_inputs i JOIN agent_content_bodies b
+          ON (b.organization,b.reference)=(i.organization,i.request_ref)
+          WHERE i.request_ref=pg_temp.id(92011)), 'original state survives reconnect unchanged');
+        SELECT agent_save_mcp_inputs('red',pg_temp.id(92000),pg_temp.id(92006),2,pg_temp.id(92033),
+          pg_temp.id(92022),pg_temp.id(92023),pg_temp.id(92024),pg_temp.id(92017),pg_temp.id(92016),'{{}}');
+        COMMIT;
+        BEGIN;
+        SELECT pg_temp.verify(agent_claim_mcp_continuation('red',pg_temp.id(92000),pg_temp.id(92006),2,
+          pg_temp.id(92033),pg_temp.id(92022),pg_temp.id(92023),pg_temp.id(92024),pg_temp.id(92017),
+          '{{}}',pg_temp.id(92018)), 'state-only exchange follows the committed continuation');
+        SELECT pg_temp.verify((SELECT count(*)=2 FROM agent_mcp_continuations) AND
+          (SELECT count(*)=2 FROM agent_mcp_questions),'two committed rounds share one action attempt');
+        COMMIT;
+    """
+    subprocess.run(psql, input=verify, text=True, env=env, check=True)
+    print("Verified MCP decision recovery, exact state and one dispatch under contention")
+
+
 def check_input_race(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -2337,6 +2373,7 @@ def check_schema(psql, env, restart):
     execute(support + (ROOT / "test/sql/reload_recovery.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_report.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_opening.sql").read_text())
+    check_mcp_inputs(psql, env, support)
     check_competing_decisions(psql, env, support)
     check_competing_park(psql, env, support)
     check_helper_admission(psql, env, support)

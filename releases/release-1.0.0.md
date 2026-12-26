@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Migration 92 links MCP requests and their answers to an original action attempt across restarts.
+
 - Build a reusable revision stage and return private history after acceptance or a final rejection.
 
 - Inspect ordered MCP prompt parts, embedded resources and skill evidence on the original connection.

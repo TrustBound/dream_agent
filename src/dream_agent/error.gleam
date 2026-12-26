@@ -12,11 +12,12 @@ import dream_agent/failure.{
   DiscoveryConflict, DuplicateAgentName, DuplicateProvider,
   DuplicateReviewPolicy, DuplicateReviewSchedule, DuplicateSchedule,
   ExposedProbe, FolderNotRead, FutureMigration, GrantBindingChanged,
-  GrantScopesChanged, HiddenProbe, InactivePolicy, InterfaceUnavailable,
-  InvalidAgentCapacity, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
-  InvalidChallenge, InvalidCopyCommand, InvalidCorrectionCount,
-  InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidEvent,
-  InvalidHttpResponse, InvalidIssuerLocation, InvalidMessageCount, InvalidPacket,
+  GrantScopesChanged, HiddenProbe, InactivePolicy, InputChanged, InputPending,
+  InputUnsupported, InterfaceUnavailable, InvalidAgentCapacity,
+  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidChallenge,
+  InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
+  InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
+  InvalidIssuerLocation, InvalidMessageCount, InvalidPacket,
   InvalidPublicationWindow, InvalidReadCapacity, InvalidRecentCount,
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
   InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
@@ -208,6 +209,11 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     McpFailed(_, ConnectionLost) -> Unavailable("MCP connection closed", error)
     McpFailed(_, ContentUnavailable(_)) ->
       Failed("MCP content capability unavailable", error)
+    McpFailed(_, InputChanged) -> Conflict("MCP input binding changed", error)
+    McpFailed(_, InputPending) ->
+      Conflict("MCP input responses incomplete", error)
+    McpFailed(_, InputUnsupported) ->
+      Invalid("Unsupported MCP input request", error)
     McpFailed(_, CatalogAudienceChanged) ->
       Conflict("MCP catalog audience changed", error)
     McpFailed(_, ToolListChanged) -> Conflict("MCP tool list changed", error)

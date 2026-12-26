@@ -12,6 +12,8 @@
 
 ### Added
 
+- Resume modern MCP tool requests from correlated form and URL decisions with a durable dispatch claim.
+
 - Drive a typed revision stage with an explicit review count and recover committed feedback in the original writer session.
 
 - Read scoped MCP resources, prompts and skill offers without granting tool permissions.
