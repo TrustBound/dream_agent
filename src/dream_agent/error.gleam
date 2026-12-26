@@ -22,15 +22,17 @@ import dream_agent/failure.{
   InvalidRecentCount, InvalidRegistryShutdown, InvalidRemoteValue,
   InvalidRequest, InvalidResourceLocation, InvalidRestartCount,
   InvalidRestartPeriod, InvalidReviewCount, InvalidScriptDuration,
-  InvalidScriptHeap, InvalidScriptWork, InvalidStringBudget, InvalidSuccessCount,
-  InvalidTokenMeasurement, InvalidTokenResponse, InvalidTokenThreshold,
-  InvalidTreeDepth, InvalidWarmDuration, InvalidWorkInterval,
-  MissingBrowserState, MissingExecution, MissingFrontmatter, MissingRemoteReply,
-  MissingSkillDescription, MissingSkillDocument, MissingSkillName,
-  NonTextSkillDescription, NonTextSkillName, NonTextSkillTools, OperationDenied,
-  OperationFailed, Overloaded, PackageNotFound, PostFailed, PostInterrupted,
-  ProviderMismatch, RejectedPost, RemoteAttemptChanged, RemoteDisconnected,
-  RemoteEventFailure, RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
+  InvalidScriptHeap, InvalidScriptWork, InvalidSkillCompatibilityLength,
+  InvalidSkillDescriptionLength, InvalidSkillNameLength, InvalidStringBudget,
+  InvalidSuccessCount, InvalidTokenMeasurement, InvalidTokenResponse,
+  InvalidTokenThreshold, InvalidTreeDepth, InvalidWarmDuration,
+  InvalidWorkInterval, MissingBrowserState, MissingExecution, MissingFrontmatter,
+  MissingRemoteReply, MissingSkillDescription, MissingSkillDocument,
+  MissingSkillName, NonTextSkillCompatibility, NonTextSkillDescription,
+  NonTextSkillName, NonTextSkillTools, OperationDenied, OperationFailed,
+  Overloaded, PackageNotFound, PostFailed, PostInterrupted, ProviderMismatch,
+  RejectedPost, RemoteAttemptChanged, RemoteDisconnected, RemoteEventFailure,
+  RemoteFailure, RemoteJobChanged, RemoteProtocolFailure,
   RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
   RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
   ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
@@ -261,6 +263,14 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     ConfigInvalid(NonTextSkillTools) ->
       Invalid("Skill allowed-tools must be text", error)
     ConfigInvalid(MissingSkillName) -> Invalid("Missing skill name", error)
+    ConfigInvalid(InvalidSkillDescriptionLength) ->
+      Invalid("Skill description must contain 1 to 1024 characters", error)
+    ConfigInvalid(NonTextSkillCompatibility) ->
+      Invalid("Skill compatibility must be text", error)
+    ConfigInvalid(InvalidSkillCompatibilityLength) ->
+      Invalid("Skill compatibility exceeds 500 characters", error)
+    ConfigInvalid(InvalidSkillNameLength) ->
+      Invalid("Skill name must contain 1 to 64 characters", error)
     ConfigInvalid(NonTextSkillName) -> Invalid("Skill name must be text", error)
     ConfigInvalid(MissingSkillDescription) ->
       Invalid("Missing skill description", error)

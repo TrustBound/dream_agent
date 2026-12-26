@@ -3,9 +3,11 @@
 import dream_agent/access.{type ToolBinding, type ToolRef, get_skill_tools}
 import dream_agent/error.{type AgentError}
 import dream_agent/failure.{
-  type ConfigFault, MissingFrontmatter, MissingSkillDescription,
-  MissingSkillDocument, MissingSkillName, NonTextSkillDescription,
-  NonTextSkillName, NonTextSkillTools, UnclosedFrontmatter,
+  type ConfigFault, InvalidSkillCompatibilityLength,
+  InvalidSkillDescriptionLength, InvalidSkillNameLength, MissingFrontmatter,
+  MissingSkillDescription, MissingSkillDocument, MissingSkillName,
+  NonTextSkillCompatibility, NonTextSkillDescription, NonTextSkillName,
+  NonTextSkillTools, UnclosedFrontmatter,
 }
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/outcome.{ConfigInvalid}
@@ -18,11 +20,13 @@ import dream_errors.{type Error}
 import gleam/dict.{type Dict, delete, from_list, get, to_list}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{run, string}
-import gleam/list.{filter, reverse, try_map}
+import gleam/list.{filter, length, reverse, try_map}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{replace_error, try}
 import gleam/set
-import gleam/string.{concat, is_empty, split, split_once, trim_end}
+import gleam/string.{
+  concat, is_empty, split, split_once, to_utf_codepoints, trim, trim_end,
+}
 
 /// Untrusted parts of a skill source before YAML validation or publication.
 pub type SkillDocument {
@@ -250,6 +254,40 @@ pub fn validate_skill_fields(
   Ok(SkillMetadata(name, description))
 }
 
+/// Check field lengths separately from loading and tool authorization.
+/// Follow the Agent Skills reference validator for name length. Count
+/// Unicode code points after trimming and compatibility normalization.
+/// Require 1 to 64 normalized name characters. Descriptions must contain
+/// non-whitespace text and at most 1024 original Unicode code points.
+/// Optional compatibility text may contain at most 500 code points.
+/// The original metadata remains unchanged, including its whitespace.
+/// The harness still checks directory identity, spelling and extensions.
+///
+/// ### Check skill lengths before export <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_lengths.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/skill.{type SkillMetadata, validate_skill_lengths}
+/// import dream_errors.{type Error}
+/// import gleam/dict.{type Dict}
+/// import gleam/dynamic.{type Dynamic}
+///
+/// pub fn portable_fields(
+///   fields: Dict(String, Dynamic),
+/// ) -> Result(SkillMetadata, Error(AgentError)) {
+///   validate_skill_lengths(fields)
+/// }
+/// ```
+pub fn validate_skill_lengths(
+  fields: Dict(String, Dynamic),
+) -> Result(SkillMetadata, Error(AgentError)) {
+  use metadata <- try(validate_skill_fields(fields))
+  use Nil <- try(check_name(metadata))
+  use Nil <- try(check_description(metadata))
+  use Nil <- try(check_compatibility(fields))
+  Ok(metadata)
+}
+
 /// Use a trusted reader to supply the current caller’s permitted skills
 /// on each invocation. Load only reviewed content and return safe failures.
 /// Both tools use exact catalogue keys. They never open paths or run scripts.
@@ -290,6 +328,48 @@ pub fn create_skill_tools(
     )
   [set_read_only(body), set_read_only(resource)]
 }
+
+fn check_compatibility(fields) {
+  case get(fields, "compatibility") {
+    Error(Nil) -> Ok(Nil)
+    Ok(value) -> check_environment(value)
+  }
+}
+
+fn check_environment(value) {
+  use text <- try(replace_error(
+    run(value, string),
+    create_error(ConfigInvalid(NonTextSkillCompatibility)),
+  ))
+  check_length(
+    length(to_utf_codepoints(text)) <= 500,
+    InvalidSkillCompatibilityLength,
+  )
+}
+
+fn check_name(metadata: SkillMetadata) {
+  let size =
+    metadata.name |> trim |> get_normalized_name |> to_utf_codepoints |> length
+  check_length(size >= 1 && size <= 64, InvalidSkillNameLength)
+}
+
+fn check_description(metadata: SkillMetadata) {
+  let size = metadata.description |> to_utf_codepoints |> length
+  check_length(
+    has_text(trim(metadata.description)) && size <= 1024,
+    InvalidSkillDescriptionLength,
+  )
+}
+
+fn check_length(valid, fault) {
+  case valid {
+    True -> Ok(Nil)
+    False -> Error(create_error(ConfigInvalid(fault)))
+  }
+}
+
+@external(erlang, "unicode", "characters_to_nfkc_binary")
+fn get_normalized_name(value: String) -> String
 
 fn load_sources(
   snapshot: snapshot,

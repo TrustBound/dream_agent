@@ -14,6 +14,8 @@
 
 ### Added
 
+- Check Agent Skills field lengths on request while preserving original values and custom loader behavior.
+
 - Recall permitted memory into model input with ordered provenance and fresh reader checks.
 
 - Keep typed local test memories with reader and source checks on both search and removal.

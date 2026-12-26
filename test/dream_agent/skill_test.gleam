@@ -3,14 +3,16 @@
 import dream_agent/access.{create_tool_ref}
 import dream_agent/error.{AgentError, agent_error_to_dream_error}
 import dream_agent/failure.{
-  MissingFrontmatter, MissingSkillDescription, MissingSkillDocument,
-  MissingSkillName, NonTextSkillDescription, NonTextSkillName, NonTextSkillTools,
+  InvalidSkillCompatibilityLength, InvalidSkillDescriptionLength,
+  InvalidSkillNameLength, MissingFrontmatter, MissingSkillDescription,
+  MissingSkillDocument, MissingSkillName, NonTextSkillCompatibility,
+  NonTextSkillDescription, NonTextSkillName, NonTextSkillTools,
   UnclosedFrontmatter,
 }
 import dream_agent/outcome.{ConfigInvalid, DefinitionUnavailable, HistoryDenied}
 import dream_agent/skill.{
-  type Skill, type SkillEntry, Skill, SkillDocument, SkillEntry, SkillFolder,
-  SkillLoader, SkillMetadata, SkillSource,
+  type Skill, type SkillEntry, type SkillMetadata, Skill, SkillDocument,
+  SkillEntry, SkillFolder, SkillLoader, SkillMetadata, SkillSource,
 }
 import dream_agent/tool.{
   type ToolCall, type ToolFailure, Rejected, Returned, ToolFailure, get_contract,
@@ -25,6 +27,7 @@ import dream_uuid.{max, nil}
 import gleam/dict.{type Dict, from_list, insert, new}
 import gleam/dynamic.{int, list, string}
 import gleam/option.{None, Some}
+import gleam/string.{repeat}
 import snippets/declared_tools.{declared_tools}
 import snippets/echo_tool.{echo_tool}
 import snippets/invocation.{invocation}
@@ -33,6 +36,7 @@ import snippets/skill_catalogue.{read_catalogue}
 import snippets/skill_document.{skill_document}
 import snippets/skill_fields.{skill_fields}
 import snippets/skill_folders.{read_folders}
+import snippets/skill_lengths.{portable_fields}
 import snippets/skill_resources.{skill_resources}
 
 pub fn tests() -> TestSuite {
@@ -457,6 +461,106 @@ pub fn tests() -> TestSuite {
         "Identify the precise header error without exposing private content",
       )
     }),
+    it("count normalized name code points without rewriting metadata", fn() {
+      // Arrange
+      let short = SkillMetadata(" a ", "example")
+      let full = SkillMetadata(repeat("e\u{301}", 64), "example")
+      // Act
+      let actual = #(check_lengths(short), check_lengths(full))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(short), Ok(full)))
+      |> or_fail_with("Preserve the original at both valid name boundaries")
+    }),
+    it(
+      "refuse empty and expanded skill names only on explicit validation",
+      fn() {
+        // Arrange
+        let long = repeat("a", 63) <> "ﬁ"
+        let fields =
+          from_list([
+            #("name", string(long)),
+            #("description", string("example")),
+          ])
+        let assert Ok(loaded) = skill_fields(fields)
+        let invalid =
+          Error(Invalid(
+            "Skill name must contain 1 to 64 characters",
+            AgentError(None, None, ConfigInvalid(InvalidSkillNameLength)),
+          ))
+        // Act
+        let actual = #(
+          loaded.name,
+          portable_fields(fields),
+          check_lengths(SkillMetadata("  ", "example")),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(long, invalid, invalid))
+        |> or_fail_with(
+          "Leave custom loading unchanged and keep rejected names out of errors",
+        )
+      },
+    ),
+    it("count description code points including surrounding whitespace", fn() {
+      // Arrange
+      let short = SkillMetadata("x", "ú")
+      let full = SkillMetadata("x", repeat("é", 1024))
+      let long = SkillMetadata("x", full.description <> " ")
+      let blank = SkillMetadata("x", "  ")
+      let invalid =
+        Error(Invalid(
+          "Skill description must contain 1 to 1024 characters",
+          AgentError(None, None, ConfigInvalid(InvalidSkillDescriptionLength)),
+        ))
+      // Act
+      let actual = #(
+        check_lengths(short),
+        check_lengths(full),
+        check_lengths(long),
+        check_lengths(blank),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(short), Ok(full), invalid, invalid))
+      |> or_fail_with(
+        "Accept both boundaries and withhold rejected description text",
+      )
+    }),
+    it("check optional compatibility text without disclosing its value", fn() {
+      // Arrange
+      let base =
+        from_list([#("name", string("x")), #("description", string("y"))])
+      let full = repeat("é", 500)
+      let accepted = Ok(SkillMetadata("x", "y"))
+      let oversized =
+        Error(Invalid(
+          "Skill compatibility exceeds 500 characters",
+          AgentError(None, None, ConfigInvalid(InvalidSkillCompatibilityLength)),
+        ))
+      let wrong =
+        Error(Invalid(
+          "Skill compatibility must be text",
+          AgentError(None, None, ConfigInvalid(NonTextSkillCompatibility)),
+        ))
+      // Act
+      let actual = #(
+        portable_fields(base),
+        portable_fields(insert(base, "compatibility", string(full))),
+        portable_fields(insert(base, "compatibility", string(full <> "x"))),
+        portable_fields(insert(base, "compatibility", int(42))),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(accepted, accepted, oversized, wrong))
+      |> or_fail_with(
+        "Accept omission or valid text and report only the field fault",
+      )
+    }),
     it("report skill name must be text without source values", fn() {
       // Arrange
       let fields =
@@ -853,4 +957,13 @@ fn header_fields() {
     #("description", string("scope")),
     #("tools", list([string("inspect")])),
   ])
+}
+
+fn check_lengths(metadata: SkillMetadata) {
+  portable_fields(
+    from_list([
+      #("name", string(metadata.name)),
+      #("description", string(metadata.description)),
+    ]),
+  )
 }
