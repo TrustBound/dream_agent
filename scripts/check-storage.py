@@ -838,6 +838,24 @@ def check_live_reviewer(psql, env, support):
     print("Verified atomic reviewer revocation and both policies after escalation")
 
 
+def check_escalation_races(psql, env, support):
+    # Block each stale operation behind a real uncommitted escalation.
+    common = support + (ROOT / "test/sql/escalation_race.sql").read_text()
+    for run, rival in [(101000, "timeout"), (102000, "reassign"), (103000, "answer")]:
+        connection = common + f"""
+            SET ROLE fixture_writer;
+            SET dream_agent.organization='red';
+            BEGIN ISOLATION LEVEL READ COMMITTED;
+            SET LOCAL fixture.run='{run}';
+        """
+        compete_for_work(psql, env, connection,
+                         "SELECT pg_temp.escalate();\n",
+                         f"SELECT pg_temp.challenge('{rival}'); COMMIT;\n")
+        subprocess.run(psql, input=connection + "SELECT pg_temp.history(); COMMIT;",
+                       text=True, env=env, check=True)
+    print("Verified escalation against a waiting deadline, transfer and answer after reconnect")
+
+
 def check_timer_races(psql, env, support):
     connection = support + """
         SET ROLE fixture_writer;
@@ -2419,6 +2437,7 @@ def check_schema(psql, env, restart):
     check_helper_admission(psql, env, support)
     check_wakeup_listener(psql, env, support)
     check_live_reviewer(psql, env, support)
+    check_escalation_races(psql, env, support)
     check_sponsor_status(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_timers.sql").read_text())
     check_timer_races(psql, env, support)

@@ -12,6 +12,8 @@
 
 ### Added
 
+- Exercise competing deadlines, transfers and answers while an escalation holds the decision lock.
+
 - Exercise status reads and independent destination capabilities after receipt loss.
 
 - Check PKCE verifier syntax before producing a browser challenge or token request.
