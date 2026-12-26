@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Calculate the next daily or interval occurrence without rounding. Match `plan.cadence` in place of the pre-release `plan.utc` field.
+
 - Recover parallel stages in an agent pipeline from the same authorized journal as named assignments.
 
 - Load skill documents and resources from authorized handles and check declarations against registered tool identities.

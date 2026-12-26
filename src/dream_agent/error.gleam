@@ -31,11 +31,11 @@ import dream_agent/failure.{
   RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
   RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
   ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
-  ScheduleInvalid, ScriptExhausted, ScriptStopped, ServerDiscoveryCrashed,
-  SourceNotRead, StateConsumptionCrashed, StateMismatch, TaskChanged,
-  TimestampInUse, ToolListChanged, UnclosedFrontmatter, UnexpectedRemoteReply,
-  UnexpectedRequest, UnfinishedLine, UnknownSchedule, UnmatchedResponse,
-  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  ScheduleInvalid, SchedulePrecisionLoss, ScriptExhausted, ScriptStopped,
+  ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed, StateMismatch,
+  TaskChanged, TimestampInUse, ToolListChanged, UnclosedFrontmatter,
+  UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine, UnknownSchedule,
+  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
   WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
@@ -252,6 +252,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid registry shutdown duration", error)
     ConfigInvalid(UnknownSchedule(_)) -> Invalid("Unknown schedule", error)
     ConfigInvalid(DuplicateSchedule(_)) -> Invalid("Ambiguous schedule", error)
+    ConfigInvalid(SchedulePrecisionLoss(_)) ->
+      Invalid("Schedule would lose precision in PostgreSQL", error)
     ConfigInvalid(ScheduleInvalid(_)) -> Invalid("Invalid schedule", error)
     ConfigInvalid(MissingExecution) ->
       Invalid("Agent needs a model or a stage", error)

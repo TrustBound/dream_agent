@@ -2,7 +2,7 @@
 //// A trusted driver checks current authority before committing each tick.
 
 import dream_agent/error.{type AgentError}
-import dream_agent/failure.{ScheduleInvalid}
+import dream_agent/failure.{ScheduleInvalid, SchedulePrecisionLoss}
 import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/outcome.{ConfigInvalid}
 import dream_agent/timer.{
@@ -17,9 +17,16 @@ import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
 import gleam/list.{contains, map}
 import gleam/option.{type Option, None, Some}
+import gleam/order.{Gt}
 import gleam/result.{try}
-import gleam/time/calendar.{type TimeOfDay, TimeOfDay, is_valid_time_of_day}
-import gleam/time/timestamp.{type Timestamp}
+import gleam/time/calendar.{
+  type TimeOfDay, TimeOfDay, is_valid_time_of_day, utc_offset,
+}
+import gleam/time/duration.{type Duration, hours, to_seconds_and_nanoseconds}
+import gleam/time/timestamp.{
+  type Timestamp, add, compare, from_calendar, to_calendar,
+  to_unix_seconds_and_nanoseconds,
+}
 
 /// Select organizations at the planned instant, independently of authority.
 pub opaque type TargetOrganization(services) {
@@ -47,14 +54,22 @@ pub type ScheduleDraft(services, message) =
 
 /// Registration accepts only definitions with a selected time.
 pub type Schedule(services, message) =
-  Timing(services, message, TimeOfDay)
+  Timing(services, message, Cadence)
 
-/// A checked daily plan for a trusted dispatcher. Loading candidates grants no authority.
+/// The final clock selection, with no implicit interval or starting point.
+pub type Cadence {
+  /// Repeat at this time in UTC.
+  DailyAt(utc: TimeOfDay)
+  /// Advance by an exact positive duration from the supplied anchor.
+  Every(period: Duration)
+}
+
+/// A checked plan for a trusted dispatcher. Loading candidates grants no authority.
 pub type SchedulePlan(services) {
   /// Use the stored planned time and original message identity on recovery.
   SchedulePlan(
     name: String,
-    utc: TimeOfDay,
+    cadence: Cadence,
     load: fn(services) -> Result(List(String), Error(AgentError)),
     build: fn(Timestamp, MessageId) -> Publication,
   )
@@ -267,7 +282,143 @@ pub fn daily_at(
   hour hour: Int,
   minute minute: Int,
 ) -> Schedule(services, message) {
-  Timing(..plan, clock: TimeOfDay(hour, minute, 0, 0))
+  Timing(..plan, clock: DailyAt(TimeOfDay(hour, minute, 0, 0)))
+}
+
+/// Set or replace the period. Validate the final selection at registration.
+/// The storage adapter checks precision before scheduling.
+///
+/// ### Calculate an occurrence for the selected clock <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/interval_schedule.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/schedule.{
+///   type ScheduleDraft, type SchedulePlan, every, get_next_occurrence,
+///   get_postgres_occurrence, validate_schedule,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/time/duration.{type Duration}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn recurring(
+///   draft: ScheduleDraft(services, message),
+///   period: Duration,
+/// ) -> Result(SchedulePlan(services), Error(AgentError)) {
+///   draft |> every(period) |> validate_schedule
+/// }
+///
+/// pub fn advance_clock(
+///   plan: SchedulePlan(services),
+///   anchor: Timestamp,
+/// ) -> Result(Timestamp, Error(AgentError)) {
+///   get_next_occurrence(plan, after: anchor)
+/// }
+///
+/// pub fn plan_stored_tick(
+///   plan: SchedulePlan(services),
+///   anchor: Timestamp,
+/// ) -> Result(Timestamp, Error(AgentError)) {
+///   get_postgres_occurrence(plan, after: anchor)
+/// }
+/// ```
+pub fn every(
+  plan: Timing(services, message, state),
+  period: Duration,
+) -> Schedule(services, message) {
+  Timing(..plan, clock: Every(period))
+}
+
+/// Calculate the occurrence strictly after the supplied anchor. For an
+/// interval, use the prior planned time for a fixed rate or the prior
+/// completion for a delay. This operation reads no clock or stored state.
+///
+/// ### Calculate an occurrence for the selected clock <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/interval_schedule.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/schedule.{
+///   type ScheduleDraft, type SchedulePlan, every, get_next_occurrence,
+///   get_postgres_occurrence, validate_schedule,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/time/duration.{type Duration}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn recurring(
+///   draft: ScheduleDraft(services, message),
+///   period: Duration,
+/// ) -> Result(SchedulePlan(services), Error(AgentError)) {
+///   draft |> every(period) |> validate_schedule
+/// }
+///
+/// pub fn advance_clock(
+///   plan: SchedulePlan(services),
+///   anchor: Timestamp,
+/// ) -> Result(Timestamp, Error(AgentError)) {
+///   get_next_occurrence(plan, after: anchor)
+/// }
+///
+/// pub fn plan_stored_tick(
+///   plan: SchedulePlan(services),
+///   anchor: Timestamp,
+/// ) -> Result(Timestamp, Error(AgentError)) {
+///   get_postgres_occurrence(plan, after: anchor)
+/// }
+/// ```
+pub fn get_next_occurrence(
+  plan: SchedulePlan(services),
+  after anchor: Timestamp,
+) -> Result(Timestamp, Error(AgentError)) {
+  use Nil <- try(validate_cadence(plan.name, plan.cadence))
+  case plan.cadence {
+    DailyAt(time) -> Ok(get_next_daily(time, anchor))
+    Every(period) -> Ok(add(anchor, period))
+  }
+}
+
+/// Check both the period and planned instant before calling agent_plan_tick.
+/// PostgreSQL timestamps store whole microseconds. Never round an occurrence.
+/// The adapter must also propagate any storage error from the transaction.
+///
+/// ### Calculate an occurrence for the selected clock <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/interval_schedule.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/schedule.{
+///   type ScheduleDraft, type SchedulePlan, every, get_next_occurrence,
+///   get_postgres_occurrence, validate_schedule,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/time/duration.{type Duration}
+/// import gleam/time/timestamp.{type Timestamp}
+///
+/// pub fn recurring(
+///   draft: ScheduleDraft(services, message),
+///   period: Duration,
+/// ) -> Result(SchedulePlan(services), Error(AgentError)) {
+///   draft |> every(period) |> validate_schedule
+/// }
+///
+/// pub fn advance_clock(
+///   plan: SchedulePlan(services),
+///   anchor: Timestamp,
+/// ) -> Result(Timestamp, Error(AgentError)) {
+///   get_next_occurrence(plan, after: anchor)
+/// }
+///
+/// pub fn plan_stored_tick(
+///   plan: SchedulePlan(services),
+///   anchor: Timestamp,
+/// ) -> Result(Timestamp, Error(AgentError)) {
+///   get_postgres_occurrence(plan, after: anchor)
+/// }
+/// ```
+pub fn get_postgres_occurrence(
+  plan: SchedulePlan(services),
+  after anchor: Timestamp,
+) -> Result(Timestamp, Error(AgentError)) {
+  use tick <- try(get_next_occurrence(plan, after: anchor))
+  validate_tick_precision(plan, tick)
 }
 
 /// Check the calendar and reject attempts to manufacture agent completions.
@@ -292,9 +443,10 @@ pub fn daily_at(
 pub fn validate_schedule(
   plan: Schedule(services, message),
 ) -> Result(SchedulePlan(services), Error(AgentError)) {
-  case is_valid_time_of_day(plan.clock), get_source(plan.channel) {
-    True, Named(codec) -> Ok(build_plan(plan, codec))
-    _, _ -> Error(create_error(ConfigInvalid(ScheduleInvalid(plan.name))))
+  use Nil <- try(validate_cadence(plan.name, plan.clock))
+  case get_source(plan.channel) {
+    Named(codec) -> Ok(build_plan(plan, codec))
+    _ -> Error(create_error(ConfigInvalid(ScheduleInvalid(plan.name))))
   }
 }
 
@@ -333,6 +485,57 @@ pub fn create_schedule_keeper(
       save_tick(plan, services, clock, tick, observed)
     },
   )
+}
+
+fn validate_cadence(
+  name: String,
+  cadence: Cadence,
+) -> Result(Nil, Error(AgentError)) {
+  case is_valid_cadence(cadence) {
+    True -> Ok(Nil)
+    False -> Error(create_error(ConfigInvalid(ScheduleInvalid(name))))
+  }
+}
+
+fn is_valid_cadence(cadence: Cadence) -> Bool {
+  case cadence {
+    DailyAt(time) -> is_valid_time_of_day(time)
+    Every(period) -> {
+      // Compare the signed components without truncation to milliseconds.
+      let #(seconds, nanos) = to_seconds_and_nanoseconds(period)
+      seconds * 1_000_000_000 + nanos > 0
+    }
+  }
+}
+
+fn validate_tick_precision(
+  plan: SchedulePlan(services),
+  tick: Timestamp,
+) -> Result(Timestamp, Error(AgentError)) {
+  let #(_, nanos) = to_unix_seconds_and_nanoseconds(tick)
+  case is_exact_period(plan.cadence), nanos % 1000 {
+    True, 0 -> Ok(tick)
+    _, _ -> Error(create_error(ConfigInvalid(SchedulePrecisionLoss(plan.name))))
+  }
+}
+
+fn is_exact_period(cadence: Cadence) -> Bool {
+  case cadence {
+    DailyAt(_) -> True
+    Every(period) -> {
+      let #(_, nanos) = to_seconds_and_nanoseconds(period)
+      nanos % 1000 == 0
+    }
+  }
+}
+
+fn get_next_daily(time: TimeOfDay, anchor: Timestamp) -> Timestamp {
+  let #(date, _) = to_calendar(anchor, utc_offset)
+  let candidate = from_calendar(date:, time:, offset: utc_offset)
+  case compare(candidate, anchor) {
+    Gt -> candidate
+    _ -> add(candidate, hours(24))
+  }
 }
 
 fn load_ticks(
