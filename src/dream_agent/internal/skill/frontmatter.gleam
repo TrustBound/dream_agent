@@ -1,7 +1,8 @@
 //// Decode the documented mapping subset without resolving aliases or tags.
 
 import dream_agent/failure.{
-  type ConfigFault, DuplicateSkillField, InvalidSkillHeader,
+  type ConfigFault, DuplicateSkillField, InvalidSkillHeader, MissingFrontmatter,
+  UnclosedFrontmatter,
 }
 import gleam/dict.{type Dict, has_key, insert, new, to_list}
 import gleam/dynamic.{type Dynamic, bool, nil, properties, string}
@@ -19,6 +20,14 @@ type Fields =
 
 type Lines =
   List(String)
+
+pub fn parse_document(text: String) -> Result(#(String, String), ConfigFault) {
+  let #(line, rest) = get_line(trim_marker(text))
+  case trim_end(line) == "---" {
+    True -> parse_header(rest, [])
+    False -> Error(MissingFrontmatter)
+  }
+}
 
 pub fn parse_fields(text: String) -> Result(Fields, ConfigFault) {
   let normalized = replace(text, "\r\n", "\n")
@@ -339,5 +348,41 @@ fn get_clipped(content) {
   case content {
     "" -> ""
     _ -> content <> "\n"
+  }
+}
+
+fn get_line(text: String) -> #(String, String) {
+  case split_once(text, "\n") {
+    Ok(#(line, rest)) -> #(line <> "\n", rest)
+    Error(Nil) -> #(text, "")
+  }
+}
+
+fn parse_header(
+  remaining: String,
+  lines: List(String),
+) -> Result(#(String, String), ConfigFault) {
+  let #(line, rest) = get_line(remaining)
+  case trim_end(line) == "---" {
+    True -> Ok(#(concat(reverse(lines)), rest))
+    False -> parse_next_line(line, rest, lines)
+  }
+}
+
+fn parse_next_line(
+  line: String,
+  rest: String,
+  lines: List(String),
+) -> Result(#(String, String), ConfigFault) {
+  case rest {
+    "" -> Error(UnclosedFrontmatter)
+    _ -> parse_header(rest, [line, ..lines])
+  }
+}
+
+fn trim_marker(source) {
+  case source {
+    "\u{FEFF}" <> rest -> rest
+    _ -> source
   }
 }

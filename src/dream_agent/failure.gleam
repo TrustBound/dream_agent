@@ -206,8 +206,22 @@ pub type WorkflowFailure {
   WorkflowUnavailable(key: String, access: Access)
 }
 
+/// A file cannot register an unknown model or add an unoffered tool.
+pub type AgentFileFault {
+  /// The source has invalid delimiters or unsupported header syntax.
+  MalformedAgentHeader
+  /// A required field is absent or the field has the wrong type.
+  InvalidAgentField(name: String)
+  /// The requested model alias is outside the approved registry.
+  MissingFileModel(name: String)
+  /// These names were absent from the current tool offer.
+  MissingFileTools(names: List(String))
+}
+
 /// A problem in a definition supplied by the caller.
 pub type ConfigFault {
+  /// Use the caller's reference for diagnosis without copying instructions.
+  InvalidAgentFile(reference: String, fault: AgentFileFault)
   /// An authorized skill folder lacks its root SKILL.md file.
   MissingSkillDocument
   /// The optional allowed-tools declaration is present but is not text.

@@ -5,7 +5,10 @@ import dream_agent/compaction.{type Compaction, validate_compactions}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
-import dream_agent/failure.{ExpectedRouteChoices, MissingExecution}
+import dream_agent/failure.{
+  ExpectedRouteChoices, InvalidAgentField, InvalidAgentFile,
+  MalformedAgentHeader, MissingExecution, MissingFileModel, MissingFileTools,
+}
 import dream_agent/guardrail.{
   type Content, type Guardrail, type Verdict, InputGuardrail, InputText,
   OutputGuardrail, OutputText, Pass, Trip,
@@ -18,6 +21,7 @@ import dream_agent/internal/agent/stages.{
   Linked, ModelOnly, Script, Sequence, Structure, add_child, add_delivery,
   build_launch, get_targets,
 }
+import dream_agent/internal/skill/frontmatter.{parse_document}
 import dream_agent/memory.{type Memory, get_memory_tools}
 import dream_agent/outcome.{
   type Reason, AmbiguousAgent, ConfigInvalid, GuardrailCrashed,
@@ -28,12 +32,15 @@ import dream_agent/schema.{type Schema, get_choices, parse_input, schema_to_json
 import dream_agent/tool.{type Tool, get_definition}
 import dream_agent/topic.{type Topic, create_completion}
 import dream_errors.{type Error}
+import gleam/dict.{type Dict, get, has_key}
 import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode.{int, list, one_of, run, string}
 import gleam/function.{identity}
 import gleam/json.{type Json}
 import gleam/list.{any, filter, fold, reverse, try_map}
 import gleam/option.{type Option, None, Some, unwrap}
-import gleam/result.{map, try}
+import gleam/result.{map, replace_error, try}
+import gleam/string.{split, trim}
 
 /// An agent carries the service, input and output types used by its harness.
 pub opaque type Agent(services, input, output) {
@@ -93,6 +100,77 @@ pub opaque type AgentBinding(services, input, output) {
     reference: AgentRef,
     subscriptions: List(Topic(input)),
   )
+}
+
+/// An unregistered definition and its declared metadata.
+pub type AgentFile(services) {
+  /// The declared turn count is an input to the harness's limit policy.
+  AgentFile(
+    definition: Agent(services, String, String),
+    description: String,
+    max_turns: Option(Int),
+  )
+}
+
+/// Load one authorized Markdown document without executing or registering it.
+/// The dictionaries bind file aliases to the caller's permitted implementations.
+///
+/// ### Load a reviewer from an authorized file <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/reviewer_file.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentFile, load_agent_file}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/provider.{type Model}
+/// import dream_agent/skill.{parse_frontmatter}
+/// import dream_agent/tool.{type Tool}
+/// import dream_errors.{type Error}
+/// import gleam/dict.{type Dict}
+///
+/// pub fn reviewer(
+///   read: fn(String) -> Result(String, Error(AgentError)),
+///   models: Dict(String, Model),
+///   offered: Dict(String, Tool(services)),
+/// ) -> Result(AgentFile(services), Error(AgentError)) {
+///   load_agent_file(
+///     "reviewer",
+///     read:,
+///     decode: parse_frontmatter,
+///     models:,
+///     tools: offered,
+///   )
+/// }
+/// ```
+pub fn load_agent_file(
+  reference: String,
+  read read: fn(String) -> Result(String, Error(AgentError)),
+  decode decode: fn(String) -> Result(Dict(String, Dynamic), Error(AgentError)),
+  models models: Dict(String, Model),
+  tools tools: Dict(String, Tool(services)),
+) -> Result(AgentFile(services), Error(AgentError)) {
+  use text <- try(read(reference))
+  use document <- try(
+    parse_document(text)
+    |> replace_error(create_file_error(reference, MalformedAgentHeader)),
+  )
+  use fields <- try(
+    decode(document.0)
+    |> replace_error(create_file_error(reference, MalformedAgentHeader)),
+  )
+  use name <- try(require_field(fields, "name", reference))
+  use description <- try(require_field(fields, "description", reference))
+  use model_name <- try(require_field(fields, "model", reference))
+  use selected <- try(
+    get(models, model_name)
+    |> replace_error(create_file_error(reference, MissingFileModel(model_name))),
+  )
+  use requested <- try(get_file_tools(fields, reference))
+  use bindings <- try(find_file_tools(requested, tools, reference))
+  use turns <- try(get_file_turns(fields, reference))
+  let definition =
+    agent(name: name) |> model(selected) |> instructions(document.1)
+  let configured = fold(bindings, definition, add_tool)
+  use _ <- try(validate_agent(configured))
+  Ok(AgentFile(configured, description, turns))
 }
 
 /// Begin a definition with matching input and output types.
@@ -1157,4 +1235,73 @@ fn match_reference(
   reference: AgentRef,
 ) -> Bool {
   binding.reference == reference
+}
+
+fn require_field(fields, key, reference) {
+  let failure = create_file_error(reference, InvalidAgentField(key))
+  use raw <- try(get(fields, key) |> replace_error(failure))
+  use value <- try(run(raw, string) |> replace_error(failure))
+  case trim(value) {
+    "" -> Error(failure)
+    _ -> Ok(value)
+  }
+}
+
+fn get_file_tools(fields, reference) {
+  case get(fields, "tools") {
+    Error(Nil) -> Ok([])
+    Ok(raw) -> parse_file_tools(raw, reference)
+  }
+}
+
+fn parse_file_tools(raw, reference) {
+  let names = one_of(list(string), or: [decode.map(string, split_names)])
+  run(raw, names)
+  |> replace_error(create_file_error(reference, InvalidAgentField("tools")))
+}
+
+fn split_names(text) {
+  text |> split(" ") |> filter(has_name)
+}
+
+fn find_file_tools(names, tools, reference) {
+  let missing = filter(names, is_missing(tools, _))
+  case missing {
+    [] -> try_map(names, fn(name) { get_file_tool(tools, name, reference) })
+    _ -> Error(create_file_error(reference, MissingFileTools(missing)))
+  }
+}
+
+fn get_file_tool(tools, name, reference) {
+  get(tools, name)
+  |> replace_error(create_file_error(reference, MissingFileTools([name])))
+}
+
+fn get_file_turns(fields, reference) {
+  case get(fields, "max_turns") {
+    Error(Nil) -> Ok(None)
+    Ok(raw) ->
+      run(raw, int)
+      |> map(Some)
+      |> replace_error(create_file_error(
+        reference,
+        InvalidAgentField("max_turns"),
+      ))
+  }
+}
+
+fn create_file_error(reference, fault) {
+  agent_error_to_dream_error(AgentError(
+    None,
+    None,
+    ConfigInvalid(InvalidAgentFile(reference, fault)),
+  ))
+}
+
+fn has_name(name: String) -> Bool {
+  name != ""
+}
+
+fn is_missing(tools: Dict(String, item), name: String) -> Bool {
+  !has_key(tools, name)
 }

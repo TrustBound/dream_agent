@@ -5,12 +5,12 @@ import dream_agent/error.{type AgentError}
 import dream_agent/failure.{
   type ConfigFault, InvalidSkillCompatibilityLength,
   InvalidSkillDescriptionLength, InvalidSkillNameLength, InvalidSkillSpelling,
-  MissingFrontmatter, MissingSkillDescription, MissingSkillDocument,
-  MissingSkillName, NonTextSkillCompatibility, NonTextSkillDescription,
-  NonTextSkillName, NonTextSkillTools, SkillFolderMismatch, UnclosedFrontmatter,
+  MissingSkillDescription, MissingSkillDocument, MissingSkillName,
+  NonTextSkillCompatibility, NonTextSkillDescription, NonTextSkillName,
+  NonTextSkillTools, SkillFolderMismatch,
 }
 import dream_agent/internal/provider/problem.{create_error}
-import dream_agent/internal/skill/frontmatter.{parse_fields}
+import dream_agent/internal/skill/frontmatter.{parse_document, parse_fields}
 import dream_agent/outcome.{ConfigInvalid}
 import dream_agent/schema.{type Schema, build_schema, field, string_schema}
 import dream_agent/tool.{
@@ -21,14 +21,11 @@ import dream_errors.{type Error}
 import gleam/dict.{type Dict, delete, from_list, get, to_list}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{run, string}
-import gleam/list.{filter, length, reverse, try_map}
+import gleam/list.{filter, length, try_map}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{replace_error, try}
 import gleam/set
-import gleam/string.{
-  concat, is_empty, lowercase, split, split_once, to_utf_codepoints, trim,
-  trim_end,
-}
+import gleam/string.{is_empty, lowercase, split, to_utf_codepoints, trim}
 
 /// Untrusted parts of a skill source before YAML validation or publication.
 pub type SkillDocument {
@@ -211,11 +208,10 @@ pub fn load_skills(
 pub fn parse_skill_document(
   source: String,
 ) -> Result(SkillDocument, Error(AgentError)) {
-  let text = case source {
-    "\u{FEFF}" <> rest -> rest
-    _ -> source
+  case parse_document(source) {
+    Ok(#(header, body)) -> Ok(SkillDocument(header, body))
+    Error(fault) -> Error(create_error(ConfigInvalid(fault)))
   }
-  parse_opening(text)
 }
 
 /// Check the presence and text types of the two required fields in a
@@ -555,43 +551,6 @@ fn find_entry(
   case get(entries, key) {
     Ok(value) -> Ok(value)
     Error(Nil) -> Error(ToolFailure("Skill content unavailable"))
-  }
-}
-
-fn parse_opening(text: String) -> Result(SkillDocument, Error(AgentError)) {
-  let #(line, rest) = get_line(text)
-  case trim_end(line) == "---" {
-    True -> parse_header(rest, [])
-    False -> Error(create_error(ConfigInvalid(MissingFrontmatter)))
-  }
-}
-
-fn get_line(text: String) -> #(String, String) {
-  case split_once(text, "\n") {
-    Ok(#(line, rest)) -> #(line <> "\n", rest)
-    Error(Nil) -> #(text, "")
-  }
-}
-
-fn parse_header(
-  remaining: String,
-  lines: List(String),
-) -> Result(SkillDocument, Error(AgentError)) {
-  let #(line, rest) = get_line(remaining)
-  case trim_end(line) == "---" {
-    True -> Ok(SkillDocument(concat(reverse(lines)), rest))
-    False -> parse_next_line(line, rest, lines)
-  }
-}
-
-fn parse_next_line(
-  line: String,
-  rest: String,
-  lines: List(String),
-) -> Result(SkillDocument, Error(AgentError)) {
-  case rest {
-    "" -> Error(create_error(ConfigInvalid(UnclosedFrontmatter)))
-    _ -> parse_header(rest, [line, ..lines])
   }
 }
 
