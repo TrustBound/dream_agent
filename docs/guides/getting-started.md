@@ -8025,3 +8025,9 @@ Use `schedule.every(period)` as a pipe step with an explicit positive `Duration`
 Supply the anchor to `get_next_occurrence(plan, after: anchor)`. A daily schedule selects the first matching UTC time strictly after that instant. An interval adds its exact duration. Supply the previous planned time for a fixed rate, or the previous completion time for a delay. The host chooses the initial anchor and handles missed occurrences.
 
 Before calling `agent_plan_tick`, use `get_postgres_occurrence` with the same arguments. It returns `SchedulePrecisionLoss` if the period or resulting timestamp would lose precision in PostgreSQL. Propagate storage errors. Keep the stored planned instant and timer identity on recovery. A different clock can use its full supported precision.
+
+## Map a worker over a list
+
+When a planner produces a list, append `workflow.add_map_stage(worker, definition: codec)`. The worker accepts one item. A successful stage returns one output for each input, in the same order, even if the workers finish in a different order. Equal values have distinct positions. An empty list starts no children. A failed item fails the required group.
+
+Use the same `NeedParallel` interface as for parallel checks. A local driver returns a `BranchAnswer` for each original position. A managed driver calls `run_parallel_stage` and uses `stop_failed_stage` in the failure transaction. Recovery compares the ordered inputs and the worker pin, reuses completed results and continues previously admitted children under current authority.

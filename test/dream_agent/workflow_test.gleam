@@ -106,6 +106,7 @@ import snippets/check_reports.{check_reports}
 import snippets/draw_agent.{draw_agent}
 import snippets/drive_agents.{drive_agents}
 import snippets/drive_research.{drive_research}
+import snippets/map_stage.{check_items}
 import snippets/order_form.{order_form}
 import snippets/parallel_stage.{
   advance_checks, close_checks, inspect_checks, parallel_checks,
@@ -2970,6 +2971,216 @@ pub fn tests() -> TestSuite {
           )),
         )
         |> or_fail_with("Validate the requirement before any work")
+      },
+    ),
+    it("preserve source order when the second mapped item finishes first", fn() {
+      // Arrange
+      let inputs = ["north", "south"]
+      let plan = mapped_plan(inputs)
+      let first =
+        Begin(
+          plan.step,
+          Assigned(0, child_pin()),
+          StoredInput(child_pin(), encode("north")),
+        )
+      let last =
+        Begin(
+          plan.step,
+          Assigned(1, child_pin()),
+          StoredInput(child_pin(), encode("south")),
+        )
+      let events = new_subject()
+      let start = snapshot(plan, [Unstarted, Unstarted])
+      let finish =
+        snapshot(plan, [answer(RunId(nil), "N"), answer(RunId(max), "S")])
+      let base = script(start, finish, events)
+      let runner = Runner(..base.runner, run: run_mapped_item)
+      let flow =
+        Workflow(
+          ..base,
+          registry: mapped_registry(),
+          runner:,
+          schedule: fn(jobs, run) { drive(reverse(jobs), run) },
+        )
+      // Act
+      let assert Ok(done) =
+        advance_checks(
+          mapped_state(inputs, flow.registry),
+          flow,
+          unexpected_stop,
+        )
+      let actual = observe(get_plan(done), events)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        #(Ok(Produced(StoredOutput(parent().run.pin, "[\"N\",\"S\"]"))), [
+          Loaded(plan),
+          Saved(last, report(RunId(max), "S")),
+          Saved(first, report(RunId(nil), "N")),
+          Loaded(plan),
+        ]),
+      )
+      |> or_fail_with("Each result belongs to the original input index")
+    }),
+    it(
+      "continue only the admitted item after a restart with repeated values",
+      fn() {
+        // Arrange
+        let inputs = ["same", "same", "same"]
+        let child = RunId(namespace_oid)
+        let plan = mapped_plan(inputs)
+        let first = answer(RunId(nil), "first")
+        let last = answer(RunId(max), "last")
+        let events = new_subject()
+        let flow =
+          Workflow(
+            ..script(
+              snapshot(plan, [first, Started(child), last]),
+              snapshot(plan, [first, answer(child, "answer"), last]),
+              events,
+            ),
+            registry: mapped_registry(),
+          )
+        let call =
+          Continue(
+            plan.step,
+            Assigned(1, child_pin()),
+            StoredInput(child_pin(), encode("same")),
+            child,
+          )
+        // Act
+        let assert Ok(done) =
+          advance_checks(
+            mapped_state(inputs, flow.registry),
+            flow,
+            unexpected_stop,
+          )
+        let actual = observe(get_plan(done), events)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(
+            Ok(
+              Produced(StoredOutput(
+                parent().run.pin,
+                "[\"first\",\"answer\",\"last\"]",
+              )),
+            ),
+            [
+              Loaded(plan),
+              Ran(call),
+              Saved(call, report(child, "answer")),
+              Loaded(plan),
+            ],
+          ),
+        )
+        |> or_fail_with(
+          "Repeated values must retain their individual admissions",
+        )
+      },
+    ),
+    it("return an empty mapped list without scheduling a child", fn() {
+      // Arrange
+      let flow =
+        Workflow(
+          ..replay(snapshot(mapped_plan([]), [])),
+          registry: mapped_registry(),
+          schedule: fn(_, _) { panic as "No work expected" },
+        )
+      // Act
+      let assert Ok(done) =
+        advance_checks(mapped_state([], flow.registry), flow, unexpected_stop)
+      let actual = get_plan(done)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced(StoredOutput(parent().run.pin, "[]"))))
+      |> or_fail_with("An empty list must stay empty")
+    }),
+    it("reject replay when the list changes order", fn() {
+      // Arrange
+      let plan = mapped_plan(["left", "right"])
+      let flow =
+        Workflow(
+          ..replay(snapshot(plan, [answer(RunId(nil), "first"), Unstarted])),
+          registry: mapped_registry(),
+        )
+      let state = mapped_state(["right", "left"], flow.registry)
+      // Act
+      let actual = advance_checks(state, flow, unexpected_stop)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("1"))))
+      |> or_fail_with("An old result cannot answer a reordered input")
+    }),
+    it("decode one result per input with the worker output type", fn() {
+      // Arrange
+      let state =
+        create_state(
+          check_items(count_agent(), measure()),
+          input: ["a", "four"],
+          reference: "local",
+        )
+      let reply = fn(index, value) {
+        BranchAnswer(
+          index,
+          create_agent_ref(namespace_oid),
+          measure().version,
+          Ok(int(value)),
+        )
+      }
+      // Act
+      let assert Ok(done) = submit_checks(state, [reply(0, 1), reply(1, 4)])
+      let actual = get_plan(done)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Produced([1, 4])))
+      |> or_fail_with("A worker can produce a different type from its input")
+    }),
+    it("refuse swapped reply positions from the same worker", fn() {
+      // Arrange
+      let state =
+        create_state(
+          check_items(binding(), definition()),
+          input: ["a", "b"],
+          reference: "local",
+        )
+      let second =
+        BranchAnswer(1, child_pin().agent, child_pin().version, Ok(string("B")))
+      // Act
+      let actual = submit_checks(state, [second, first_answer(Ok(string("A")))])
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Step reply does not match the request",
+          AgentError(None, None, InvalidStepReply(IncompatibleAnswer)),
+        )),
+      )
+      |> or_fail_with("Match the position even when agent and version match")
+    }),
+    it(
+      "retain the original failure instead of shortening the mapped output",
+      fn() {
+        // Arrange
+        let state =
+          create_state(
+            check_items(binding(), definition()),
+            input: ["a"],
+            reference: "local",
+          )
+        // Act
+        let actual = submit_checks(state, [first_answer(Error(failure()))])
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(failure()))
+        |> or_fail_with("A missing item changes every following position")
       },
     ),
     it("encode a shared input with both declared codecs", fn() {
@@ -7043,4 +7254,57 @@ fn parallel_flow(rule, progress) {
     |> add_agent(root, definition: group_codec())
     |> validate_config
   Workflow(..replay(snapshot(parallel_plan(rule), progress)), registry:)
+}
+
+fn mapped_registry() -> Registry(String) {
+  let root =
+    create_binding(
+      check_items(binding(), definition()),
+      reference: parent().run.pin.agent,
+    )
+  let list = group_codec().output
+  let assert Ok(registry) =
+    create_config()
+    |> add_provider(adapter())
+    |> add_agent(binding(), definition: definition())
+    |> add_agent(
+      root,
+      definition: Definition(parent().run.pin.version, list, list),
+    )
+    |> validate_config
+  registry
+}
+
+fn mapped_plan(inputs: List(String)) -> Plan {
+  Plan(
+    step("1"),
+    parent().run.pin,
+    index_map(inputs, fn(value, index) {
+      #(Assigned(index, child_pin()), encode(value))
+    }),
+  )
+}
+
+fn mapped_state(
+  inputs: List(String),
+  registry: Registry(String),
+) -> State(String, StoredOutput) {
+  let assert Ok(state) =
+    restore_state(
+      StoredInput(parent().run.pin, to_string(array(inputs, string))),
+      registry,
+      reference: uuid_to_string(namespace_dns),
+    )
+  state
+}
+
+fn run_mapped_item(
+  _parent: Parent,
+  call: Invocation,
+) -> Result(Report, Error(AgentError)) {
+  case call {
+    Begin(_, Assigned(1, _), _) -> Ok(report(RunId(max), "S"))
+    Begin(_, Assigned(0, _), _) -> Ok(report(RunId(nil), "N"))
+    _ -> panic as "Unexpected item"
+  }
 }

@@ -12,6 +12,8 @@
 
 ### Added
 
+- Apply one registered worker per list item with `add_map_stage` and collect results in input order.
+
 - Use `every` with a positive duration. Replace pre-release `SchedulePlan.utc` reads with `plan.cadence` and match `DailyAt` or `Every`.
 
 - Compose parallel stages that join typed child outputs in declaration order.

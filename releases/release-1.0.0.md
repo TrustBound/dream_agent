@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Recover mapped stages by input position, including separate runs for identical values.
+
 - Calculate the next daily or interval occurrence without rounding. Match `plan.cadence` in place of the pre-release `plan.utc` field.
 
 - Recover parallel stages in an agent pipeline from the same authorized journal as named assignments.
