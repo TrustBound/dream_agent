@@ -41,6 +41,7 @@ import dream_agent/history_test
 import dream_agent/hook_test
 import dream_agent/host_sandbox_test
 import dream_agent/limit_test
+import dream_agent/lua_test
 import dream_agent/managed_test
 import dream_agent/mcp_content_test
 import dream_agent/mcp_input_test
@@ -147,6 +148,7 @@ pub fn main() {
     a2a_test.tests(),
     mcp_content_test.tests(),
     mcp_input_test.tests(),
+    lua_test.tests(),
     mcp_task_test.tests(),
     mcp_test.tests(),
     oauth_test.tests(),

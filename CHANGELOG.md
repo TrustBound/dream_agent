@@ -12,6 +12,8 @@
 
 ### Added
 
+- Prepare fresh interpreter state for the optional Lua workflow adapter.
+
 - Exercise status reads and independent destination capabilities after receipt loss.
 
 - Check PKCE verifier syntax before producing a browser challenge or token request.

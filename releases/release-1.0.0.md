@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Test Lua workflow isolation and approved host functions using the published interpreter API.
+
 - Verify the difference between retrying a refund and requesting another one after worker loss.
 
 - Reject malformed PKCE verifiers at both public client boundaries without exposing the secret.

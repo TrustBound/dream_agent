@@ -8190,3 +8190,9 @@ The adapter generates a fresh, high-entropy PKCE verifier and stores it privatel
 When the first worker loses its receipt, query the destination by the original action reference and revision. A read can return evidence, an inconclusive answer or an unsupported result. None of those outcomes authorizes another write or supplies a goal judgment.
 
 Check duplicate protection and rejection of outdated writes separately. A destination can implement either, both or neither. A fresh refund for the same amount needs its own action reference. Use the destination fixture in `test/dream_agent/destination_test.gleam` to compare these cases independently of worker history.
+
+## Prepare a fresh Lua workflow state
+
+The optional adapter creates a fresh interpreter and removes ambient clock, randomness, printing and module loading before binding approved host functions. The tests use the public Luerl API with a development dependency. The regular agent loop does not need a Lua interpreter.
+
+The initializer prepares state only. Do not use it to run model-generated scripts by itself. The runner still needs to enforce the harness’s explicit resource controls and journal the allowed calls.
