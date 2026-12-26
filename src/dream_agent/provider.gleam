@@ -151,6 +151,9 @@ pub type ToolDefinition {
   ToolDefinition(name: String, description: String, input: Json)
   /// Ask the provider to enforce this schema as well as the local reader.
   StrictToolDefinition(name: String, description: String, input: Json)
+  /// An explicit file memory binding. Claude uses its native descriptor.
+  /// Keep the ordinary schema for providers that use function tools.
+  MemoryToolDefinition(name: String, description: String, input: Json)
 }
 
 /// A provider-neutral effort request selected by the caller.

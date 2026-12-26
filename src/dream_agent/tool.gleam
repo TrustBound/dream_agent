@@ -10,7 +10,8 @@ import dream_agent/error.{type AgentError}
 import dream_agent/identity.{type RemoteTaskId, type RunId}
 import dream_agent/message.{type ResultPart, ResultText}
 import dream_agent/provider.{
-  type ToolDefinition, StrictToolDefinition, ToolDefinition,
+  type ToolDefinition, MemoryToolDefinition, StrictToolDefinition,
+  ToolDefinition,
 }
 import dream_agent/question.{
   type Question, type QuestionPolicy, type QuestionRequest,
@@ -215,6 +216,24 @@ pub fn tool(
   create_operation(name, description, input, fn(raw) {
     build_invocation(raw, input, handler)
   })
+}
+
+@internal
+pub fn create_memory_tool(
+  input: Schema(input),
+  handler: fn(input, ToolCall, services) -> Result(ToolOutput, ToolFailure),
+) -> Tool(services) {
+  let operation =
+    tool(
+      "memory",
+      "View, create, str_replace, insert, delete or rename files under /memories",
+      input,
+      handler,
+    )
+  Tool(
+    ..operation,
+    definition: map(operation.definition, create_memory_definition),
+  )
 }
 
 /// Let the model submit plan text for a decision. The harness chooses
@@ -723,6 +742,14 @@ fn build_question_reply(
   use proposal <- try(parse_input(raw, using: input))
   use request <- try(build_question_request(proposal, policy))
   Ok(QuestionReady(request))
+}
+
+fn create_memory_definition(definition: ToolDefinition) -> ToolDefinition {
+  MemoryToolDefinition(
+    definition.name,
+    definition.description,
+    definition.input,
+  )
 }
 
 fn create_strict_definition(definition: ToolDefinition) -> ToolDefinition {

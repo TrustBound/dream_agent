@@ -9,7 +9,7 @@ import dream_agent/failure.{
   InvalidRequest, InvalidTextDocument, InvalidToolCorrelation, PartialByte,
   ProviderMismatch, StateMismatch, UnsupportedCache, UnsupportedContext,
   UnsupportedDocument, UnsupportedModelOptions, UnsupportedProviderItem,
-  UnsupportedReasoning,
+  UnsupportedReasoning, UnsupportedTools,
 }
 import dream_agent/history_test.{authorized_turn}
 import dream_agent/message.{
@@ -22,8 +22,8 @@ import dream_agent/message.{
 import dream_agent/outcome.{ProviderFailed}
 import dream_agent/provider.{
   type ModelRequest, CurrentInstructions, HighEffort, LowEffort, MaximumEffort,
-  MediumEffort, Model, ModelOptions, ModelRequest, ProviderState, ServerContext,
-  ShortCache, StableInstructions, ToolDefinition,
+  MediumEffort, MemoryToolDefinition, Model, ModelOptions, ModelRequest,
+  ProviderState, ServerContext, ShortCache, StableInstructions, ToolDefinition,
 }
 import dream_errors.{Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -35,6 +35,37 @@ import snippets/anthropic_request.{anthropic_request}
 
 pub fn tests() -> TestSuite {
   describe("Anthropic Messages request", [
+    it("use the native file tool only for an explicit memory binding", fn() {
+      // Arrange
+      let native = MemoryToolDefinition("memory", "fallback", object([]))
+      let ordinary = ToolDefinition("memory", "different tool", object([]))
+      let input = ModelRequest(..request([question()]), tools: [native])
+      let invalid = MemoryToolDefinition("alias", "fallback", object([]))
+      // Act
+      let assert Ok(body) = serialize_request(input)
+      let assert Ok(other) =
+        serialize_request(ModelRequest(..input, tools: [ordinary]))
+      let actual = #(
+        body,
+        other,
+        serialize_request(ModelRequest(..input, tools: [invalid])),
+      )
+      // Assert
+      let prefix =
+        "{\"model\":\"sample\",\"max_tokens\":50,\"stream\":true,\"output_config\":{\"effort\":\"medium\"},\"tools\":["
+      let suffix =
+        "],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Look up\"}]}]}"
+      actual
+      |> should
+      |> be_equal(#(
+        prefix <> "{\"type\":\"memory_20250818\",\"name\":\"memory\"}" <> suffix,
+        prefix
+          <> "{\"name\":\"memory\",\"description\":\"different tool\",\"input_schema\":{}}"
+          <> suffix,
+        Error(InvalidRequest(UnsupportedTools)),
+      ))
+      |> or_fail_with("Do not promote a user-defined tool by matching its name")
+    }),
     it(
       "return each original signed and redacted block in order after authorized journal recovery",
       fn() {

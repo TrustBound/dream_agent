@@ -20,9 +20,9 @@ import dream_agent/message.{
 }
 import dream_agent/provider.{
   type CachePolicy, type InstructionBlock, type ModelRequest,
-  type ToolDefinition, CurrentInstructions, LongCache, ModelOptions, NoCache,
-  ServerContext, ShortCache, StableInstructions, StrictToolDefinition,
-  ToolDefinition,
+  type ToolDefinition, CurrentInstructions, LongCache, MemoryToolDefinition,
+  ModelOptions, NoCache, ServerContext, ShortCache, StableInstructions,
+  StrictToolDefinition, ToolDefinition,
 }
 import gleam/bit_array.{from_string}
 import gleam/dict.{new}
@@ -132,7 +132,7 @@ fn validate_tool_support(found: Bool) -> Result(Nil, ProviderFailure) {
 
 fn is_strict(tool: ToolDefinition) -> Bool {
   case tool {
-    ToolDefinition(..) -> False
+    ToolDefinition(..) | MemoryToolDefinition(..) -> False
     StrictToolDefinition(..) -> True
   }
 }

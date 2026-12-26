@@ -14,6 +14,8 @@
 
 ### Added
 
+- Bind six memory file commands to an authorized transaction with explicit file budgets, expiry and directory listing rules.
+
 - Check Agent Skills field lengths on request while preserving original values and custom loader behavior.
 
 - Recall permitted memory into model input with ordered provenance and fresh reader checks.

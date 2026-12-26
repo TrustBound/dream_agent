@@ -10,14 +10,15 @@ import dream_agent/message.{
 import dream_agent/provider.{
   type ModelRequest, type ModelResponse, type ProviderState, type RateCounter,
   type RateObservation, type StopReason, type ToolDefinition, ContextFull,
-  EndOfTurn, ModelRefused, ModelResponse, OutputTokensReached, PausedByProvider,
-  ProviderState, RateCounter, RateObservation, ResponseIncomplete,
-  SchemaEnforcementFailed, StopSequenceReached, StrictToolDefinition,
-  ToolDefinition, ToolUseRequested,
+  EndOfTurn, MemoryToolDefinition, ModelRefused, ModelResponse,
+  OutputTokensReached, PausedByProvider, ProviderState, RateCounter,
+  RateObservation, ResponseIncomplete, SchemaEnforcementFailed,
+  StopSequenceReached, StrictToolDefinition, ToolDefinition, ToolUseRequested,
 }
 import dream_agent/usage.{type Usage, Usage}
 import gleam/dynamic/decode.{
-  type Decoder, at, failure, field, list, map, optional, success, then,
+  type Decoder, at, failure, field, list, map, optional, optional_field, success,
+  then,
 }
 import gleam/json.{
   type DecodeError, type Json, array, nullable, object, parse_bits, to_string,
@@ -53,7 +54,7 @@ pub fn tool_to_json(tool: ToolDefinition) -> Json {
     #("name", json.string(tool.name)),
     #("description", json.string(tool.description)),
     #("input", tool.input),
-    #("strict", json.bool(is_strict(tool))),
+    ..get_options(tool)
   ])
 }
 
@@ -72,10 +73,14 @@ fn build_entry() -> Decoder(Entry) {
   success(Entry(messages, tools, reply))
 }
 
-fn is_strict(tool: ToolDefinition) -> Bool {
+fn get_options(tool: ToolDefinition) {
   case tool {
-    StrictToolDefinition(..) -> True
-    ToolDefinition(..) -> False
+    StrictToolDefinition(..) -> [#("strict", json.bool(True))]
+    ToolDefinition(..) -> [#("strict", json.bool(False))]
+    MemoryToolDefinition(..) -> [
+      #("strict", json.bool(False)),
+      #("memory", json.bool(True)),
+    ]
   }
 }
 
@@ -84,9 +89,20 @@ fn build_tool() -> Decoder(ToolDefinition) {
   use description <- field("description", decode.string)
   use input <- field("input", build_json_decoder())
   use strict <- field("strict", decode.bool)
-  case strict {
-    True -> success(StrictToolDefinition(name, description, input))
-    False -> success(ToolDefinition(name, description, input))
+  use memory <- optional_field("memory", False, decode.bool)
+  parse_definition(strict, memory, name, description, input)
+}
+
+fn parse_definition(strict, memory, name, description, input) {
+  case strict, memory {
+    True, True ->
+      failure(
+        ToolDefinition(name, description, input),
+        "incompatible tool modes",
+      )
+    True, False -> success(StrictToolDefinition(name, description, input))
+    False, False -> success(ToolDefinition(name, description, input))
+    False, True -> success(MemoryToolDefinition(name, description, input))
   }
 }
 
