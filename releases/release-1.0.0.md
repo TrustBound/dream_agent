@@ -198,6 +198,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Recall permitted memory into model input with ordered provenance and fresh reader checks.
+
 - Keep typed local test memories with reader and source checks on both search and removal.
 
 - Bind a typed memory schema to a store and select an audience for each item.

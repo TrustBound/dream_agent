@@ -8642,3 +8642,36 @@ pub fn close(collection: Collection(String)) -> Nil {
   stop_collection(collection)
 }
 ```
+
+## Recall memory for one model request
+
+Use `recall` and `load_recalled_state` immediately before dispatch. Supply fresh read authority and a store that checks all readers and every source in its query. Each matched description passes the input guardrails and becomes one user message before the question. The returned origins correspond to that prefix in order. Keep them with the request for replay checks. Discard the prepared state on revocation, removal or audience change and prepare it again. User messages remain untrusted data and may contain misleading instructions. Independently authorize tool use and procedure publication.
+
+### Recall authorized notes <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recall_notes.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/agent.{type Agent}
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{type Origin}
+import dream_agent/memory.{type Memory, Search}
+import dream_agent/turn.{type State, load_recalled_state, recall}
+import dream_errors.{type Error}
+
+pub fn recall_notes(
+  agent: Agent(services, String, output),
+  notes: Memory(services, item),
+  readers: AudienceAccess,
+  question: String,
+  reference: String,
+) -> Result(#(State(services, output), List(Origin)), Error(AgentError)) {
+  agent
+  |> recall(notes)
+  |> load_recalled_state(
+    input: question,
+    reference: reference,
+    search: Search(question),
+    for: readers,
+  )
+}
+```

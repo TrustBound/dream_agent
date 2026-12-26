@@ -8,11 +8,11 @@ import dream_agent/access.{
 }
 import dream_agent/error.{type AgentError}
 import dream_agent/history.{
-  type Origin, type Source, type Sourced, Derived, Original, Sourced,
-  Untraceable, create_denial, require_organization,
+  type Source, type Sourced, Sourced, create_denial, require_organization,
 }
 import dream_agent/memory.{
   type Audience, type Search, type Store, Everyone, Owner, Roles, Store,
+  get_memory_sources,
 }
 import dream_agent/tool.{type Tool}
 import dream_errors.{type Error}
@@ -259,7 +259,7 @@ fn get_readers(access) {
 
 fn save_row(collection, writer, value, audience, origin) {
   use #(first, _) <- try(get_readers(writer))
-  use sources <- try(get_sources(origin, first.organization))
+  use sources <- try(get_memory_sources(origin, first.organization))
   let reply = new_subject()
   let row =
     Row(
@@ -270,29 +270,6 @@ fn save_row(collection, writer, value, audience, origin) {
       sources,
     )
   run_command(collection, Save(row, reply), reply)
-}
-
-fn get_sources(origin: Origin, org) {
-  case origin {
-    Untraceable -> Error(create_denial("Unverified memory origin"))
-    Original(source) -> validate_sources(source, [], org)
-    Derived(source, inputs) -> validate_sources(source, inputs, org)
-  }
-}
-
-fn validate_sources(source: Source, inputs, org) {
-  case valid_sources(source, inputs, org) {
-    True -> Ok([source, ..inputs])
-    False -> Error(create_denial("Invalid memory source"))
-  }
-}
-
-fn valid_sources(source: Source, inputs, org) {
-  source.organization == org && all(inputs, valid_dependency(_, source))
-}
-
-fn valid_dependency(input: Source, source: Source) {
-  input.organization == source.organization && input != source
 }
 
 fn match_row(row: Row(item), query: Query, rules: Rules(item)) {

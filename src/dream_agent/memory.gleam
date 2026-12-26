@@ -4,11 +4,16 @@
 
 import dream_access.{type AudienceAccess}
 import dream_agent/error.{type AgentError}
-import dream_agent/history.{type Origin, type Sourced}
+import dream_agent/history.{
+  type Origin, type Source, type Sourced, Derived, Original, Untraceable,
+  create_denial, require_organization,
+}
 import dream_agent/schema.{type Schema, parse_input}
 import dream_agent/tool.{type Tool}
 import dream_errors.{type Error}
 import gleam/json.{type Json, to_string}
+import gleam/list.{all, try_each}
+import gleam/result.{try}
 
 /// Apply the item predicate to every authorized reader inside the store query.
 pub type Audience {
@@ -485,4 +490,49 @@ pub fn save_item(
   origin origin: Origin,
 ) -> Result(Nil, Error(AgentError)) {
   memory.collection.store.save(item, memory.select(item), origin)
+}
+
+@internal
+pub fn get_memory_sources(
+  origin: Origin,
+  org: String,
+) -> Result(List(Source), Error(AgentError)) {
+  case origin {
+    Untraceable | Derived(_, []) ->
+      Error(create_denial("Unverified memory origin"))
+    Original(source) -> validate_sources(source, [], org)
+    Derived(source, inputs) -> validate_sources(source, inputs, org)
+  }
+}
+
+@internal
+pub fn load_items(
+  memory: Memory(services, item),
+  search: Search,
+  readers: AudienceAccess,
+) -> Result(List(Sourced(item)), Error(AgentError)) {
+  use organization <- try(require_organization(readers))
+  use items <- try(memory.collection.store.find(search, readers))
+  use Nil <- try(try_each(items, validate_origin(_, organization)))
+  Ok(items)
+}
+
+fn validate_origin(row: Sourced(item), organization) {
+  use _ <- try(get_memory_sources(row.origin, organization))
+  Ok(Nil)
+}
+
+fn validate_sources(source: Source, inputs, org) {
+  case valid_sources(source, inputs, org) {
+    True -> Ok([source, ..inputs])
+    False -> Error(create_denial("Invalid memory source"))
+  }
+}
+
+fn valid_sources(source: Source, inputs, org) {
+  source.organization == org && all(inputs, valid_dependency(_, source))
+}
+
+fn valid_dependency(input: Source, source: Source) {
+  input.organization == source.organization && input != source
 }

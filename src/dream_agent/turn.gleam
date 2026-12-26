@@ -1,7 +1,7 @@
 //// Pure planning for a caller-driven harness. Pending work and model
 //// responses are private. None of these values represents permission.
 
-import dream_access.{type AgentRef}
+import dream_access.{type AgentRef, type AudienceAccess}
 
 import dream_agent/agent.{
   type Agent, type ModelDefinition, format_input, get_path, parse_output,
@@ -12,6 +12,7 @@ import dream_agent/error.{
 }
 import dream_agent/failure.{type SchemaFault, InvalidCorrectionCount}
 import dream_agent/guardrail.{InputText, OutputText}
+import dream_agent/history.{type Origin, type Sourced, create_denial}
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/stages.{
@@ -23,6 +24,7 @@ import dream_agent/internal/agent/stages.{
   Scatter, Selected, Send, Target, build_deliveries, create_cursor,
   input_to_json,
 }
+import dream_agent/memory.{type Memory, type Search, item_to_text, load_items}
 import dream_agent/message.{
   type AssistantPart, type Message, type ToolResult, AssistantMessage,
   AssistantText, Cancelled, OutcomeUnknown, ToolResult, ToolResultMessage,
@@ -52,6 +54,12 @@ import gleam/list.{
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map as map_result, map_error, try}
 import gleam/string.{concat, join}
+
+/// A pure association. It contains no cached results or reader credentials.
+pub opaque type Recall(services, input, output, item) {
+  /// Bind the exact definition and collection.
+  Recall(agent: Agent(services, input, output), memory: Memory(services, item))
+}
 
 /// Choose how a checked turn handles an answer that fails schema validation.
 pub type CorrectionPolicy {
@@ -824,6 +832,102 @@ pub fn create_fallback_reply(
   Reply(request.binding, Ok(FallbackAnswer(work, answer)))
 }
 
+/// Select a collection for a model agent.
+///
+/// ### Recall authorized notes <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recall_notes.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AudienceAccess}
+/// import dream_agent/agent.{type Agent}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/history.{type Origin}
+/// import dream_agent/memory.{type Memory, Search}
+/// import dream_agent/turn.{type State, load_recalled_state, recall}
+/// import dream_errors.{type Error}
+///
+/// pub fn recall_notes(
+///   agent: Agent(services, String, output),
+///   notes: Memory(services, item),
+///   readers: AudienceAccess,
+///   question: String,
+///   reference: String,
+/// ) -> Result(#(State(services, output), List(Origin)), Error(AgentError)) {
+///   agent
+///   |> recall(notes)
+///   |> load_recalled_state(
+///     input: question,
+///     reference: reference,
+///     search: Search(question),
+///     for: readers,
+///   )
+/// }
+/// ```
+pub fn recall(
+  agent: Agent(services, input, output),
+  memory: Memory(services, item),
+) -> Recall(services, input, output, item) {
+  Recall(agent, memory)
+}
+
+/// Read once for this dispatch. Keep the ordered origins with the message
+/// prefix and rebuild from fresh authority before any reuse.
+///
+/// ### Recall authorized notes <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/recall_notes.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AudienceAccess}
+/// import dream_agent/agent.{type Agent}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/history.{type Origin}
+/// import dream_agent/memory.{type Memory, Search}
+/// import dream_agent/turn.{type State, load_recalled_state, recall}
+/// import dream_errors.{type Error}
+///
+/// pub fn recall_notes(
+///   agent: Agent(services, String, output),
+///   notes: Memory(services, item),
+///   readers: AudienceAccess,
+///   question: String,
+///   reference: String,
+/// ) -> Result(#(State(services, output), List(Origin)), Error(AgentError)) {
+///   agent
+///   |> recall(notes)
+///   |> load_recalled_state(
+///     input: question,
+///     reference: reference,
+///     search: Search(question),
+///     for: readers,
+///   )
+/// }
+/// ```
+pub fn load_recalled_state(
+  selection: Recall(services, input, output, item),
+  input value: input,
+  reference reference: String,
+  search search: Search,
+  for readers: AudienceAccess,
+) -> Result(#(State(services, output), List(Origin)), Error(AgentError)) {
+  let state = create_state(selection.agent, input: value, reference: reference)
+  use turn <- try(require_pending_model(state))
+  use rows <- try(load_items(selection.memory, search, readers))
+  use messages <- try(try_map(rows, prepare_memory(selection, _)))
+  let work =
+    ModelWork(..turn.work, messages: append(messages, turn.work.messages))
+  Ok(#(Pending(Turn(..turn, work: work)), map(rows, get_origin)))
+}
+
+fn require_pending_model(state) {
+  case state {
+    Unprepared(reason) -> Error(reason)
+    Pending(turn) -> Ok(turn)
+    _ -> Error(create_denial("Recall requires an initial model request"))
+  }
+}
+
+fn get_origin(row: Sourced(item)) {
+  row.origin
+}
+
 fn validate_correction(
   turn: CheckedTurn(services, output),
   reply: Reply,
@@ -1576,4 +1680,13 @@ fn interruption_to_result(observation: Interruption) -> ToolResult {
       ToolResult(id, name, [], Cancelled(by, reason))
     UnconfirmedEffect(id, name) -> ToolResult(id, name, [], OutcomeUnknown)
   }
+}
+
+fn prepare_memory(
+  selection: Recall(services, input, output, item),
+  row: Sourced(item),
+) {
+  let text = item_to_text(selection.memory, row.value)
+  use Nil <- try(validate_content(selection.agent, InputText(text)))
+  Ok(UserMessage([UserText(text)]))
 }

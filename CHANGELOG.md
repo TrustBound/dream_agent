@@ -14,6 +14,8 @@
 
 ### Added
 
+- Recall permitted memory into model input with ordered provenance and fresh reader checks.
+
 - Keep typed local test memories with reader and source checks on both search and removal.
 
 - Bind a typed memory schema to a store and select an audience for each item.
