@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Measure journal commits, missed notifications, contested claims and shared reservations with a caller-supplied PostgreSQL test workload.
+
 - Follow the operator guide to inspect a managed runtime, drain a node and recover work under a new owner.
 
 - Run the optional Lua interpreter with monitored cleanup and typed results.
