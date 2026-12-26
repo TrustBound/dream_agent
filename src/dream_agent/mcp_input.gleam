@@ -8,7 +8,7 @@ import dream_agent/decision.{type Decision, ReviewedAction}
 import dream_agent/error.{type AgentError}
 import dream_agent/failure.{
   type McpFailure, InputChanged, InputPending, InputUnsupported, InvalidEnvelope,
-  InvalidPacket, ReusedRequest,
+  InvalidPacket, ReusedRequest, TaskUnsupported,
 }
 import dream_agent/identity.{type DecisionId, type RpcId}
 import dream_agent/internal/agent/authority.{get_organization}
@@ -18,7 +18,7 @@ import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/mcp.{
   type Answer as PeerAnswer, type ElicitationModes, type Pending, type ToolCall,
   type ToolRevision, ElicitationModes, get_input_modes, get_server_name,
-  get_tool_session, start_tool_call, start_tool_exchange,
+  get_tool_session, has_tasks, start_tool_call, start_tool_exchange,
 }
 import dream_agent/outcome.{McpFailed}
 import dream_agent/question.{
@@ -82,10 +82,17 @@ pub type Exchange {
 
 /// An input request must be journaled before the run parks.
 pub type ExchangeResult {
-  /// Preserve every other result for the tool or task decoder.
+  /// Persist the task handle before exposing it or scheduling a check.
+  TaskCreated(offer: TaskOffer)
+  /// Preserve other tool replies for their own decoder.
   ToolReply(fields: Dict(String, Dynamic))
   /// Private correlated peer data. Open the requested questions together.
   NeedsInput(request: InputRequest)
+}
+
+/// A task response bound to the exact negotiated tool call.
+pub opaque type TaskOffer {
+  TaskOffer(key: InputKey, server: String, fields: Dict(String, Dynamic))
 }
 
 /// Created only from the correlated reply and negotiated client capabilities.
@@ -327,6 +334,13 @@ pub fn start_continuation(
   Ok(build_exchange(pending, revision, tool, key.binding))
 }
 
+@internal
+pub fn get_task_offer(
+  offer: TaskOffer,
+) -> #(InputKey, String, Dict(String, Dynamic)) {
+  #(offer.key, offer.server, offer.fields)
+}
+
 fn build_exchange(
   pending: Pending,
   revision: ToolRevision,
@@ -345,7 +359,7 @@ fn build_exchange(
     )
   Exchange(
     pending.watch,
-    map_selector(pending.replies, parse_exchange(_, record)),
+    map_selector(pending.replies, parse_exchange(_, record, has_tasks(revision))),
   )
 }
 
@@ -356,6 +370,7 @@ fn serialize_argument(_key: String, value: Json) -> String {
 fn parse_exchange(
   reply: PeerAnswer,
   record: InputRecord,
+  tasks: Bool,
 ) -> Result(ExchangeResult, Error(AgentError)) {
   use fields <- try(reply)
   let value = properties(map(to_list(fields), build_property))
@@ -364,7 +379,20 @@ fn parse_exchange(
     field("resultType", string, success),
     record,
   ))
+  route_exchange(kind, record, tasks, fields, value)
+}
+
+fn route_exchange(
+  kind: String,
+  record: InputRecord,
+  tasks: Bool,
+  fields: Dict(String, Dynamic),
+  value: Dynamic,
+) -> Result(ExchangeResult, Error(AgentError)) {
   case kind {
+    "task" if tasks ->
+      Ok(TaskCreated(TaskOffer(record.key, record.server, fields)))
+    "task" -> Error(input_error(record, TaskUnsupported))
     "input_required" -> parse_inputs(value, record)
     _ -> Ok(ToolReply(fields))
   }

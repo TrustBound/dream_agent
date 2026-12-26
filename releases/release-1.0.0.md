@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Resume an MCP task on a fresh connection and keep late completion evidence for a cancelled run.
+
 - Exercise the permission checks for ten agent risks, including role withdrawal and second-agent delegation.
 
 - Check the permissions of agents, reviewers and readers separately with the new authorization guide.

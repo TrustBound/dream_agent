@@ -17,7 +17,7 @@ import dream_agent/failure.{
   InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidChallenge,
   InvalidCopyCommand, InvalidCorrectionCount, InvalidCrashThreshold,
   InvalidDocument, InvalidEnvelope, InvalidEvent, InvalidHttpResponse,
-  InvalidIssuerLocation, InvalidMessageCount, InvalidPacket,
+  InvalidIssuerLocation, InvalidMessageCount, InvalidPacket, InvalidPollInterval,
   InvalidPublicationWindow, InvalidReadCapacity, InvalidRecentCount,
   InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
   InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
@@ -34,10 +34,11 @@ import dream_agent/failure.{
   RepeatedMember, ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted,
   SandboxMismatch, ScheduleInvalid, SchedulePrecisionLoss, ScriptExhausted,
   ScriptStopped, ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed,
-  StateMismatch, TaskChanged, TimestampInUse, ToolListChanged,
-  UnclosedFrontmatter, UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine,
-  UnknownSchedule, UnmatchedResponse, WorkflowChanged, WorkflowIncomplete,
-  WorkflowResultMissing, WorkflowUnavailable, WrongResponse,
+  StateMismatch, TaskBindingChanged, TaskChanged, TaskUnavailable,
+  TaskUnsupported, TimestampInUse, ToolListChanged, UnclosedFrontmatter,
+  UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine, UnknownSchedule,
+  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
 import dream_agent/outcome.{
@@ -214,6 +215,14 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Conflict("MCP input responses incomplete", error)
     McpFailed(_, InputUnsupported) ->
       Invalid("Unsupported MCP input request", error)
+    McpFailed(_, TaskUnsupported) ->
+      Invalid("MCP tasks were not negotiated", error)
+    McpFailed(_, TaskBindingChanged) ->
+      Conflict("MCP task binding changed", error)
+    McpFailed(_, TaskUnavailable) ->
+      Conflict("MCP task is not available for polling", error)
+    McpFailed(_, InvalidPollInterval) ->
+      Invalid("MCP polling delay must be positive", error)
     McpFailed(_, CatalogAudienceChanged) ->
       Conflict("MCP catalog audience changed", error)
     McpFailed(_, ToolListChanged) -> Conflict("MCP tool list changed", error)
