@@ -200,6 +200,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Select five-minute or one-hour cache marks for direct Anthropic requests.
+
 - Load an authorized published procedure version with its source references.
 
 - Read execution and goal histories with the recorded basis for each judgment.

@@ -7,9 +7,9 @@ import dream_agent/anthropic_stream_test.{restored_turn}
 import dream_agent/error.{AgentError, agent_error_to_dream_error}
 import dream_agent/failure.{
   InvalidRequest, InvalidTextDocument, InvalidToolCorrelation, PartialByte,
-  ProviderMismatch, StateMismatch, UnsupportedCache, UnsupportedContext,
-  UnsupportedDocument, UnsupportedModelOptions, UnsupportedProviderItem,
-  UnsupportedReasoning, UnsupportedTools,
+  ProviderMismatch, StateMismatch, UnsupportedContext, UnsupportedDocument,
+  UnsupportedModelOptions, UnsupportedProviderItem, UnsupportedReasoning,
+  UnsupportedTools,
 }
 import dream_agent/history_test.{authorized_turn}
 import dream_agent/message.{
@@ -21,9 +21,10 @@ import dream_agent/message.{
 }
 import dream_agent/outcome.{ProviderFailed}
 import dream_agent/provider.{
-  type ModelRequest, CurrentInstructions, HighEffort, LowEffort, MaximumEffort,
-  MediumEffort, MemoryToolDefinition, Model, ModelOptions, ModelRequest,
-  ProviderState, ServerContext, ShortCache, StableInstructions, ToolDefinition,
+  type ModelRequest, CurrentInstructions, HighEffort, LongCache, LowEffort,
+  MaximumEffort, MediumEffort, MemoryToolDefinition, Model, ModelOptions,
+  ModelRequest, ProviderState, ServerContext, ShortCache, StableInstructions,
+  ToolDefinition,
 }
 import dream_errors.{Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -905,19 +906,75 @@ pub fn tests() -> TestSuite {
         "Expected the operation to refuse unhandled custom options before returning a body",
       )
     }),
-    it("refuse unsupported cache marks before returning a body", fn() {
+    it("mark stable sections and the moving prefix for 5m", fn() {
       // Arrange
-      let input = ModelRequest(..request([question()]), cache: ShortCache)
-
+      let input =
+        ModelRequest(
+          ..request([question()]),
+          cache: ShortCache,
+          tools: [
+            ToolDefinition("a", "A", object([])),
+            ToolDefinition("b", "B", object([])),
+          ],
+          instructions: [
+            StableInstructions("one"),
+            StableInstructions("two"),
+            CurrentInstructions("today"),
+          ],
+        )
+      let expected =
+        "{\"model\":\"sample\",\"max_tokens\":50,\"stream\":true,\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"5m\"},\"output_config\":{\"effort\":\"medium\"},\"tools\":[{\"name\":\"a\",\"description\":\"A\",\"input_schema\":{}},{\"name\":\"b\",\"description\":\"B\",\"input_schema\":{},\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"5m\"}}],\"system\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"5m\"}},{\"type\":\"text\",\"text\":\"today\"}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Look up\"}]}]}"
       // Act
       let actual = serialize_request(input)
-
       // Assert
       actual
       |> should
-      |> be_equal(Error(InvalidRequest(UnsupportedCache)))
+      |> be_equal(Ok(expected))
       |> or_fail_with(
-        "Expected the operation to refuse unsupported cache marks before returning a body",
+        "Keep the direct lifetime consistent without marking changing instructions explicitly",
+      )
+    }),
+    it("mark stable sections and the moving prefix for 1h", fn() {
+      // Arrange
+      let input =
+        ModelRequest(
+          ..request([question()]),
+          cache: LongCache,
+          tools: [
+            ToolDefinition("a", "A", object([])),
+            ToolDefinition("b", "B", object([])),
+          ],
+          instructions: [
+            StableInstructions("one"),
+            StableInstructions("two"),
+            CurrentInstructions("today"),
+          ],
+        )
+      let expected =
+        "{\"model\":\"sample\",\"max_tokens\":50,\"stream\":true,\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"},\"output_config\":{\"effort\":\"medium\"},\"tools\":[{\"name\":\"a\",\"description\":\"A\",\"input_schema\":{}},{\"name\":\"b\",\"description\":\"B\",\"input_schema\":{},\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}],\"system\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}},{\"type\":\"text\",\"text\":\"today\"}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Look up\"}]}]}"
+      // Act
+      let actual = serialize_request(input)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(expected))
+      |> or_fail_with(
+        "Keep the direct lifetime consistent without marking changing instructions explicitly",
+      )
+    }),
+    it("move the cache point even without tools or instructions", fn() {
+      // Arrange
+      let input = ModelRequest(..request([question()]), cache: ShortCache)
+      let expected =
+        "{\"model\":\"sample\",\"max_tokens\":50,\"stream\":true,\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"5m\"},\"output_config\":{\"effort\":\"medium\"},\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Look up\"}]}]}"
+      // Act
+      let actual = serialize_request(input)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(expected))
+      |> or_fail_with(
+        "Keep the direct lifetime consistent without marking changing instructions explicitly",
       )
     }),
     it("refuse unsupported server edits before returning a body", fn() {
