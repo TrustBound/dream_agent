@@ -9035,3 +9035,23 @@ pub fn publish_version(
   save_publication_decision(version, decision:, using: publisher)
 }
 ```
+
+## Decode skill headers
+
+Pass `parse_frontmatter` as the decoder to `create_skill_loader` for a focused YAML reader. It accepts a flat mapping, a nested `metadata` mapping, comments, single or JSON double quotes, plain values and literal or folded blocks with optional strip or keep markers. Quote numeric or boolean text. Duplicate keys, aliases, tags and unsupported collections fail without echoing content. Supply a custom decoder for full YAML. The loader still validates required fields and resolves declared tools against the current offer.
+
+### Decode a skill header <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_header.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/skill.{parse_frontmatter}
+import dream_errors.{type Error}
+import gleam/dict.{type Dict}
+import gleam/dynamic.{type Dynamic}
+
+pub fn read_header(
+  text: String,
+) -> Result(Dict(String, Dynamic), Error(AgentError)) {
+  parse_frontmatter(text)
+}
+```

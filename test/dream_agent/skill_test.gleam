@@ -3,11 +3,12 @@
 import dream_agent/access.{create_tool_ref}
 import dream_agent/error.{AgentError, agent_error_to_dream_error}
 import dream_agent/failure.{
-  InvalidSkillCompatibilityLength, InvalidSkillDescriptionLength,
-  InvalidSkillNameLength, InvalidSkillSpelling, MissingFrontmatter,
-  MissingSkillDescription, MissingSkillDocument, MissingSkillName,
-  NonTextSkillCompatibility, NonTextSkillDescription, NonTextSkillName,
-  NonTextSkillTools, SkillFolderMismatch, UnclosedFrontmatter,
+  DuplicateSkillField, InvalidSkillCompatibilityLength,
+  InvalidSkillDescriptionLength, InvalidSkillHeader, InvalidSkillNameLength,
+  InvalidSkillSpelling, MissingFrontmatter, MissingSkillDescription,
+  MissingSkillDocument, MissingSkillName, NonTextSkillCompatibility,
+  NonTextSkillDescription, NonTextSkillName, NonTextSkillTools,
+  SkillFolderMismatch, UnclosedFrontmatter,
 }
 import dream_agent/outcome.{ConfigInvalid, DefinitionUnavailable, HistoryDenied}
 import dream_agent/skill.{
@@ -25,7 +26,7 @@ import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, nil}
 import gleam/dict.{type Dict, from_list, insert, new}
-import gleam/dynamic.{int, list, string}
+import gleam/dynamic.{bool, int, list, properties, string}
 import gleam/list.{map}
 import gleam/option.{None, Some}
 import gleam/string.{repeat}
@@ -37,12 +38,159 @@ import snippets/skill_catalogue.{read_catalogue}
 import snippets/skill_document.{skill_document}
 import snippets/skill_fields.{skill_fields}
 import snippets/skill_folders.{read_folders}
+import snippets/skill_header.{read_header}
 import snippets/skill_lengths.{portable_fields}
 import snippets/skill_name.{check_folder}
 import snippets/skill_resources.{skill_resources}
 
 pub fn tests() -> TestSuite {
   describe("Skill resources", [
+    it("clip literal blocks and retain extra indentation when folding", fn() {
+      // Arrange
+      let text =
+        "name: |\n  alpha\n\ndescription: >\n  red\n    green\n  blue\nempty: |\nmetadata: {}\n"
+      let expected =
+        from_list([
+          #("name", string("alpha\n")),
+          #("description", string("red\n  green\nblue\n")),
+          #("empty", string("")),
+          #("metadata", properties([])),
+        ])
+      // Act
+      let actual = read_header(text)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(expected))
+      |> or_fail_with("Clip exactly the last break on nonempty blocks")
+    }),
+    it("recognize null fields and escaped backslashes", fn() {
+      // Arrange
+      let text = "disabled: false\nempty: # no value\npath: \"docs\\\\notes\"\n"
+      let expected =
+        from_list([
+          #("disabled", bool(False)),
+          #("empty", dynamic.nil()),
+          #("path", string("docs\\notes")),
+        ])
+      // Act
+      let actual = read_header(text)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(expected))
+      |> or_fail_with("Preserve decoded scalar types")
+    }),
+    it("decode a folded header and select only currently offered tools", fn() {
+      // Arrange
+      let file =
+        "---\r\nname: research # title\r\ndescription: >-\r\n  one\r\n  two\r\n\r\n  three\r\nallowed-tools: Inspect Shell(git:*)\r\n---\r\nbody"
+      let snapshot = [SkillFolder("first", from_list([#("SKILL.md", file)]))]
+      let offered = [register_tool(echo_tool(), nil)]
+      // Act
+      let assert Ok([entry]) =
+        read_folders(
+          "permitted",
+          snapshot,
+          read_folder,
+          fn(_, text) { Ok(text) },
+          read_header,
+        )
+      let actual = #(entry.metadata, declared_tools(entry, offered, resolve))
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        SkillMetadata("research", "one two\nthree"),
+        Ok(Some(offered)),
+      ))
+      |> or_fail_with("The header cannot add Shell to an offer")
+    }),
+    it("preserve quoted values and indented metadata", fn() {
+      // Arrange
+      let text =
+        "# demo\nname: 'it''s #1' # note\ndescription: |+\n  start\n    detail\n\nmetadata:\n  'team': \"A: \\\"B\\\" # C\" # note\n  url: https://example.org/#fragment\nlicense: MIT\n"
+      let expected =
+        from_list([
+          #("name", string("it's #1")),
+          #("description", string("start\n  detail\n\n")),
+          #(
+            "metadata",
+            properties([
+              #(string("team"), string("A: \"B\" # C")),
+              #(string("url"), string("https://example.org/#fragment")),
+            ]),
+          ),
+          #("license", string("MIT")),
+        ])
+      // Act
+      let actual = read_header(text)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(expected))
+      |> or_fail_with("Preserve metadata and literal paragraphs")
+    }),
+    it("preserve types for required field checks", fn() {
+      // Arrange
+      let text = "name: 17\ndescription: true\nother: null\n"
+      // Act
+      let actual = read_header(text)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(
+          from_list([
+            #("name", int(17)),
+            #("description", bool(True)),
+            #("other", dynamic.nil()),
+          ]),
+        ),
+      )
+      |> or_fail_with("Do not turn nontext into valid descriptions")
+    }),
+    it("reject duplicates even with a quoted spelling", fn() {
+      // Arrange
+      let texts = [
+        "allowed-tools: Inspect\n'allowed-tools': Shell",
+        "metadata:\n  a: secret\n  a: changed",
+      ]
+      let failure =
+        Error(Invalid(
+          "Duplicate skill field",
+          AgentError(None, None, ConfigInvalid(DuplicateSkillField)),
+        ))
+      // Act
+      let actual = map(texts, read_header)
+      // Assert
+      actual
+      |> should
+      |> be_equal([failure, failure])
+      |> or_fail_with("Do not allow ambiguous declarations")
+    }),
+    it("refuse unsupported syntax without echoing data", fn() {
+      // Arrange
+      let texts = [
+        "a: \"unfinished", "allowed-tools # ignored: Shell", "a: &private",
+        "a: *private", "a: !tag private", "a: [1]", "a: {\"a\": 2}", "bad",
+        "name:private", "  bad: indent", "a: 'private", "a: \"secret\"suffix",
+        "metadata: private", "metadata:\n  a: hi\n b: no", "a: >2\n  secret",
+        "a: bad: private", "<<: key",
+      ]
+      let failure =
+        Error(Invalid(
+          "Invalid or unsupported skill header",
+          AgentError(None, None, ConfigInvalid(InvalidSkillHeader)),
+        ))
+      // Act
+      let actual = map(texts, read_header)
+      // Assert
+      actual
+      |> should
+      |> be_equal(map(texts, fn(_) { failure }))
+      |> or_fail_with("Return an explicit header fault")
+    }),
     it(
       "match normalized folder basenames while retaining original metadata",
       fn() {

@@ -11,23 +11,24 @@ import dream_agent/failure.{
   CredentialLoadCrashed, CredentialSendCrashed, DestinationNotWritten,
   DiscoveryConflict, DuplicateAgentName, DuplicateProvider,
   DuplicateReviewPolicy, DuplicateReviewSchedule, DuplicateSchedule,
-  ExposedProbe, FolderNotRead, FutureMigration, GrantBindingChanged,
-  GrantScopesChanged, HiddenProbe, InactivePolicy, InputChanged, InputPending,
-  InputUnsupported, InterfaceUnavailable, InvalidAgentCapacity,
-  InvalidAuthorizationQuery, InvalidAuthorizationResponse, InvalidChallenge,
-  InvalidCodeVerifier, InvalidCopyCommand, InvalidCorrectionCount,
-  InvalidCrashThreshold, InvalidDocument, InvalidEnvelope, InvalidEvent,
-  InvalidHttpResponse, InvalidIssuerLocation, InvalidMessageCount, InvalidPacket,
-  InvalidPollInterval, InvalidPublicationWindow, InvalidReadCapacity,
-  InvalidRecentCount, InvalidRegistryShutdown, InvalidRemoteValue,
-  InvalidRequest, InvalidResourceLocation, InvalidRestartCount,
-  InvalidRestartPeriod, InvalidReviewCount, InvalidScriptDuration,
-  InvalidScriptHeap, InvalidScriptWork, InvalidSkillCompatibilityLength,
-  InvalidSkillDescriptionLength, InvalidSkillNameLength, InvalidSkillSpelling,
-  InvalidStringBudget, InvalidSuccessCount, InvalidTokenMeasurement,
-  InvalidTokenResponse, InvalidTokenThreshold, InvalidTreeDepth,
-  InvalidWarmDuration, InvalidWorkInterval, MissingBrowserState,
-  MissingExecution, MissingFrontmatter, MissingRemoteReply,
+  DuplicateSkillField, ExposedProbe, FolderNotRead, FutureMigration,
+  GrantBindingChanged, GrantScopesChanged, HiddenProbe, InactivePolicy,
+  InputChanged, InputPending, InputUnsupported, InterfaceUnavailable,
+  InvalidAgentCapacity, InvalidAuthorizationQuery, InvalidAuthorizationResponse,
+  InvalidChallenge, InvalidCodeVerifier, InvalidCopyCommand,
+  InvalidCorrectionCount, InvalidCrashThreshold, InvalidDocument,
+  InvalidEnvelope, InvalidEvent, InvalidHttpResponse, InvalidIssuerLocation,
+  InvalidMessageCount, InvalidPacket, InvalidPollInterval,
+  InvalidPublicationWindow, InvalidReadCapacity, InvalidRecentCount,
+  InvalidRegistryShutdown, InvalidRemoteValue, InvalidRequest,
+  InvalidResourceLocation, InvalidRestartCount, InvalidRestartPeriod,
+  InvalidReviewCount, InvalidScriptDuration, InvalidScriptHeap,
+  InvalidScriptWork, InvalidSkillCompatibilityLength,
+  InvalidSkillDescriptionLength, InvalidSkillHeader, InvalidSkillNameLength,
+  InvalidSkillSpelling, InvalidStringBudget, InvalidSuccessCount,
+  InvalidTokenMeasurement, InvalidTokenResponse, InvalidTokenThreshold,
+  InvalidTreeDepth, InvalidWarmDuration, InvalidWorkInterval,
+  MissingBrowserState, MissingExecution, MissingFrontmatter, MissingRemoteReply,
   MissingSkillDescription, MissingSkillDocument, MissingSkillName,
   NonTextSkillCompatibility, NonTextSkillDescription, NonTextSkillName,
   NonTextSkillTools, OperationDenied, OperationFailed, Overloaded,
@@ -261,6 +262,10 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Missing skill frontmatter", error)
     ConfigInvalid(UnclosedFrontmatter) ->
       Invalid("Unclosed skill frontmatter", error)
+    ConfigInvalid(InvalidSkillHeader) ->
+      Invalid("Invalid or unsupported skill header", error)
+    ConfigInvalid(DuplicateSkillField) ->
+      Invalid("Duplicate skill field", error)
     ConfigInvalid(MissingSkillDocument) -> Invalid("Missing SKILL.md", error)
     ConfigInvalid(NonTextSkillTools) ->
       Invalid("Skill allowed-tools must be text", error)
