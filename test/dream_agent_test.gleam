@@ -90,6 +90,7 @@ import dream_agent/topic_test
 import dream_agent/trace_test
 import dream_agent/transition_test
 import dream_agent/turn_test
+import dream_agent/update_test
 import dream_agent/usage_test
 import dream_agent/wakeup_test
 import dream_agent/worker_test
@@ -193,6 +194,7 @@ pub fn main() {
     trace_test.tests(),
     transition_test.tests(),
     turn_test.tests(),
+    update_test.tests(),
     usage_test.tests(),
     wakeup_test.tests(),
     worker_test.tests(),

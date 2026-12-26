@@ -4,15 +4,19 @@
 
 import dream_access.{type AgentRef}
 import dream_agent/agent.{
-  type Agent, type AgentBinding, create_binding, create_workflow_agent,
+  type Agent, type AgentBinding, add_update_link, create_binding,
+  create_workflow_agent, get_agent, require_choices,
 }
-import dream_agent/config.{type Definition, add_stage, parse_output}
+import dream_agent/config.{
+  type Definition, add_stage, create_stage_target, parse_output,
+}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/failure.{WorkflowChanged}
 import dream_agent/identity.{type DefinitionVersion}
 import dream_agent/internal/agent/contract.{create_contract}
+import dream_agent/internal/agent/stages.{Child, Selected, Send}
 import dream_agent/outcome.{WorkflowFailed}
 import dream_agent/worker.{
   type MemoryBudget, type WorkerPolicy, type WorkerStop, run_application,
@@ -294,6 +298,44 @@ pub fn apply(
   add_stage(agent, child, definition: application.definition)
 }
 
+/// Follow a model with a named operation on its original input and parsed
+/// response. Both arguments form one versioned journal input.
+///
+/// ### Combine the document and its model result <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/update_report.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AgentRef}
+/// import dream_agent/agent.{type Agent}
+/// import dream_agent/application.{type Application, update}
+///
+/// pub fn update_report(
+///   writer: Agent(services, String, Int),
+///   operation: Application(#(String, Int), String),
+///   reference: AgentRef,
+/// ) -> Agent(services, String, String) {
+///   writer |> update(with: operation, reference:)
+/// }
+/// ```
+pub fn update(
+  agent: Agent(services, input, middle),
+  with operation: Application(#(input, middle), output),
+  reference reference: AgentRef,
+) -> Agent(services, input, output) {
+  let binding = create_application_binding(operation, reference:)
+  let target = create_stage_target(binding, operation.definition)
+  let definition = operation.definition
+  let child = get_agent(binding)
+  add_update_link(
+    agent,
+    Child(
+      [target],
+      fn() { require_choices(child) },
+      fn(pair) { create_update_input(target, definition, pair) },
+      fn(receipt) { parse_output(receipt.body, definition.output) },
+    ),
+  )
+}
+
 /// Run only on fresh admission. The effective stage memory policy also
 /// covers presentation and serialization of the function result.
 ///
@@ -371,6 +413,10 @@ pub fn run_application_step(
     )
   use admission <- try(journal.start(invocation))
   execute(admission, invocation, application, input, journal, policy, override)
+}
+
+fn create_update_input(target, definition: Definition(input, output), pair) {
+  Send(Selected(target, definition.input.encode(pair)))
 }
 
 fn execute(

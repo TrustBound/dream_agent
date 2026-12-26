@@ -105,6 +105,10 @@ pub type Path(input, output) {
 
 pub type Start(input) {
   Direct(encode: fn(input) -> Result(Launch, Error(AgentError)))
+  FromUpdate(
+    format: Result(Option(Json), Error(AgentError)),
+    read: fn(input, String) -> Result(Launch, Error(AgentError)),
+  )
   FromModel(
     format: Result(Option(Json), Error(AgentError)),
     read: fn(String) -> Result(Launch, Error(AgentError)),

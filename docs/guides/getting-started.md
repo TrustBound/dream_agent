@@ -8447,3 +8447,23 @@ pub fn check_document(
 ```
 
 Use a recorded successor for `next` so an accepted verdict can revisit the same position safely. A refusal returns `Declined(Refused(message))` and skips the successor. Commit that execution outcome under the current lease. A pending attempt, worker stop or failed save never supplies an accepted input.
+
+## Update a report after a model reply
+
+Use `update` on a model-backed agent. The registered operation takes a pair containing the original input and the checked model reply. The pair codec must round-trip both fields. Only the harness receives the stage request. Register the same operation with `create_application_binding` and dispatch through `run_application_step` with the original step key, journal and worker policy. On replay the journal supplies the committed result. Reject a changed input under the same key.
+
+### Combine the document and its model result <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/update_report.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AgentRef}
+import dream_agent/agent.{type Agent}
+import dream_agent/application.{type Application, update}
+
+pub fn update_report(
+  writer: Agent(services, String, Int),
+  operation: Application(#(String, Int), String),
+  reference: AgentRef,
+) -> Agent(services, String, String) {
+  writer |> update(with: operation, reference:)
+}
+```

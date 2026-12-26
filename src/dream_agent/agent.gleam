@@ -14,9 +14,9 @@ import dream_agent/internal/agent/authority.{type SponsorLoader, SponsorLoader}
 import dream_agent/internal/agent/contract.{type LocalContract, create_contract}
 import dream_agent/internal/agent/diagram.{structure_to_mermaid}
 import dream_agent/internal/agent/stages.{
-  type Child, type Path, type Structure, FromModel, Initial, Invalid, Linked,
-  ModelOnly, Script, Sequence, Structure, add_child, add_delivery, build_launch,
-  get_targets,
+  type Child, type Path, type Structure, FromModel, FromUpdate, Initial, Invalid,
+  Linked, ModelOnly, Script, Sequence, Structure, add_child, add_delivery,
+  build_launch, get_targets,
 }
 import dream_agent/outcome.{
   type Reason, AmbiguousAgent, ConfigInvalid, GuardrailCrashed,
@@ -849,6 +849,38 @@ pub fn add_link(
   Agent(..agent, reader: None, path:)
 }
 
+/// Pair the original model input and checked output before dispatch.
+@internal
+pub fn add_update_link(
+  agent: Agent(services, input, middle),
+  child: Child(#(input, middle), output),
+) -> Agent(services, input, output) {
+  let path = case agent.path, agent.reader {
+    ModelOnly(channels), Some(reader) -> {
+      let start =
+        FromUpdate(reader.format, fn(original, raw) {
+          build_update(original, raw, reader, child, channels)
+        })
+      Linked(start, Sequence(child.targets, child.choices, [], child.read))
+    }
+    _, _ -> Invalid
+  }
+  Agent(..agent, reader: None, path:)
+}
+
+/// Retain the original value only when the model has an update stage.
+@internal
+pub fn set_update_input(
+  agent: Agent(services, input, output),
+  value: input,
+) -> Agent(services, input, output) {
+  case agent.path {
+    Linked(FromUpdate(format, read), sequence) ->
+      Agent(..agent, path: Linked(FromModel(format, read(value, _)), sequence))
+    _ -> agent
+  }
+}
+
 /// Prepare a named publication without granting permission or dispatching.
 /// Bind a stable candidate message ID before building the delivery. The
 /// harness checks authority and replies with the committed message ID.
@@ -971,12 +1003,31 @@ fn require_format(
   agent: Agent(services, input, output),
 ) -> Result(Option(Json), Error(AgentError)) {
   case agent.path {
-    Linked(FromModel(format, _), _) -> format
+    Linked(FromModel(format, _), _) | Linked(FromUpdate(format, _), _) -> format
     _ -> {
       use reader <- try(require_reader(agent))
       reader.format
     }
   }
+}
+
+fn build_update(
+  original,
+  raw,
+  reader: Reader(middle),
+  child: Child(#(input, middle), output),
+  channels,
+) {
+  build_launch(
+    raw,
+    reader.parse,
+    fn(value) { encode_pair(child, original, value) },
+    channels,
+  )
+}
+
+fn encode_pair(child: Child(#(input, middle), output), original, value) {
+  child.encode(#(original, value))
 }
 
 fn validate_formatted_input(
