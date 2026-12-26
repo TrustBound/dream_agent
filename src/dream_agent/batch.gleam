@@ -14,14 +14,19 @@ import dream_agent/outcome.{
 import dream_agent/provider.{type ToolDefinition}
 import dream_agent/tool.{
   type Prepared, type Tool, type ToolCall, type ToolContract, type ToolOutput,
-  type ToolReply, build_call, get_contract, get_definition, run_prepared,
+  type ToolReply, build_call, get_contract, get_definition, get_memory,
+  run_prepared,
 }
 import dream_agent/turn.{
   type StepRequest, type ToolBatch, type ToolBatchResult, type ToolProposal,
   get_request_input,
 }
+import dream_agent/worker.{
+  type WorkerPolicy, type WorkerStop, get_termination, get_worker_words,
+}
 import dream_errors.{type Error}
 import gleam/dynamic.{type Dynamic}
+import gleam/erlang/process.{type Pid}
 import gleam/json.{to_string}
 import gleam/list.{contains, map}
 import gleam/option.{type Option, None, Some}
@@ -37,6 +42,7 @@ pub type Controls(services) {
   /// refusals and pending reviews, before reporting success.
   Controls(
     run: RunId,
+    memory: WorkerPolicy,
     resolve: fn(String) -> Result(Tool(services), Error(AgentError)),
     bind: fn(ToolProposal, ToolContract) -> Result(ToolCall, Error(AgentError)),
     admit: fn(ToolProposal, ToolCall, ToolContract) ->
@@ -58,6 +64,8 @@ pub type Disposition {
   Answered(reply: ToolReply(ToolOutput))
   /// A worker ended without a reply. The action may have taken effect.
   OutcomeUnknown(cause: Dynamic)
+  /// Preserve the effective budget and the uncertainty of any external effect.
+  WorkerStopped(stop: WorkerStop)
 }
 
 /// The exact proposal and the binding when one was established.
@@ -78,6 +86,11 @@ pub type Record {
   Unconfirmed(observation: Observation, error: Error(AgentError))
   /// This proposal never started after a previous result failed to commit.
   Deferred(proposal: ToolProposal)
+}
+
+type BatchExit {
+  Terminated(worker: Pid, words: Int)
+  Crashed(reason: Dynamic)
 }
 
 type Job(services) {
@@ -151,11 +164,16 @@ fn build_job(
   proposal: ToolProposal,
   tools: List(ToolDefinition),
   controls: Controls(services),
-) -> #(Bool, Job(services)) {
+) -> #(Bool, Int, Job(services)) {
   case build_invocation(proposal, tools, controls) {
-    Error(reason) -> #(False, Invalid(proposal, reason))
-    Ok(#(call, contract, prepared)) -> #(
+    Error(reason) -> #(
+      False,
+      get_worker_words(controls.memory, None),
+      Invalid(proposal, reason),
+    )
+    Ok(#(call, contract, prepared, words)) -> #(
       contract.read_only,
+      words,
       Bound(proposal, call, contract, prepared),
     )
   }
@@ -165,7 +183,10 @@ fn build_invocation(
   proposal: ToolProposal,
   tools: List(ToolDefinition),
   controls: Controls(services),
-) -> Result(#(ToolCall, ToolContract, Prepared(services)), Error(AgentError)) {
+) -> Result(
+  #(ToolCall, ToolContract, Prepared(services), Int),
+  Error(AgentError),
+) {
   use tool <- try(controls.resolve(proposal.name))
   use definition <- try(get_definition(tool))
   use Nil <- try(validate_declaration(definition, proposal, tools, controls.run))
@@ -173,7 +194,12 @@ fn build_invocation(
   let contract = get_contract(tool)
   use call <- try(controls.bind(proposal, contract))
   use Nil <- try(validate_binding(proposal, call, controls.run))
-  Ok(#(call, contract, prepared))
+  Ok(#(
+    call,
+    contract,
+    prepared,
+    get_worker_words(controls.memory, get_memory(tool)),
+  ))
 }
 
 fn validate_declaration(
@@ -228,20 +254,29 @@ fn apply_verdict(
 
 fn store_result(
   job: Job(services),
-  result: Result(Disposition, Dynamic),
+  result: Result(Disposition, BatchExit),
   context: Context(services),
 ) -> #(Bool, Record) {
-  let observation = create_observation(job, result_to_disposition(result))
+  let observation =
+    create_observation(
+      job,
+      result_to_disposition(result, context.controls.memory),
+    )
   case context.controls.store(observation) {
     Ok(Nil) -> #(True, Stored(observation))
     Error(reason) -> #(False, Unconfirmed(observation, reason))
   }
 }
 
-fn result_to_disposition(result: Result(Disposition, Dynamic)) -> Disposition {
+fn result_to_disposition(
+  result: Result(Disposition, BatchExit),
+  policy: WorkerPolicy,
+) -> Disposition {
   case result {
     Ok(disposition) -> disposition
-    Error(reason) -> OutcomeUnknown(reason)
+    Error(Crashed(reason)) -> OutcomeUnknown(reason)
+    Error(Terminated(worker, words)) ->
+      WorkerStopped(get_termination(policy, worker, words))
   }
 }
 
@@ -271,10 +306,10 @@ fn create_runner_error(run: RunId, reason: Dynamic) -> Error(AgentError) {
 // Isolate the linked workers from the caller's own mailbox and exit flags.
 @external(erlang, "dream_agent_batch_ffi", "run")
 fn run_jobs(
-  jobs: List(#(Bool, job)),
+  jobs: List(#(Bool, Int, job)),
   capacity: Int,
   context: context,
   execute: fn(job, context) -> value,
-  store: fn(job, Result(value, Dynamic), context) -> #(Bool, record),
+  store: fn(job, Result(value, BatchExit), context) -> #(Bool, record),
   defer: fn(job) -> record,
 ) -> Result(List(record), Dynamic)

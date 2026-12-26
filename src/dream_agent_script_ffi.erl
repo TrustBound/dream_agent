@@ -1,10 +1,5 @@
 -module(dream_agent_script_ffi).
--export([get_minimum_heap/0, execute/6, call/3, reply/2, count_calls/0]).
-
-%% The worker inherits the node's minimum heap size at spawn.
-get_minimum_heap() ->
-    {min_heap_size, Words} = erlang:system_info(min_heap_size),
-    Words.
+-export([execute/6, call/3, reply/2, count_calls/0]).
 
 %% Keep interpreter state and diagnostics in the sandbox. Only the
 %% decoder's successful value crosses into the workflow.

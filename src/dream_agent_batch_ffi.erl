@@ -30,10 +30,10 @@ coordinate(Owner, Token, Jobs, Capacity, Context, Execute, Store, Defer) ->
 %% return every untouched proposal without starting any more.
 advance(_, [], _, Active, Done, _) when map_size(Active) =:= 0 ->
     [Value || {_, Value} <- lists:keysort(1, maps:to_list(Done))];
-advance(Batch, [{_, Job} | Rest], Index, Active, Done, held) ->
+advance(Batch, [{_, _, Job} | Rest], Index, Active, Done, held) ->
     Record = (Batch#batch.defer)(Job),
     advance(Batch, Rest, Index + 1, Active, Done#{Index => Record}, held);
-advance(Batch, [{Read, Job} | Rest], Index, Active, Done, ready)
+advance(Batch, [{Read, Words, Job} | Rest], Index, Active, Done, ready)
   when map_size(Active) =:= 0; Read, map_size(Active) < Batch#batch.capacity ->
     %% Store may have blocked while the caller exited. Its DOWN message
     %% can still be queued when another slot becomes available.
@@ -41,10 +41,11 @@ advance(Batch, [{Read, Job} | Rest], Index, Active, Done, ready)
         false -> stop_workers(Active);
         true -> ok
     end,
-    Pid = spawn_link(?MODULE, execute,
-        [self(), Batch#batch.token, Batch#batch.execute, Job, Batch#batch.context]),
+    Heap = #{size => Words, kill => true, include_shared_binaries => true},
+    Pid = spawn_opt(?MODULE, execute,
+        [self(), Batch#batch.token, Batch#batch.execute, Job, Batch#batch.context], [link,{max_heap_size,Heap}]),
     Mode = case Read of true -> ready; false -> writing end,
-    advance(Batch, Rest, Index + 1, Active#{Pid => {Index, Job}}, Done, Mode);
+    advance(Batch, Rest, Index + 1, Active#{Pid => {Index, Job, Words}}, Done, Mode);
 advance(Batch, Jobs, Index, Active, Done, Mode) ->
     #batch{owner = Owner, token = Token, store = Store, context = Context} = Batch,
     {Worker, Outcome} = receive
@@ -52,13 +53,17 @@ advance(Batch, Jobs, Index, Active, Done, Mode) ->
         {Token, Pid, Value} when is_map_key(Pid, Active) -> {Pid, {ok, Value}};
         {'EXIT', Pid, Reason} when is_map_key(Pid, Active) -> {Pid, {error, Reason}}
     end,
-    {{Position, Job}, Running} = maps:take(Worker, Active),
-    {Continue, Record} = Store(Job, Outcome, Context),
+    {{Position, Job, Words}, Running} = maps:take(Worker, Active),
+    {Continue, Record} = Store(Job, classify(Outcome, Worker, Words), Context),
     Next = case Continue andalso Mode =/= held of true -> ready; false -> held end,
     advance(Batch, Jobs, Index, Running, Done#{Position => Record}, Next).
 
 %% A handler may trap linked exits. Stop the active batch workers directly
 %% before exiting. A remote effect may already need reconciliation.
+classify({error,killed}, Pid, Words) -> {error,{terminated,Pid,Words}};
+classify({error,Reason}, _, _) -> {error,{crashed,Reason}};
+classify(Reply, _, _) -> Reply.
+
 stop_workers(Active) ->
     lists:foreach(fun stop_worker/1, maps:keys(Active)),
     exit(owner_down).
