@@ -2,8 +2,12 @@ import dream_access.{create_agent_ref}
 import dream_agent/access.{create_tool_ref}
 import dream_agent/action.{ActionRef, ActionRevision, AttemptId}
 import dream_agent/config.{Pin}
+import dream_agent/goal.{EvidenceRef}
 import dream_agent/identity.{DecisionId, DefinitionVersion, RunId, SessionId}
-import dream_agent/replay.{Effect}
+import dream_agent/replay.{
+  AccessDenied, Authorized, Available, Confirmed, Effect, PendingEffect,
+  RequireDefinition, UseReceipt, Withhold, WorkflowInvocation, build_replay,
+}
 import dream_agent/transition.{
   Ambiguous, AwaitDecision, Child, CodecRef, Compatible, Completed, DifferentRun,
   History, InFlight, Incompatible, Invocation, Join, Mapping, Missing, Named,
@@ -19,6 +23,109 @@ import snippets/workflow_mapping.{check_transition}
 
 pub fn tests() -> TestSuite {
   describe("Check a paused workflow migration", [
+    it(
+      "reuse a migrated receipt only with current access to the original binding",
+      fn() {
+        // Arrange
+        let original = old_pin()
+        let target = new_pin()
+        let before =
+          WorkflowInvocation(
+            original.agent,
+            original.version,
+            key(original).key,
+          )
+        let after =
+          WorkflowInvocation(target.agent, target.version, key(target).key)
+        let assert Write(_, effect) = first(original).operation
+        let entry =
+          PendingEffect(
+            effect,
+            Confirmed(effect, EvidenceRef(namespace_url), Available("receipt")),
+          )
+        // Act
+        let actual = #(
+          check_transition(old(), next(), links()),
+          build_replay(entry, before, Authorized(before)),
+          build_replay(entry, before, AccessDenied),
+          build_replay(entry, before, Authorized(after)),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Compatible,
+          UseReceipt(effect, EvidenceRef(namespace_url), "receipt"),
+          Withhold,
+          RequireDefinition,
+        ))
+        |> or_fail_with(
+          "Expected only the authorized source to restore the existing receipt",
+        )
+      },
+    ),
+    it(
+      "reject inserting a review into the ordered prerequisites of a scheduled join",
+      fn() {
+        // Arrange
+        let pin = new_pin()
+        let review =
+          Invocation(
+            ..joined(pin),
+            step: StepKey("red", RunId(nil), pin, "review"),
+            operation: AwaitDecision(DecisionId(max)),
+          )
+        let rerouted = Invocation(..joined(pin), dependencies: [review.step])
+        let target =
+          History("red", RunId(nil), pin, [first(pin), review, rerouted])
+        let extra =
+          History("red", RunId(nil), pin, [first(pin), review, joined(pin)])
+        // Act
+        let actual = #(
+          check_transition(old(), target, links()),
+          check_transition(old(), extra, links()),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Rejected(join_key(old_pin()), Incompatible),
+          Rejected(review.step, Missing),
+        ))
+        |> or_fail_with(
+          "Expected an inserted review to have no inherited history",
+        )
+      },
+    ),
+    it(
+      "reject a new decision in place of the outstanding review after a route change",
+      fn() {
+        // Arrange
+        let source =
+          Invocation(
+            ..joined(old_pin()),
+            operation: AwaitDecision(DecisionId(nil)),
+          )
+        let target =
+          Invocation(
+            ..joined(new_pin()),
+            operation: AwaitDecision(DecisionId(max)),
+          )
+        let before =
+          History("red", RunId(nil), old_pin(), [first(old_pin()), source])
+        let after =
+          History("red", RunId(nil), new_pin(), [first(new_pin()), target])
+        // Act
+        let actual = check_transition(before, after, links())
+        // Assert
+        actual
+        |> should
+        |> be_equal(Rejected(source.step, Incompatible))
+        |> or_fail_with(
+          "Expected the original pending decision identity to survive migration",
+        )
+      },
+    ),
     it("reject a join which reverses the original dependencies", fn() {
       // Arrange
       let source =

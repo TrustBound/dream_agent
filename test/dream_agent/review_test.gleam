@@ -36,6 +36,52 @@ type Facts =
 
 pub fn tests() -> TestSuite {
   describe("Application review checks", [
+    it(
+      "check each inserted or rerouted review against the exact original evidence",
+      fn() {
+        // Arrange
+        let original = context()
+        let inserted = ReviewContext(..original, decision: DecisionId(max))
+        let rerouted =
+          ReviewContext(
+            ..original,
+            subject: Operation(
+              ContentRef("red", max),
+              ActionRef(namespace_dns),
+              ActionRevision(nil),
+            ),
+          )
+        let assert Ok(registry) =
+          create_config()
+          |> register(reference(), check_exact)
+          |> validate_config
+        // Act
+        let actual = #(
+          evaluate(registry, reference(), original, current(), original),
+          evaluate(registry, reference(), inserted, current(), original),
+          evaluate(registry, reference(), rerouted, current(), original),
+          evaluate(
+            registry,
+            reference(),
+            original,
+            AuthorityVersion(nil),
+            original,
+          ),
+        )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok(ReviewSatisfied(ReviewEvidenceRef(max))),
+          Ok(ReviewPending),
+          Ok(ReviewPending),
+          Error(problem(DecisionChanged)),
+        ))
+        |> or_fail_with(
+          "Expected current authority and a matching decision and revision",
+        )
+      },
+    ),
     it("return attributable evidence for the exact policy", fn() {
       // Arrange
       let request = context()
@@ -356,4 +402,11 @@ fn policies() -> Registry(Facts) {
 fn check(request: ReviewContext, facts: Facts) -> Answer {
   let assert True = request == facts.0
   facts.1
+}
+
+fn check_exact(request: ReviewContext, approved: ReviewContext) -> Answer {
+  case request == approved {
+    True -> Ok(ReviewSatisfied(ReviewEvidenceRef(max)))
+    False -> Ok(ReviewPending)
+  }
 }
