@@ -66,7 +66,9 @@ import dream_agent/turn.{
 }
 import dream_errors.{type Error}
 import dream_uuid.{to_string as uuid_to_string}
-import gleam/dict.{type Dict, delete, fold, from_list, get, size, upsert}
+import gleam/dict.{
+  type Dict, delete, fold, from_list, get, map_values, size, upsert,
+}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{
   type DecodeError, type Decoder, run as decode_result,
@@ -84,6 +86,15 @@ import gleam/set.{type Set, contains, insert, new}
 import gleam/time/calendar.{utc_offset}
 import gleam/time/duration.{type Duration, to_seconds_and_nanoseconds}
 import gleam/time/timestamp.{type Timestamp, to_rfc3339}
+
+/// The binding and codecs keep the original output type until projection.
+/// Each helper may return a different type in the same script.
+pub opaque type ScriptHelper(services) {
+  ScriptHelper(
+    resolve: fn(Registry(services)) -> Result(Pin, Error(AgentError)),
+    read: fn(StoredOutput) -> Result(String, Error(AgentError)),
+  )
+}
 
 /// One registered child at its original position in a script call.
 pub type ScriptAssignment {
@@ -108,15 +119,34 @@ pub type ScriptJournal(services) {
   ScriptJournal(
     steps: StepJournal,
     registry: Registry(services),
-    helpers: Dict(
-      String,
-      #(AgentBinding(services, String, String), Definition(String, String)),
-    ),
+    helpers: Dict(String, ScriptHelper(services)),
     start: fn(
       Parent,
       StepKey,
       ScriptDispatch,
-      fn(Result(List(String), Nil)) -> Nil,
+      fn(Result(List(StoredOutput), Nil)) -> Nil,
+    ) -> Result(Pid, Nil),
+  )
+}
+
+// Check the immutable registry outside Lua. Retain only the declared
+// helpers and their output readers in the heap-limited worker.
+type ScriptTarget {
+  ScriptTarget(
+    pin: Result(Pin, Error(AgentError)),
+    read: fn(StoredOutput) -> Result(String, Error(AgentError)),
+  )
+}
+
+type ScriptHost {
+  ScriptHost(
+    steps: StepJournal,
+    helpers: Dict(String, ScriptTarget),
+    start: fn(
+      Parent,
+      StepKey,
+      ScriptDispatch,
+      fn(Result(List(StoredOutput), Nil)) -> Nil,
     ) -> Result(Pid, Nil),
   )
 }
@@ -153,7 +183,7 @@ pub type ScriptFact {
   /// A note already appended.
   ScriptLog(text: String)
   /// A completed child or group, with every output in argument order.
-  ScriptChildren(dispatch: ScriptDispatch, outputs: List(String))
+  ScriptChildren(dispatch: ScriptDispatch, outputs: List(StoredOutput))
 }
 
 type ScriptMailbox
@@ -2588,6 +2618,38 @@ pub fn run_script(
   )
 }
 
+/// Bind an allowed helper by value. The registry must match its exact
+/// reference, version and codecs. Present only a successfully decoded value.
+///
+/// ### Bind a typed helper <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/script_helper.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/agent.{type AgentBinding}
+/// import dream_agent/config.{type Definition}
+/// import dream_agent/workflow.{type ScriptHelper, create_script_helper}
+/// import gleam/int.{to_string}
+///
+/// pub fn count_helper(
+///   agent: AgentBinding(services, String, Int),
+///   definition: Definition(String, Int),
+/// ) -> ScriptHelper(services) {
+///   create_script_helper(agent, definition:, present: to_string)
+/// }
+/// ```
+pub fn create_script_helper(
+  agent: AgentBinding(services, String, output),
+  definition definition: Definition(String, output),
+  present present: fn(output) -> String,
+) -> ScriptHelper(services) {
+  let target = Target(agent, definition)
+  ScriptHelper(require_target(target, _), get_script_text(
+    _,
+    agent,
+    definition,
+    present,
+  ))
+}
+
 /// Run a script under a stable key. Journal each call at its one-based
 /// position. Resolve the whole group before submitting any child.
 /// Journal time as a timestamp and give Lua its UTC RFC 3339 text.
@@ -2626,6 +2688,7 @@ pub fn run_script_with_journal(
   decoder decoder: Decoder(value),
   evidence evidence: Option(fn(Pid) -> ScriptTermination),
 ) -> Result(value, Error(AgentError)) {
+  let journal = create_script_host(journal)
   let host = fn(position, request, reply) {
     run_script_position(key, position, request, reply, journal)
   }
@@ -2683,6 +2746,7 @@ pub fn run_script_replay(
   decoder decoder: Decoder(value),
   evidence evidence: Option(fn(Pid) -> ScriptTermination),
 ) -> Result(value, Error(AgentError)) {
+  let journal = create_script_host(journal)
   let step = get_script_pin(key, journal)
   use history <- try(load(journal.steps.parent, step))
   use Nil <- try(require_observation(
@@ -2705,6 +2769,62 @@ pub fn run_script_replay(
   result
 }
 
+fn get_script_text(stored, agent, definition, present) {
+  use value <- try(deserialize_output(stored, agent, definition:))
+  Ok(present(value))
+}
+
+fn route_script_results(dispatch, helpers, reply, results) {
+  reply(get_script_results(get_script_assignments(dispatch), helpers, results))
+}
+
+fn get_script_results(children, helpers, results) {
+  use bodies <- try(results |> map_error(script_job_failure))
+  use pairs <- try(
+    strict_zip(children, bodies) |> map_error(script_job_failure),
+  )
+  try_map(pairs, get_script_output(_, helpers))
+}
+
+fn script_job_failure(_reason: Nil) {
+  script_failure(ScriptHostFailed)
+}
+
+fn get_script_assignments(dispatch) {
+  case dispatch {
+    AssignOne(child) -> [child]
+    AssignGroup(children) -> children
+  }
+}
+
+fn create_script_host(journal: ScriptJournal(services)) {
+  let helpers =
+    map_values(journal.helpers, fn(_, helper) {
+      create_script_target(helper, journal.registry)
+    })
+  ScriptHost(journal.steps, helpers, journal.start)
+}
+
+fn create_script_target(helper: ScriptHelper(services), registry) {
+  ScriptTarget(helper.resolve(registry), helper.read)
+}
+
+fn get_script_output(
+  pair: #(ScriptAssignment, StoredOutput),
+  helpers: Dict(String, ScriptTarget),
+) {
+  let #(child, body) = pair
+  use helper <- try(get(helpers, child.alias) |> map_error(script_job_failure))
+  helper.read(body)
+}
+
+fn get_saved_outputs(children, helpers, values) {
+  case get_script_results(children, helpers, Ok(values)) {
+    Ok(outputs) -> Ok(ScriptOutputs(outputs))
+    Error(reason) -> Ok(JournalProblem(reason))
+  }
+}
+
 @external(erlang, "dream_agent_script_ffi", "count_calls")
 fn count_script_calls() -> Int
 
@@ -2716,7 +2836,7 @@ fn validate_script_return(data, expected, decoder) {
   }
 }
 
-fn get_script_pin(key: String, journal: ScriptJournal(services)) {
+fn get_script_pin(key: String, journal: ScriptHost) {
   let run = journal.steps.parent.run
   StepKey(run.organization, run.id, run.pin, key)
 }
@@ -2792,7 +2912,7 @@ fn get_script_answer(request, fact, position, journal) {
 fn get_script_children(items, saved, values, position, journal) {
   let children = try_map(items, get_script_target(_, journal))
   case #(children, length(values)) == #(Ok(saved), length(saved)) {
-    True -> Ok(ScriptOutputs(values))
+    True -> get_saved_outputs(saved, journal.helpers, values)
     False -> Error(ScriptDiverged(position))
   }
 }
@@ -2800,7 +2920,7 @@ fn get_script_children(items, saved, values, position, journal) {
 @external(erlang, "dream_agent_script_ffi", "reply")
 fn route_script_reply(
   mailbox: ScriptMailbox,
-  value: Result(List(String), Nil),
+  value: Result(List(String), Error(AgentError)),
 ) -> Nil
 
 fn script_failure(problem: ScriptError) {
@@ -2815,8 +2935,8 @@ fn run_script_position(key, position, request, mailbox, journal) {
 fn run_script_call(
   key: String,
   request: ScriptRequest,
-  reply: fn(Result(List(String), Nil)) -> Nil,
-  journal: ScriptJournal(services),
+  reply: fn(Result(List(String), Error(AgentError))) -> Nil,
+  journal: ScriptHost,
 ) -> Result(ScriptReply, ScriptError) {
   case request {
     ScriptTime -> load_script_time(key, journal.steps)
@@ -2836,16 +2956,13 @@ fn start_script_group(key, pairs, reply, journal) {
   start_script_job(key, AssignGroup(group), reply, journal)
 }
 
-fn get_script_target(
-  pair: #(String, String),
-  journal: ScriptJournal(services),
-) {
+fn get_script_target(pair: #(String, String), journal: ScriptHost) {
   let #(alias, message) = pair
   use helper <- try(
     get(journal.helpers, alias) |> map_error(fn(_) { AgentNotAllowed(alias) }),
   )
   use pin <- try(
-    require_target(create_target(helper), journal.registry)
+    helper.pin
     |> map_error(fn(_) { AgentNotAllowed(alias) }),
   )
   Ok(ScriptAssignment(alias, pin, message))
@@ -2854,13 +2971,16 @@ fn get_script_target(
 fn start_script_job(
   key: String,
   dispatch: ScriptDispatch,
-  reply: fn(Result(List(String), Nil)) -> Nil,
-  journal: ScriptJournal(services),
+  reply: fn(Result(List(String), Error(AgentError))) -> Nil,
+  journal: ScriptHost,
 ) {
   let parent = journal.steps.parent
   let run = parent.run
   let step = StepKey(run.organization, run.id, run.pin, key)
-  case journal.start(parent, step, dispatch, reply) {
+  let receive_results = fn(results) {
+    route_script_results(dispatch, journal.helpers, reply, results)
+  }
+  case journal.start(parent, step, dispatch, receive_results) {
     Ok(job) -> Ok(ScriptJob(job))
     Error(Nil) -> Error(ScriptHostFailed)
   }

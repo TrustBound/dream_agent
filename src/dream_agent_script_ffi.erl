@@ -112,6 +112,7 @@ dispatch({Host,Bytes},Request) ->
         {ok,{script_job,Job}} when Job =/= Owner ->
             case luerl_sandbox:await_reply(Job,Ref) of
                 {ok,{ok,Outputs}} -> outputs(Request,Outputs,Bytes);
+                {ok,{error,Reason}} -> error({journal,Reason});
                 _ -> error({host,script_host_failed})
             end;
         {error,Problem} -> error({host,Problem});
@@ -119,9 +120,8 @@ dispatch({Host,Bytes},Request) ->
     end.
 
 outputs({script_single,_},[One],Bytes) -> [checked(One,Bytes)];
-outputs({script_group,Specs},Values,Bytes) when length(Specs) =:= length(Values) ->
-    [[checked(V,Bytes) || V <- Values]];
-outputs(_,_,_) -> error({host,script_host_failed}).
+outputs({script_group,_},Values,Bytes) ->
+    [[checked(V,Bytes) || V <- Values]].
 
 checked(Value,Bytes) when byte_size(Value) =< Bytes -> Value;
 checked(_,_) -> error(string_too_long).

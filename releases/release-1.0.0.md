@@ -192,6 +192,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Bind typed script helpers and validate stored reports before presenting their results to Lua.
+
 - Resume Lua workflows from their authorized, versioned call history.
 
 - Journal Lua assignments, parallel groups, clock reads and notes under a stable script key.
