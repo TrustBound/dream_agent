@@ -23,8 +23,9 @@ import dream_agent/execution.{
 }
 import dream_agent/failure.{
   type WorkflowFailure, ExpectedRouteChoices, InvalidReviewCount,
-  InvalidSuccessCount, MissingExecution, WorkflowChanged, WorkflowIncomplete,
-  WorkflowResultMissing, WorkflowUnavailable,
+  InvalidScriptDuration, InvalidScriptHeap, InvalidScriptWork,
+  InvalidSuccessCount, InvalidWorkInterval, MissingExecution, WorkflowChanged,
+  WorkflowIncomplete, WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/goal.{Assessment, EvidenceRef, NotAssessed}
 import dream_agent/guardrail.{Trip, input_guardrail, output_guardrail}
@@ -79,11 +80,11 @@ import dream_agent/workflow.{
   SendFeedback, Single, Snapshot, Stage, Started, StepDone, StepJournal, StepKey,
   StepPaused, StepPlan, StepSnapshot, StopReview, TimerDue, TimerElapsed,
   ToolAction, ToolEntry, Unstarted, Voters, Workflow, Writer,
-  create_revision_stage, invocation_to_key, run_review_step, run_revision_stage,
-  run_step, run_workflow, workflow,
+  create_revision_stage, create_script_budget, invocation_to_key,
+  run_review_step, run_revision_stage, run_step, run_workflow, workflow,
 }
 import dream_errors.{type Error, Invalid}
-import dream_test/matchers.{be_equal, or_fail_with, should}
+import dream_test/matchers.{be_equal, be_true, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{
@@ -100,9 +101,9 @@ import gleam/json.{
 }
 import gleam/list.{each, index_map, reverse, try_fold}
 import gleam/option.{None, Some}
-import gleam/result.{try}
+import gleam/result.{is_ok, try}
 import gleam/string.{join}
-import gleam/time/duration.{seconds}
+import gleam/time/duration.{milliseconds, nanoseconds, seconds}
 import gleam/time/timestamp.{from_unix_seconds}
 import snippets/adapter.{adapter}
 import snippets/advance_publication.{advance_publication}
@@ -166,6 +167,302 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it("reject zero script duration before execution", fn() {
+      // Arrange
+      let value = milliseconds(0)
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: value,
+          interval: milliseconds(1),
+          reductions: 1,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Script duration must be 1 to 4294967295 whole milliseconds",
+          AgentError(None, None, ConfigInvalid(InvalidScriptDuration(value))),
+        )),
+      )
+      |> or_fail_with("Expected a configuration error for zero script duration")
+    }),
+    it("reject negative script duration before execution", fn() {
+      // Arrange
+      let value = nanoseconds(-1)
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: value,
+          interval: milliseconds(1),
+          reductions: 1,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Script duration must be 1 to 4294967295 whole milliseconds",
+          AgentError(None, None, ConfigInvalid(InvalidScriptDuration(value))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected a configuration error for negative script duration",
+      )
+    }),
+    it("reject fractional script duration before execution", fn() {
+      // Arrange
+      let value = nanoseconds(1_500_000)
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: value,
+          interval: milliseconds(1),
+          reductions: 1,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Script duration must be 1 to 4294967295 whole milliseconds",
+          AgentError(None, None, ConfigInvalid(InvalidScriptDuration(value))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected a configuration error for fractional script duration",
+      )
+    }),
+    it("reject oversized script duration before execution", fn() {
+      // Arrange
+      let value = milliseconds(4_294_967_296)
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: value,
+          interval: milliseconds(1),
+          reductions: 1,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Script duration must be 1 to 4294967295 whole milliseconds",
+          AgentError(None, None, ConfigInvalid(InvalidScriptDuration(value))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected a configuration error for oversized script duration",
+      )
+    }),
+    it("reject zero script interval before execution", fn() {
+      // Arrange
+      let value = milliseconds(0)
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: milliseconds(1),
+          interval: value,
+          reductions: 1,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Work interval must be 1 to 4294967295 whole milliseconds",
+          AgentError(None, None, ConfigInvalid(InvalidWorkInterval(value))),
+        )),
+      )
+      |> or_fail_with("Expected a configuration error for zero script interval")
+    }),
+    it("reject negative script interval before execution", fn() {
+      // Arrange
+      let value = nanoseconds(-1)
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: milliseconds(1),
+          interval: value,
+          reductions: 1,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Work interval must be 1 to 4294967295 whole milliseconds",
+          AgentError(None, None, ConfigInvalid(InvalidWorkInterval(value))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected a configuration error for negative script interval",
+      )
+    }),
+    it("reject fractional script interval before execution", fn() {
+      // Arrange
+      let value = nanoseconds(1_500_000)
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: milliseconds(1),
+          interval: value,
+          reductions: 1,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Work interval must be 1 to 4294967295 whole milliseconds",
+          AgentError(None, None, ConfigInvalid(InvalidWorkInterval(value))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected a configuration error for fractional script interval",
+      )
+    }),
+    it("reject oversized script interval before execution", fn() {
+      // Arrange
+      let value = milliseconds(4_294_967_296)
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: milliseconds(1),
+          interval: value,
+          reductions: 1,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Work interval must be 1 to 4294967295 whole milliseconds",
+          AgentError(None, None, ConfigInvalid(InvalidWorkInterval(value))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected a configuration error for oversized script interval",
+      )
+    }),
+    it("reject zero script reductions before execution", fn() {
+      // Arrange
+      let value = 0
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: milliseconds(1),
+          interval: milliseconds(1),
+          reductions: value,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Script work budget must be positive",
+          AgentError(None, None, ConfigInvalid(InvalidScriptWork(value))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected a configuration error for zero script reductions",
+      )
+    }),
+    it("reject negative script reductions before execution", fn() {
+      // Arrange
+      let value = -1
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: milliseconds(1),
+          interval: milliseconds(1),
+          reductions: value,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Script work budget must be positive",
+          AgentError(None, None, ConfigInvalid(InvalidScriptWork(value))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected a configuration error for negative script reductions",
+      )
+    }),
+    it("reject a disabled heap before starting a script", fn() {
+      // Arrange
+      let duration = milliseconds(1)
+      // Act
+      let actual =
+        create_script_budget(
+          duration:,
+          reductions: 1,
+          interval: duration,
+          heap_words: 0,
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Script heap is below the VM minimum",
+          AgentError(None, None, ConfigInvalid(InvalidScriptHeap(0))),
+        )),
+      )
+      |> or_fail_with("Expected an invalid script heap")
+    }),
+    it("accept the maximum script active time", fn() {
+      // Arrange
+      let duration = milliseconds(4_294_967_295)
+      let interval = milliseconds(1)
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: duration,
+          reductions: 1,
+          interval: interval,
+        )
+      // Assert
+      actual
+      |> is_ok
+      |> should
+      |> be_true
+      |> or_fail_with("Expected an exact boundary for active time")
+    }),
+    it("accept the maximum script sampling interval", fn() {
+      // Arrange
+      let duration = milliseconds(1)
+      let interval = milliseconds(4_294_967_295)
+      // Act
+      let actual =
+        create_script_budget(
+          heap_words: 100_000,
+          duration: duration,
+          reductions: 1,
+          interval: interval,
+        )
+      // Assert
+      actual
+      |> is_ok
+      |> should
+      |> be_true
+      |> or_fail_with("Expected an exact boundary for sampling interval")
+    }),
     it(
       "open the exact rejected history for the configured reviewer and recover its pending decision",
       fn() {

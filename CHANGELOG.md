@@ -12,6 +12,8 @@
 
 ### Added
 
+- Validate explicit Lua durations and work budgets before starting scripts.
+
 - Verify the pinned TrustBound Luerl workflow sandbox in package CI.
 
 - Exercise role and case review under competing cancellation, duplicate submission and recovery.

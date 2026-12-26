@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Check the active script clock and sampling interval without rounding either duration.
+
 - Test isolated script state, approved host calls and the string control through the fork’s public runner.
 
 - Verify the original review and evidence survive a worker change under both review paths.

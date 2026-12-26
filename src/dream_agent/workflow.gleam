@@ -23,7 +23,8 @@ import dream_agent/error.{
 import dream_agent/execution.{type InputKey, type Run, InputKey, InputSource}
 import dream_agent/failure.{
   type WorkflowFailure, ExpectedRouteChoices, InvalidReviewCount,
-  InvalidSuccessCount, WorkflowChanged, WorkflowIncomplete,
+  InvalidScriptDuration, InvalidScriptHeap, InvalidScriptWork,
+  InvalidSuccessCount, InvalidWorkInterval, WorkflowChanged, WorkflowIncomplete,
   WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/guardrail.{InputText, OutputText}
@@ -71,8 +72,20 @@ import gleam/list.{
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map_error, try}
 import gleam/set.{type Set, contains, insert, new}
-import gleam/time/duration.{type Duration}
+import gleam/time/duration.{type Duration, to_seconds_and_nanoseconds}
 import gleam/time/timestamp.{type Timestamp}
+
+/// The active execution clock and sampled computation budget for Lua.
+/// Heap space is measured in VM words for this worker.
+pub opaque type ScriptBudget {
+  /// Checked integer values for the interpreter.
+  ScriptBudget(
+    milliseconds: Int,
+    reductions: Int,
+    interval: Int,
+    heap_words: Int,
+  )
+}
 
 type StageBranch(input, output) {
   StageBranch(target: StageTarget, definition: Definition(input, output))
@@ -2380,6 +2393,94 @@ pub fn run_revision_step(
   use report <- try(run_single_branch(flow, plan, target))
   use draft <- try(report.result)
   Ok(Revision(Writer(..receipt.writer, run: report.child), draft))
+}
+
+/// Validate active time, VM work and the interval between work checks.
+/// Both durations must be positive exact millisecond waits supported by
+/// Erlang. Replies and the deadline can interrupt the wait between checks.
+/// A script may consume extra reductions before the next sample.
+///
+/// ### Check a script budget <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/script_budget.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{type ScriptBudget, create_script_budget}
+/// import dream_errors.{type Error}
+/// import gleam/time/duration.{type Duration}
+///
+/// pub fn prepare_script(
+///   active: Duration,
+///   work: Int,
+///   sample: Duration,
+///   heap: Int,
+/// ) -> Result(ScriptBudget, Error(AgentError)) {
+///   create_script_budget(
+///     duration: active,
+///     reductions: work,
+///     interval: sample,
+///     heap_words: heap,
+///   )
+/// }
+/// ```
+pub fn create_script_budget(
+  duration duration: Duration,
+  reductions reductions: Int,
+  interval interval: Duration,
+  heap_words heap_words: Int,
+) -> Result(ScriptBudget, Error(AgentError)) {
+  use active <- try(validate_script_duration(duration))
+  use work <- try(validate_script_work(reductions))
+  use sample <- try(validate_work_interval(interval))
+  use heap <- try(validate_script_heap(heap_words))
+  Ok(ScriptBudget(active, work, sample, heap))
+}
+
+// Erlang receive accepts unsigned 32-bit millisecond waits.
+const maximum_wait = 4_294_967_295
+
+fn validate_script_duration(duration: Duration) {
+  case get_exact_wait(duration) {
+    Some(value) -> Ok(value)
+    None -> Error(create_error(ConfigInvalid(InvalidScriptDuration(duration))))
+  }
+}
+
+fn validate_work_interval(interval: Duration) {
+  case get_exact_wait(interval) {
+    Some(value) -> Ok(value)
+    None -> Error(create_error(ConfigInvalid(InvalidWorkInterval(interval))))
+  }
+}
+
+fn get_exact_wait(duration: Duration) -> Option(Int) {
+  let #(seconds, nanos) = to_seconds_and_nanoseconds(duration)
+  let total = seconds * 1_000_000_000 + nanos
+  let milliseconds = total / 1_000_000
+  validate_wait(milliseconds, total % 1_000_000)
+}
+
+fn validate_wait(milliseconds: Int, remainder: Int) {
+  case remainder {
+    0 if milliseconds > 0 && milliseconds <= maximum_wait -> Some(milliseconds)
+    _ -> None
+  }
+}
+
+@external(erlang, "dream_agent_script_ffi", "get_minimum_heap")
+fn get_minimum_heap() -> Int
+
+fn validate_script_heap(words: Int) {
+  case words >= get_minimum_heap() {
+    True -> Ok(words)
+    False -> Error(create_error(ConfigInvalid(InvalidScriptHeap(words))))
+  }
+}
+
+fn validate_script_work(reductions: Int) {
+  case reductions > 0 {
+    True -> Ok(reductions)
+    False -> Error(create_error(ConfigInvalid(InvalidScriptWork(reductions))))
+  }
 }
 
 fn apply_stage_join(
