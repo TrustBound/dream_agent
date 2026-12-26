@@ -22,7 +22,7 @@ import dream_agent/failure.{
   InvalidRecentCount, InvalidRegistryShutdown, InvalidRemoteValue,
   InvalidRequest, InvalidResourceLocation, InvalidRestartCount,
   InvalidRestartPeriod, InvalidReviewCount, InvalidScriptDuration,
-  InvalidScriptHeap, InvalidScriptWork, InvalidSuccessCount,
+  InvalidScriptHeap, InvalidScriptWork, InvalidStringBudget, InvalidSuccessCount,
   InvalidTokenMeasurement, InvalidTokenResponse, InvalidTokenThreshold,
   InvalidTreeDepth, InvalidWarmDuration, InvalidWorkInterval,
   MissingBrowserState, MissingExecution, MissingFrontmatter, MissingRemoteReply,
@@ -34,12 +34,12 @@ import dream_agent/failure.{
   RemoteRestrictionsChanged, RemoteScopeChanged, RemoteSetupFailed,
   RepeatedAuthorizationParameter, RepeatedChallengeParameter, RepeatedMember,
   ResourceDiscoveryCrashed, ReusedRequest, SandboxInterrupted, SandboxMismatch,
-  ScheduleInvalid, SchedulePrecisionLoss, ScriptExhausted, ScriptStopped,
-  ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed, StateMismatch,
-  TaskBindingChanged, TaskChanged, TaskUnavailable, TaskUnsupported,
-  TimestampInUse, ToolListChanged, UnclosedFrontmatter, UnexpectedRemoteReply,
-  UnexpectedRequest, UnfinishedLine, UnknownSchedule, UnmatchedResponse,
-  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
+  ScheduleInvalid, SchedulePrecisionLoss, ScriptExhausted, ScriptFailed,
+  ScriptStopped, ServerDiscoveryCrashed, SourceNotRead, StateConsumptionCrashed,
+  StateMismatch, TaskBindingChanged, TaskChanged, TaskUnavailable,
+  TaskUnsupported, TimestampInUse, ToolListChanged, UnclosedFrontmatter,
+  UnexpectedRemoteReply, UnexpectedRequest, UnfinishedLine, UnknownSchedule,
+  UnmatchedResponse, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
   WorkflowUnavailable, WrongResponse,
 }
 import dream_agent/identity.{type RunId}
@@ -240,6 +240,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
     | McpFailed(_, InvalidPacket(_)) -> Invalid("Invalid MCP message", error)
     McpFailed(_, RemoteFailure(..)) ->
       Failed("MCP server returned an error", error)
+    WorkflowFailed(ScriptFailed(_)) -> Failed("Workflow script failed", error)
     WorkflowFailed(WorkflowChanged(_)) ->
       Conflict("Workflow step changed", error)
     WorkflowFailed(WorkflowIncomplete(_)) ->
@@ -269,6 +270,8 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Invalid("Invalid runtime restart period", error)
     ConfigInvalid(InvalidPublicationWindow(_)) ->
       Invalid("Publication window must be positive", error)
+    ConfigInvalid(InvalidStringBudget(_)) ->
+      Invalid("String budget must be positive", error)
     ConfigInvalid(InvalidScriptHeap(_)) ->
       Invalid("Script heap is below the VM minimum", error)
     ConfigInvalid(InvalidScriptDuration(_)) ->

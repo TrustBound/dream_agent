@@ -158,8 +158,34 @@ pub type McpFailure {
   )
 }
 
+/// A script stop without source text, interpreter state or private diagnostics.
+pub type ScriptError {
+  /// The active script clock expired.
+  TimeLimit(milliseconds: Int)
+  /// The VM sampled this much work at the stop.
+  ReductionLimit(reductions: Int)
+  /// A trusted observer confirmed a worker heap stop.
+  HeapLimit(words: Int)
+  /// A checked string operation exceeded its byte allowance.
+  StringTooLong(bytes: Int)
+  /// The Lua source could not be parsed.
+  InvalidLua
+  /// The script raised a Lua error.
+  LuaError
+  /// The complete returned values did not satisfy the supplied decoder.
+  InvalidScriptResult
+  /// An independent record confirms cancellation.
+  ScriptCancelled
+  /// A kill signal did not reveal its cause.
+  WorkerKilled
+  /// The optional interpreter could not complete the operation.
+  InterpreterFailed
+}
+
 /// Workflow journal faults. A child's own error remains separate.
 pub type WorkflowFailure {
+  /// The sandbox stopped before delivering an accepted value.
+  ScriptFailed(problem: ScriptError)
   /// The recorded request, child or result no longer fits the invocation.
   WorkflowChanged(key: String)
   /// The scheduler returned before all admitted results were available.
@@ -212,6 +238,8 @@ pub type ConfigFault {
   InvalidRegistryShutdown(value: Int)
   /// The Lua worker needs a heap supported by this VM.
   InvalidScriptHeap(words: Int)
+  /// Checked string construction requires a positive byte count.
+  InvalidStringBudget(bytes: Int)
   /// Active script time must fit a positive Erlang receive timeout.
   InvalidScriptDuration(duration: Duration)
   /// A work check must fit a positive Erlang receive timeout.

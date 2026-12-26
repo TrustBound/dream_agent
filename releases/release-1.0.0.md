@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Run the optional Lua interpreter with monitored cleanup and typed results.
+
 - Verify oversized format fields report the configured string error under the worker heap fixture.
 
 - Check the active script clock and sampling interval without rounding either duration.

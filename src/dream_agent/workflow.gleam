@@ -22,9 +22,10 @@ import dream_agent/error.{
 }
 import dream_agent/execution.{type InputKey, type Run, InputKey, InputSource}
 import dream_agent/failure.{
-  type WorkflowFailure, ExpectedRouteChoices, InvalidReviewCount,
-  InvalidScriptDuration, InvalidScriptHeap, InvalidScriptWork,
-  InvalidSuccessCount, InvalidWorkInterval, WorkflowChanged, WorkflowIncomplete,
+  type ScriptError, type WorkflowFailure, ExpectedRouteChoices,
+  InvalidReviewCount, InvalidScriptDuration, InvalidScriptHeap,
+  InvalidScriptWork, InvalidStringBudget, InvalidSuccessCount,
+  InvalidWorkInterval, ScriptFailed, WorkflowChanged, WorkflowIncomplete,
   WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/guardrail.{InputText, OutputText}
@@ -63,6 +64,11 @@ import dream_agent/turn.{
 import dream_errors.{type Error}
 import dream_uuid.{to_string as uuid_to_string}
 import gleam/dict.{type Dict, delete, fold, from_list, get, size, upsert}
+import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode.{
+  type DecodeError, type Decoder, run as decode_result,
+}
+import gleam/erlang/process.{type Pid}
 import gleam/int.{to_string as int_to_string}
 import gleam/json.{type Json, int, null, preprocessed_array, string, to_string}
 import gleam/list.{
@@ -75,6 +81,16 @@ import gleam/set.{type Set, contains, insert, new}
 import gleam/time/duration.{type Duration, to_seconds_and_nanoseconds}
 import gleam/time/timestamp.{type Timestamp}
 
+/// Trusted evidence for one exact worker. A missing record proves no cause.
+pub type ScriptTermination {
+  /// A matching heap enforcement record exists.
+  ConfirmedHeapStop
+  /// A matching cancellation record exists.
+  ConfirmedCancellation
+  /// No conclusive record exists.
+  Unconfirmed
+}
+
 /// The active execution clock and sampled computation budget for Lua.
 /// Heap space is measured in VM words for this worker.
 pub opaque type ScriptBudget {
@@ -84,6 +100,7 @@ pub opaque type ScriptBudget {
     reductions: Int,
     interval: Int,
     heap_words: Int,
+    string_bytes: Int,
   )
 }
 
@@ -2413,12 +2430,14 @@ pub fn run_revision_step(
 ///   work: Int,
 ///   sample: Duration,
 ///   heap: Int,
+///   bytes: Int,
 /// ) -> Result(ScriptBudget, Error(AgentError)) {
 ///   create_script_budget(
 ///     duration: active,
 ///     reductions: work,
 ///     interval: sample,
 ///     heap_words: heap,
+///     string_bytes: bytes,
 ///   )
 /// }
 /// ```
@@ -2427,16 +2446,65 @@ pub fn create_script_budget(
   reductions reductions: Int,
   interval interval: Duration,
   heap_words heap_words: Int,
+  string_bytes string_bytes: Int,
 ) -> Result(ScriptBudget, Error(AgentError)) {
   use active <- try(validate_script_duration(duration))
   use work <- try(validate_script_work(reductions))
   use sample <- try(validate_work_interval(interval))
   use heap <- try(validate_script_heap(heap_words))
-  Ok(ScriptBudget(active, work, sample, heap))
+  use bytes <- try(validate_string_budget(string_bytes))
+  Ok(ScriptBudget(active, work, sample, heap, bytes))
+}
+
+/// Execute under the calling task with a fresh workflow state. The optional
+/// interpreter runs the decoder against the full list of Lua return values.
+/// Only consult evidence after a killed exit. Correlate the exact worker PID.
+///
+/// ### Decode the Lua return list <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/script_result.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{type ScriptBudget, run_script}
+/// import dream_errors.{type Error}
+/// import gleam/dynamic/decode.{int, list}
+/// import gleam/option.{None}
+///
+/// pub fn read_values(
+///   source: String,
+///   budget: ScriptBudget,
+/// ) -> Result(List(Int), Error(AgentError)) {
+///   run_script(source, budget:, decoder: list(int), evidence: None)
+/// }
+/// ```
+pub fn run_script(
+  source: String,
+  budget budget: ScriptBudget,
+  decoder decoder: Decoder(value),
+  evidence evidence: Option(fn(Pid) -> ScriptTermination),
+) -> Result(value, Error(AgentError)) {
+  run_script_worker(source, budget, decode_result(_, decoder), evidence)
+  |> map_error(fn(problem) {
+    create_error(WorkflowFailed(ScriptFailed(problem)))
+  })
 }
 
 // Erlang receive accepts unsigned 32-bit millisecond waits.
 const maximum_wait = 4_294_967_295
+
+@external(erlang, "dream_agent_script_ffi", "execute")
+fn run_script_worker(
+  source: String,
+  budget: ScriptBudget,
+  decoder: fn(Dynamic) -> Result(value, List(DecodeError)),
+  evidence: Option(fn(Pid) -> ScriptTermination),
+) -> Result(value, ScriptError)
+
+fn validate_string_budget(bytes: Int) {
+  case bytes > 0 {
+    True -> Ok(bytes)
+    False -> Error(create_error(ConfigInvalid(InvalidStringBudget(bytes))))
+  }
+}
 
 fn validate_script_duration(duration: Duration) {
   case get_exact_wait(duration) {

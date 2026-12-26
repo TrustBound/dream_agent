@@ -8,11 +8,13 @@ pub fn prepare_script(
   work: Int,
   sample: Duration,
   heap: Int,
+  bytes: Int,
 ) -> Result(ScriptBudget, Error(AgentError)) {
   create_script_budget(
     duration: active,
     reductions: work,
     interval: sample,
     heap_words: heap,
+    string_bytes: bytes,
   )
 }
