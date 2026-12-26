@@ -8979,3 +8979,27 @@ fn body(passage: Passage) -> String {
   passage.text
 }
 ```
+
+## Scope process-local memory to a run
+
+Select `RunMemory` from the current trusted step key each time the harness binds the store. Use the same collection across stages. The local store isolates runs before any search, source callback or removal, even for the same person and the same source. Each tool factory receives the run identity. Existing collection-wide stores see only their own rows. The local store is volatile. Durable adapters need the same organization and run scope in all database operations.
+
+### Bind memory for the active run <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/run_store.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/identity.{type RunId}
+import dream_agent/memory.{type Store}
+import dream_agent/store/in_memory.{type Collection, RunMemory, create_run_store}
+import dream_agent/tool.{type Tool}
+import dream_agent/workflow.{type StepKey}
+
+pub fn stage_store(
+  collection: Collection(item),
+  key: StepKey,
+  writer: AudienceAccess,
+  tools: fn(RunId) -> List(Tool(services)),
+) -> Store(services, item) {
+  create_run_store(RunMemory(collection, key.run), writer:, tools:)
+}
+```
