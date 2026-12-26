@@ -12,6 +12,8 @@
 
 ### Added
 
+- Resume Lua workflows from their authorized, versioned call history.
+
 - Journal Lua assignments, parallel groups, clock reads and notes under a stable script key.
 
 - Run Lua with a checked decoder, explicit string and heap protection and correlated termination evidence.
