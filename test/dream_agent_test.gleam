@@ -65,6 +65,7 @@ import dream_agent/openai_state_test
 import dream_agent/openai_stream_test
 import dream_agent/openai_test
 import dream_agent/outcome_test
+import dream_agent/passage_test
 import dream_agent/permission_test
 import dream_agent/preflight_test
 import dream_agent/protection_test
@@ -175,6 +176,7 @@ pub fn main() {
     stdio_test.tests(),
     files_test.tests(),
     memory_test.tests(),
+    passage_test.tests(),
     memory_stage_test.tests(),
     recall_test.tests(),
     message_test.tests(),

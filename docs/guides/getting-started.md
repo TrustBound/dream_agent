@@ -8930,3 +8930,52 @@ pub fn check_folder(
   validate_skill_name(metadata, folder: folder)
 }
 ```
+
+## Split Markdown and retrieve its passages
+
+Use a named application function to split a document and pass its ordered results to the typed memory stage. Each passage carries its original source chain and UTF-8 byte offset. Keep those references when adding the stored item's own provenance. The example starts a passage at a line beginning with a literal `# `, including inside code blocks. Choose an outline-aware predicate when the distinction matters. Bind the chunker, codecs and source policy to the registered version.
+
+### Preserve source positions through ingestion <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/outline.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AgentRef}
+import dream_agent/agent.{type Agent, agent}
+import dream_agent/application.{apply, create_application}
+import dream_agent/config.{type Definition}
+import dream_agent/memory_stage.{type Line, add_memory_stage}
+import dream_agent/passage.{type Markdown, type Passage, split_markdown}
+import gleam/list.{map}
+import gleam/option.{type Option, map as map_option}
+import gleam/string.{join, starts_with}
+
+pub fn by_title(document: Markdown) -> List(Passage) {
+  split_markdown(document, before: title)
+}
+
+pub fn outline(
+  definition: Definition(Markdown, List(Passage)),
+  reference: AgentRef,
+  save: Line(services, List(Passage), List(Passage)),
+) -> Option(Agent(services, Markdown, List(Passage))) {
+  use operation <- map_option(create_application(
+    by_title,
+    definition:,
+    describe: preview,
+  ))
+  agent(name: "outline")
+  |> apply(with: operation, reference:)
+  |> add_memory_stage(save)
+}
+
+fn title(line: String) -> Bool {
+  starts_with(line, "# ")
+}
+
+fn preview(passages: List(Passage)) -> String {
+  join(map(passages, body), "")
+}
+
+fn body(passage: Passage) -> String {
+  passage.text
+}
+```
