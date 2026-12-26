@@ -405,6 +405,7 @@ fn commands(
     starts,
     registry,
     None,
+    None,
     fn(_, _, _) { panic as "Lookup during fresh input" },
     fn(_, _, _) { panic as "Lookup during unkeyed input" },
     fn(_, _, _) { Ok(inherited) },

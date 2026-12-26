@@ -1,18 +1,22 @@
 //// Typed inputs to managed execution. Constructing a command grants no
 //// authority. The runtime must resolve the current binding and check the principal before dispatch.
 
-import dream_access.{type AgentRef, type AuditRecord, type Principal}
-import dream_agent/access.{type Operation, CancelRun, ResumeRun}
+import dream_access.{
+  type AgentRef, type AuditRecord, type Principal, type Rules, Action, Actor,
+  AsItself, AuditRecord, Deny, InvalidScope,
+}
+import dream_agent/access.{type Operation, CancelRun, ResumeRun, Start}
 import dream_agent/action.{type ActionRef}
 import dream_agent/agent.{type AgentBinding, get_agent_ref}
 import dream_agent/authorization.{
-  type ManagedResult, type ManagedStore, AccessDenied, Applied, ManagedStore,
-  ReviewRequired, run_authorized,
+  type ManagedAuthority, type ManagedResult, type ManagedStore, AccessDenied,
+  Applied, Current, Inactive, ManagedStore, ReviewRequired, run_authorized,
 }
 import dream_agent/config.{
   type Controls, type Definition, type Pin, type Registry, type StoredInput,
   StoredOutput, create_controls, deserialize_input, deserialize_output,
-  find_active_pin, find_tools, require_controls, require_definition,
+  find_active_pin, find_sponsor_loader, find_tools, require_controls,
+  require_definition, serialize_delivery,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
@@ -22,6 +26,8 @@ import dream_agent/goal.{type Assessment, type GoalRef}
 import dream_agent/identity.{
   type DefinitionVersion, type RunId, type RunVersion, type SessionId,
 }
+import dream_agent/internal/agent/authority.{type SponsorLoader}
+import dream_agent/internal/provider/problem.{create_error}
 import dream_agent/limit.{
   type Budget, type InheritedBudget, type Limits, type ResolvedControls,
 }
@@ -30,11 +36,12 @@ import dream_agent/outcome.{
   type Driver, type Output, type Reason, type RunStatus, type StepKind,
   Automatic, Cancelled, Completed, ConfigInvalid, DefinitionUnavailable,
   EditDoesNotFit, Finished, HistoryDenied, JsonOutput, Manual, ModelCallStep,
-  OutputPending, Ready, RunChanged, RunFinished, RunNotFound, Running,
-  TextOutput, ToolBindingMismatch, ToolCallStep, UserMessageStep, Waiting,
-  WorkflowStep,
+  OutputPending, Ready, RuleScopeMismatch, RunChanged, RunFinished, RunNotFound,
+  Running, StartRefused, StartReviewRequired, TextOutput, ToolBindingMismatch,
+  ToolCallStep, UserMessageStep, Waiting, WorkflowStep,
 }
 import dream_agent/provider.{type ToolDefinition}
+import dream_agent/schedule.{type Tick}
 import dream_agent/tool.{type Tool, get_definition}
 import dream_agent/topic.{
   type MessageId, type Publication, type Topic, Completion, Named, build_message,
@@ -231,6 +238,45 @@ pub type Submission(services, input, output) {
   )
 }
 
+/// Identify the authenticated trigger independently of the acting agent.
+pub type StartSource {
+  /// Only the submitter's organization supplies scope.
+  SubmittedBy(person: Principal)
+  /// The trusted clock supplies the original occurrence.
+  ScheduledBy(tick: Tick)
+}
+
+/// Current facts from the protected start transaction.
+pub type StartScope(services) {
+  /// Authenticate the submitter or recheck the exact due occurrence under
+  /// lock. Reject a revoked source or a disabled agent before returning.
+  StartScope(source: StartSource, services: services, rules: Rules(Operation))
+}
+
+/// The adapter must retain its locks until the decision and any new work
+/// commit together. Keep audit evidence private to the authorized audience.
+pub type SponsorWriter(store, services, payload, value) {
+  /// Resolve fresh scope, record the checked actor and accept only on allow.
+  SponsorWriter(
+    load: fn(store, Pin, StartSource) ->
+      Result(StartScope(services), Error(AgentError)),
+    record: fn(store, Pin, StartSource, AuditRecord(Operation)) ->
+      Result(Nil, Error(AgentError)),
+    accept: fn(store, Pin, StartSource, payload, AuditRecord(Operation)) ->
+      Result(value, Error(AgentError)),
+  )
+}
+
+type StartAttempt(store, services, payload, value) {
+  StartAttempt(
+    store: store,
+    writer: SponsorWriter(store, services, payload, value),
+    pin: Pin,
+    source: StartSource,
+    payload: payload,
+  )
+}
+
 /// The transactional adapter for a managed harness. Callback arguments
 /// always include the authenticated caller, directly or in the submission.
 pub type RunStore(store, services, input, output) {
@@ -240,6 +286,8 @@ pub type RunStore(store, services, input, output) {
   /// Await observes durable transitions from acceptance, even across hosts.
   /// Recording checks the current audience before it returns stored input.
   /// Receipt checks current access before revealing a prior acceptance.
+  /// Sponsored starts require their own writer. Their submitted principal
+  /// identifies the source, never the authority to use for execution.
   /// Speaker resolves a currently authorized text binding on fresh inputs.
   /// For ActiveSession, accept must verify the active reference, pin, caller
   /// and stored order again under lock before creating work.
@@ -248,6 +296,9 @@ pub type RunStore(store, services, input, output) {
   RunStore(
     store: store,
     registry: Registry(services),
+    sponsored: Option(
+      SponsorWriter(store, services, Submission(services, input, output), Run),
+    ),
     speaker: Option(
       fn(store, SessionId, Principal) ->
         Result(Speaker(services, input, output), Error(AgentError)),
@@ -490,6 +541,57 @@ pub fn save_publication(
         publisher.nanoseconds,
       )
     }
+  }
+}
+
+/// In the clock commit callback, authorize an active subscriber with the
+/// original publication and tick. The writer checks the due occurrence,
+/// audience and source together. A denied schedule starts no run.
+///
+/// ### Start an authorized scheduled subscriber <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/scheduled_start.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/authorization.{type ManagedResult}
+/// import dream_agent/config.{type Pin, type Registry, type StoredInput}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/execution.{type SponsorWriter, start_scheduled_agent}
+/// import dream_agent/schedule.{type Tick}
+/// import dream_agent/topic.{type Publication}
+/// import dream_errors.{type Error}
+///
+/// pub fn start_subscriber(
+///   tick: Tick,
+///   message: Publication,
+///   pin: Pin,
+///   registry: Registry(services),
+///   transaction: store,
+///   writer: SponsorWriter(store, services, StoredInput, value),
+/// ) -> Result(ManagedResult(value), Error(AgentError)) {
+///   start_scheduled_agent(
+///     tick,
+///     message,
+///     to: pin,
+///     using: registry,
+///     transaction: transaction,
+///     writer: writer,
+///   )
+/// }
+/// ```
+pub fn start_scheduled_agent(
+  tick: Tick,
+  publication: Publication,
+  to pin: Pin,
+  using registry: Registry(services),
+  transaction store: store,
+  writer writer: SponsorWriter(store, services, StoredInput, value),
+) -> Result(ManagedResult(value), Error(AgentError)) {
+  use Nil <- try(require_tick_message(tick, publication))
+  use payload <- try(serialize_delivery(publication, to: pin, using: registry))
+  use loader <- try(find_sponsor_loader(pin, registry))
+  let attempt = StartAttempt(store, writer, pin, ScheduledBy(tick), payload)
+  case loader {
+    None -> save_missing_sponsorship(attempt)
+    Some(sponsors) -> run_sponsored_start(attempt, sponsors)
   }
 }
 
@@ -1844,8 +1946,185 @@ fn submit(
       selection.previous,
       request.readers,
     )
-  use accepted <- try(commands.accept(commands.store, submission))
+  use accepted <- try(apply_submission(commands, submission, pin))
   validate_submission(accepted, submission, pin)
+}
+
+fn require_tick_message(
+  tick: Tick,
+  publication: Publication,
+) -> Result(Nil, Error(AgentError)) {
+  case tick.message == publication.id {
+    True -> Ok(Nil)
+    False -> Error(create_error(RuleScopeMismatch))
+  }
+}
+
+fn apply_submission(
+  commands: RunStore(store, services, input, output),
+  submission: Submission(services, input, output),
+  pin: Pin,
+) -> Result(Run, Error(AgentError)) {
+  use loader <- try(find_sponsor_loader(pin, commands.registry))
+  case loader {
+    None -> commands.accept(commands.store, submission)
+    Some(sponsors) ->
+      apply_sponsored_submission(commands, submission, pin, sponsors)
+  }
+}
+
+fn apply_sponsored_submission(
+  commands: RunStore(store, services, input, output),
+  submission: Submission(services, input, output),
+  pin: Pin,
+  sponsors: SponsorLoader(services),
+) -> Result(Run, Error(AgentError)) {
+  case commands.sponsored {
+    None -> Error(create_error(StartRefused("Missing sponsor writer.")))
+    Some(writer) -> {
+      let source = SubmittedBy(submission.command.by)
+      let attempt =
+        StartAttempt(commands.store, writer, pin, source, submission)
+      use decision <- try(run_sponsored_start(attempt, sponsors))
+      require_started_run(decision)
+    }
+  }
+}
+
+fn require_started_run(
+  decision: ManagedResult(Run),
+) -> Result(Run, Error(AgentError)) {
+  case decision {
+    Applied(run) -> Ok(run)
+    AccessDenied(reason) -> Error(create_error(StartRefused(reason)))
+    ReviewRequired(approval) ->
+      Error(create_error(StartReviewRequired(approval)))
+  }
+}
+
+fn run_sponsored_start(
+  attempt: StartAttempt(store, services, payload, value),
+  sponsors: SponsorLoader(services),
+) -> Result(ManagedResult(value), Error(AgentError)) {
+  let writer = attempt.writer
+  use scope <- try(writer.load(attempt.store, attempt.pin, attempt.source))
+  use Nil <- try(validate_start_source(attempt.source, scope.source))
+  let organization = get_start_organization(scope.source)
+  let checked = StartAttempt(..attempt, source: scope.source)
+  case sponsors.load(organization, scope.services) {
+    Error(failure) -> save_sponsor_failure(checked, failure)
+    Ok(people) -> {
+      let authority =
+        create_start_authority(attempt.pin, organization, people, scope.rules)
+      apply_start_authority(checked, authority)
+    }
+  }
+}
+
+fn validate_start_source(
+  expected: StartSource,
+  current: StartSource,
+) -> Result(Nil, Error(AgentError)) {
+  case expected, current {
+    SubmittedBy(person), SubmittedBy(active)
+      if person.id == active.id && person.organization == active.organization
+    -> Ok(Nil)
+    ScheduledBy(tick), ScheduledBy(active) if tick == active -> Ok(Nil)
+    _, _ -> Error(create_error(RuleScopeMismatch))
+  }
+}
+
+fn get_start_organization(source: StartSource) -> String {
+  case source {
+    SubmittedBy(person) -> person.organization
+    ScheduledBy(tick) -> tick.organization
+  }
+}
+
+fn create_start_authority(
+  pin: Pin,
+  organization: String,
+  people: List(Principal),
+  rules: Rules(Operation),
+) -> ManagedAuthority {
+  let actor = Actor(AsItself(pin.agent, organization, people), [])
+  case people {
+    [] -> Inactive(actor, organization, None, "No current sponsors.")
+    _ -> Current(actor, organization, None, rules)
+  }
+}
+
+fn save_missing_sponsorship(
+  attempt: StartAttempt(store, services, payload, value),
+) -> Result(ManagedResult(value), Error(AgentError)) {
+  let organization = get_start_organization(attempt.source)
+  let actor = Actor(AsItself(attempt.pin.agent, organization, []), [])
+  apply_start_authority(
+    attempt,
+    Inactive(
+      actor,
+      organization,
+      None,
+      "A schedule requires an agent acting as itself.",
+    ),
+  )
+}
+
+fn save_sponsor_failure(
+  attempt: StartAttempt(store, services, payload, value),
+  failure: Error(AgentError),
+) -> Result(ManagedResult(value), Error(AgentError)) {
+  let organization = get_start_organization(attempt.source)
+  let actor = Actor(AsItself(attempt.pin.agent, organization, []), [])
+  let action = Action(Start(attempt.pin.agent), organization, None)
+  use Nil <- try(save_start_verdict(
+    attempt,
+    AuditRecord(actor, action, Deny("Sponsor lookup failed."), InvalidScope),
+  ))
+  Error(failure)
+}
+
+fn apply_start_authority(
+  attempt: StartAttempt(store, services, payload, value),
+  authority: ManagedAuthority,
+) -> Result(ManagedResult(value), Error(AgentError)) {
+  let command =
+    ManagedStore(attempt, load_start_authority, save_start_verdict, apply_start)
+  run_authorized(Start(attempt.pin.agent), command, by: authority)
+}
+
+fn load_start_authority(
+  _attempt: StartAttempt(store, services, payload, value),
+  _operation: Operation,
+  authority: ManagedAuthority,
+) -> Result(ManagedAuthority, Error(AgentError)) {
+  Ok(authority)
+}
+
+fn save_start_verdict(
+  attempt: StartAttempt(store, services, payload, value),
+  record: AuditRecord(Operation),
+) -> Result(Nil, Error(AgentError)) {
+  // The schedule rule change is audited once. Keep failures of identity
+  // or sponsorship distinct from a tick that current policy simply skips.
+  case attempt.source, record.verdict, record.basis {
+    ScheduledBy(_), Deny(_), basis if basis != InvalidScope -> Ok(Nil)
+    _, _, _ ->
+      attempt.writer.record(attempt.store, attempt.pin, attempt.source, record)
+  }
+}
+
+fn apply_start(
+  attempt: StartAttempt(store, services, payload, value),
+  record: AuditRecord(Operation),
+) -> Result(value, Error(AgentError)) {
+  attempt.writer.accept(
+    attempt.store,
+    attempt.pin,
+    attempt.source,
+    attempt.payload,
+    record,
+  )
 }
 
 fn require_action(

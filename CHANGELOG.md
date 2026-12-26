@@ -12,6 +12,8 @@
 
 ### Added
 
+- Select independent agent authority with `set_self_authority` and recheck current sponsorship at admission.
+
 - Save a schedule cadence per organization and restore the registered time by removing its override.
 
 - Count typed ballots with `add_vote_stage` and preserve the first committed veto on recovery.

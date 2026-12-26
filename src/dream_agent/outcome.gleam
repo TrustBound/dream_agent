@@ -1,7 +1,7 @@
 //// Shared execution and decision values. Finishing execution says nothing
 //// about whether an evaluator has checked the goal or judged it achieved.
 
-import dream_access.{type AgentRef, type RuleFault}
+import dream_access.{type AgentRef, type Approval, type RuleFault}
 import dream_agent/failure.{
   type ConfigFault, type IsolationFault, type McpFailure, type MigrationFault,
   type ProviderFailure, type RemoteAgentFailure, type SandboxFailure,
@@ -237,6 +237,10 @@ pub type Reason {
   StandInChanged
   /// No live grant is visible to this caller.
   StandInUnavailable
+  /// An independent start did not have current sponsorship or permission.
+  StartRefused(reason: String)
+  /// The application must resolve this requirement before a new start.
+  StartReviewRequired(approval: Approval)
   /// No supervisor is registered for this name on this node.
   RuntimeNotFound
   /// Keep the original OTP failure for diagnostics.

@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Pass `sponsored` to `RunStore`. A `SponsorWriter` admits independent starts and `None` supports personal starts only.
+
 - Use migration 91 to store and audit UTC schedule changes under current organization rules.
 
 - Resume unfinished voters, check the durable commit order and resolve tied counts with the caller’s choice.
