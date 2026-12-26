@@ -8543,3 +8543,9 @@ pub fn embed_batches(
   )
 }
 ```
+
+## Account for each provider dispatch
+
+Give every new provider request its own attempt identity, including a caller-directed retry, a concurrent hedge, a fallback with rebuilt history, a compaction summary and each embedding batch. A gate turn schedules work. It does not authorize spending. Admit all applicable budgets atomically for that attempt before sending. On refusal, return its unused turn without sending. Keep the charges and unresolved exposure of earlier or concurrent calls. Reconcile a lost receipt under the original attempt identity before deciding whether to issue another request.
+
+The offline tests record each attempt at admission. The retry and embedding tests admit the first request and refuse the next. The hedge test holds the first budget check open until the second reaches admission. The fallback test checks the rebuilt request. The summary test checks that a denied compaction leaves the scripted response unused.

@@ -81,6 +81,55 @@ type Store {
 
 pub fn tests() -> TestSuite {
   describe("Provider admission", [
+    it("refuse a retry without inheriting the initial admission", fn() {
+      // Arrange
+      let input = model_request()
+      let first = ModelAttempt(AttemptId(nil), input)
+      let retry = ModelAttempt(AttemptId(namespace_url), input)
+      let events = new_subject()
+      let steps = new_subject()
+      let #(script, adapter) =
+        scenario([Exchange(input, Error(Overloaded))], events, fn(_) {
+          capabilities()
+        })
+      let refusal = selected_error(BudgetNotSet)
+      let assert Ok(entries) = store().admit
+      let failed = ModelFailed(entries, prior_failure(), ConsultBackoff)
+      let denied = BudgetRefused(refusal)
+      let initial = controls(steps, store())
+      let later = controls(steps, Store(..store(), admit: Error(refusal)))
+      // Act
+      let original =
+        admitted_request(input, adapter, initial, first.id, new_subject())
+      let repeated =
+        admitted_request(input, adapter, later, retry.id, new_subject())
+      finish_fixture(script)
+      send(steps, End)
+      // Assert
+      Observation(
+        [original, repeated],
+        get_steps(steps, []),
+        load_script_events(events),
+      )
+      |> should
+      |> be_equal(
+        Observation(
+          [Recorded(failed), Recorded(denied)],
+          [
+            Entered(first),
+            Checked(first, first.id),
+            Finished(first, first.id, failed),
+            Entered(retry),
+            Checked(retry, retry.id),
+            Finished(retry, retry.id, denied),
+          ],
+          [Received(input), Closed([])],
+        ),
+      )
+      |> or_fail_with(
+        "Expected two distinct budget checks and one provider request",
+      )
+    }),
     it("reject a missing source before fallback selection", fn() {
       // Arrange
       let entry = MissingBody

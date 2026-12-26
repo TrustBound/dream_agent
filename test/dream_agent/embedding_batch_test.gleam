@@ -1,4 +1,4 @@
-import dream_agent/action.{AttemptId}
+import dream_agent/action.{type AttemptId, AttemptId}
 import dream_agent/embedder.{Embedding, IndexedEmbedding, create_embedder}
 import dream_agent/embedding_batch.{
   type Batch, Accounting, Admission, Batch, DuplicateAttempt, InvalidPartition,
@@ -24,8 +24,61 @@ import snippets/offer_turn.{offer_turn}
 import snippets/titan_vectors.{vectors}
 import snippets/turn_directory.{turn_directory}
 
+type Event {
+  Checked(AttemptId)
+  Sent(AttemptId)
+  Charged(AttemptId)
+}
+
 pub fn tests() -> TestSuite {
   describe("Embedding batch gate", [
+    it("settle the first batch and refuse the second before sending", fn() {
+      // Arrange
+      let events = new_subject()
+      let first = Batch(AttemptId(nil), ["a"])
+      let second = Batch(AttemptId(max), ["private"])
+      let ledger =
+        Accounting(
+          fn(batch: Batch) {
+            send(events, Checked(batch.id))
+            case batch.id == first.id {
+              True -> admit(batch)
+              False -> refuse(batch)
+            }
+          },
+          fn(id, _, _) {
+            send(events, Charged(id))
+            Ok(Nil)
+          },
+        )
+      // Act
+      let #(actual, signals) =
+        run([first, second], ledger, fn(id, documents) {
+          send(events, Sent(id))
+          provide(id, documents)
+        })
+      // Assert
+      #(
+        actual,
+        receive_forever(signals),
+        receive_forever(events),
+        receive_forever(events),
+        receive_forever(events),
+        receive_forever(events),
+      )
+      |> should
+      |> be_equal(#(
+        Error(Refused(second.id, problem(BudgetNotSet), Ok(Nil))),
+        TurnReturned(ProviderKey(nil), second.id),
+        Checked(first.id),
+        Sent(first.id),
+        Charged(first.id),
+        Checked(second.id),
+      ))
+      |> or_fail_with(
+        "Expected admission, send and settlement followed by a new check",
+      )
+    }),
     it("reject invalid partitions before requesting a provider turn", fn() {
       // Arrange
       let key = ProviderKey(nil)

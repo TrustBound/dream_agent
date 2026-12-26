@@ -4,7 +4,7 @@ import dream_access.{
   type AudienceAccess, Actor, ForPerson, Principal, allow, authorize_audience,
   permission, role, rules,
 }
-import dream_agent/action.{AttemptId}
+import dream_agent/action.{type AttemptId, AttemptId}
 import dream_agent/anthropic_test.{request}
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/history.{
@@ -18,7 +18,7 @@ import dream_agent/message.{
   AssistantText, Notice, Reasoning, ResultText, Succeeded, ToolUse, UserMessage,
   UserText, create_provider_data,
 }
-import dream_agent/mock_model.{Exchange as Scripted, create_text_reply}
+import dream_agent/mock_model.{Closed, Exchange as Scripted, create_text_reply}
 import dream_agent/outcome.{BudgetNotSet, HistoryDenied}
 import dream_agent/provider.{
   type BudgetEntry, type ModelReceipt, type ModelResponse, Admission,
@@ -37,12 +37,13 @@ import dream_errors.{type Error, Failed, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
-import dream_uuid.{nil, v5}
+import dream_uuid.{max, nil, v5}
 import gleam/erlang/process.{type Subject, new_subject, receive_forever, send}
 import gleam/json.{object, string}
 import gleam/list.{append, filter, reverse}
 import gleam/option.{None}
 import gleam/set.{from_list}
+import script_support.{load_script_events}
 import snippets/adapter.{capabilities}
 import snippets/finish_fixture.{finish_fixture}
 import snippets/scenario.{scenario}
@@ -57,7 +58,7 @@ type Operation {
 type Event {
   Checked
   Entered
-  Admitted
+  Admitted(AttemptId)
   Settled
   Saved(SummaryWrite)
   End
@@ -101,7 +102,7 @@ pub fn tests() -> TestSuite {
         #(Ok(StoredSummary(record("Short"))), [
           Checked,
           Entered,
-          Admitted,
+          Admitted(AttemptId(nil)),
           Settled,
           Saved(record("Short")),
         ]),
@@ -125,7 +126,7 @@ pub fn tests() -> TestSuite {
         #(Ok(StoredSummary(record("Short\nFact"))), [
           Checked,
           Entered,
-          Admitted,
+          Admitted(AttemptId(nil)),
           Settled,
           Saved(record("Short\nFact")),
         ]),
@@ -159,7 +160,7 @@ pub fn tests() -> TestSuite {
         #(Ok(StoredSummary(record("Briefly"))), [
           Checked,
           Entered,
-          Admitted,
+          Admitted(AttemptId(nil)),
           Settled,
           Saved(record("Briefly")),
         ]),
@@ -357,7 +358,11 @@ pub fn tests() -> TestSuite {
     it("preserve a budget refusal without writing a summary", fn() {
       // Act
       let actual =
-        observe(prefix(), job(), Fixture(..fixture(), budget: Error(failure())))
+        observe(
+          prefix(),
+          SummaryRequest(..job(), attempt: AttemptId(max)),
+          Fixture(..fixture(), budget: Error(failure())),
+        )
 
       // Assert
       actual
@@ -366,7 +371,7 @@ pub fn tests() -> TestSuite {
         #(Ok(UnsettledSummary(Recorded(BudgetRefused(failure())))), [
           Checked,
           Entered,
-          Admitted,
+          Admitted(AttemptId(max)),
           Settled,
         ]),
       )
@@ -397,7 +402,7 @@ pub fn tests() -> TestSuite {
               failure(),
             )),
           ),
-          [Checked, Entered, Admitted, Settled],
+          [Checked, Entered, Admitted(AttemptId(nil)), Settled],
         ),
       )
       |> or_fail_with(
@@ -418,7 +423,7 @@ pub fn tests() -> TestSuite {
         #(Ok(UnusableSummary(receipt(reply))), [
           Checked,
           Entered,
-          Admitted,
+          Admitted(AttemptId(nil)),
           Settled,
         ]),
       )
@@ -444,7 +449,7 @@ pub fn tests() -> TestSuite {
         #(Ok(UnusableSummary(receipt(reply))), [
           Checked,
           Entered,
-          Admitted,
+          Admitted(AttemptId(nil)),
           Settled,
         ]),
       )
@@ -466,7 +471,7 @@ pub fn tests() -> TestSuite {
         #(Ok(UnusableSummary(receipt(reply))), [
           Checked,
           Entered,
-          Admitted,
+          Admitted(AttemptId(nil)),
           Settled,
         ]),
       )
@@ -484,7 +489,7 @@ pub fn tests() -> TestSuite {
         #(Ok(UnstoredSummary(record("Short"), failure())), [
           Checked,
           Entered,
-          Admitted,
+          Admitted(AttemptId(nil)),
           Settled,
           Saved(record("Short")),
         ]),
@@ -699,8 +704,9 @@ fn observe(
   let events = new_subject()
   let expected =
     ModelRequest(..request(get_messages(history)), model: scripted_model())
+  let provider_events = new_subject()
   let #(script, provider) =
-    scenario([Scripted(expected, Ok(config.reply))], new_subject(), fn(_) {
+    scenario([Scripted(expected, Ok(config.reply))], provider_events, fn(_) {
       capabilities()
     })
   let gate =
@@ -709,8 +715,8 @@ fn observe(
         send(events, Entered)
         Ok(attempt.id)
       },
-      admit: fn(_attempt, _turn) {
-        send(events, Admitted)
+      admit: fn(attempt, _turn) {
+        send(events, Admitted(attempt.id))
         config.budget
       },
       finish: fn(_attempt, _turn, _outcome) {
@@ -734,6 +740,14 @@ fn observe(
     )
   let result = summarize_prefix(history, job, driver)
   finish_fixture(script)
+  case config.budget {
+    Error(_) -> {
+      let assert [Closed([Scripted(_, _)])] =
+        load_script_events(provider_events)
+      Nil
+    }
+    Ok(_) -> Nil
+  }
   send(events, End)
   #(result, get_events(events, []))
 }
@@ -748,7 +762,7 @@ fn get_events(events: Subject(Event), seen: List(Event)) -> List(Event) {
 fn stored() -> SummaryWrite {
   let assert #(
     Ok(StoredSummary(_)),
-    [Checked, Entered, Admitted, Settled, Saved(write)],
+    [Checked, Entered, Admitted(_), Settled, Saved(write)],
   ) = observe(prefix(), job(), fixture())
   write
 }
