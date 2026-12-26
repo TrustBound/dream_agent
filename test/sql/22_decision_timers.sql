@@ -2,7 +2,8 @@ SET ROLE fixture_writer;
 SET dream_agent.organization='red';
 BEGIN;
 CREATE TEMPORARY TABLE scheduled(n integer,kind text);
-INSERT INTO scheduled VALUES(9600,'approval'),(9700,'question'),(9800,'plan'),(9900,'question');
+INSERT INTO scheduled VALUES(9600,'approval'),(9700,'question'),(9800,'plan'),(9900,'question'),
+  (101000,'approval'),(102000,'approval'),(103000,'approval');
 INSERT INTO agent_sessions(organization,id,created_by,input_order)
   SELECT 'red',pg_temp.id(n+1),'lee','shared' FROM scheduled;
 INSERT INTO agent_run_trees(organization,root_run_id,owner,generation,lease_until)
@@ -23,13 +24,13 @@ $$;
 SELECT FROM scheduled CROSS JOIN LATERAL agent_open_decision('red',pg_temp.id(n),pg_temp.id(401),2,
     pg_temp.id(n+2),pg_temp.id(n+3),
     ROW(pg_temp.id(n+5),pg_temp.id(n+6),scheduled.kind,NULL,pg_temp.id(n+7),
-        CASE WHEN n=9600 THEN pg_temp.id(n+8) END,CASE WHEN n=9600 THEN pg_temp.id(n+9) END,
-        CASE WHEN n=9600 THEN pg_temp.id(n+10) END,'reviewer',NULL,NULL,'lee',pg_temp.id(n+11)
+        CASE WHEN scheduled.kind='approval' THEN pg_temp.id(n+8) END,CASE WHEN scheduled.kind='approval' THEN pg_temp.id(n+9) END,
+        CASE WHEN scheduled.kind='approval' THEN pg_temp.id(n+10) END,'reviewer',NULL,NULL,'lee',pg_temp.id(n+11)
     )::agent_decision_proposal,
-    CASE WHEN n=9600 THEN ARRAY[
-      pg_temp.timer(9620,'remind','2030-01-01 01:00+00'),
-      pg_temp.timer(9621,'escalate','2030-01-01 02:00+00'),
-      pg_temp.timer(9622,'deny','2030-01-01 03:00+00')]
+    CASE WHEN scheduled.kind='approval' THEN ARRAY[
+      pg_temp.timer(n+20,'remind','2030-01-01 01:00+00'),
+      pg_temp.timer(n+21,'escalate','2030-01-01 02:00+00'),
+      pg_temp.timer(n+22,'deny','2030-01-01 03:00+00')]
     ELSE ARRAY[pg_temp.timer(n+20,CASE WHEN n=9700 THEN 'answer_default' ELSE 'deny' END,
       '2030-01-01 01:00+00')] END,
     ROW(pg_temp.id(n+13),pg_temp.id(n+4),'creator',NULL)::agent_opening_event);

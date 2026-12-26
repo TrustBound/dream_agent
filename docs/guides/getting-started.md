@@ -8190,3 +8190,9 @@ The adapter generates a fresh, high-entropy PKCE verifier and stores it privatel
 When the first worker loses its receipt, query the destination by the original action reference and revision. A read can return evidence, an inconclusive answer or an unsupported result. None of those outcomes authorizes another write or supplies a goal judgment.
 
 Check duplicate protection and rejection of outdated writes separately. A destination can implement either, both or neither. A fresh refund for the same amount needs its own action reference. Use the destination fixture in `test/dream_agent/destination_test.gleam` to compare these cases independently of worker history.
+
+## Verify competing approval changes
+
+Treat a selected deadline or a displayed approval as a reference to a particular decision version. When escalation wins the lock, resolve the current reviewer and version before applying any competing operation. A superseded deadline cannot close the new version. A refused submission stays in the private history.
+
+The PostgreSQL fixtures hold the escalation open until the competing transaction waits on its lock. After commit and reconnect they check the reviewer, version, refusal records, closure and wake-up. An accepted decision still requires current authority at dispatch and a destination check when the write is applied.
