@@ -6,6 +6,7 @@ gleam format --check src dev test
 gleam build --warnings-as-errors
 gleam export package-interface --out build/interface.json
 sh .github/scripts/check-hidden-types.sh build/interface.json
+python3 scripts/check-workflow-types.py
 gleam test
 python3 scripts/check-storage.py
 gleam run -m dream_snippets
