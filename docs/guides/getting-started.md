@@ -8718,3 +8718,43 @@ pub fn files(
   create_file_store(rows, transact, bytes, AnthropicListing)
 }
 ```
+
+## Discover tools through a typed index
+
+Register a `Store(services, ToolRef)` that checks every reader and source before returning matches. Build the catalog from the current visible bindings in the trusted session registry. Offer the search tool through `add_tool`. For a selected search, use `find_matches` with fresh access and append newly visible bindings in order, preserving the existing prompt prefix. Never resolve a handler from model-supplied display names. Check `authorize_tool` against the original binding and effective arguments before each call. Searching neither executes a match nor grants permission.
+
+### Discover registered tools <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/search_catalog.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/access.{type ToolBinding, type ToolRef}
+import dream_agent/error.{type AgentError}
+import dream_agent/memory.{type Store, Search}
+import dream_agent/tool.{type Tool, type ToolCall}
+import dream_agent/tool_search.{
+  type Catalog, Catalog, create_search_tool, find_matches,
+}
+import dream_errors.{type Error}
+
+pub fn catalog(
+  store: Store(services, ToolRef),
+  offered: List(ToolBinding(services)),
+) -> Catalog(services) {
+  Catalog(store, offered)
+}
+
+pub fn discovery(
+  load: fn(ToolCall, services) ->
+    Result(#(Catalog(services), AudienceAccess), Error(AgentError)),
+) -> Tool(services) {
+  create_search_tool(load)
+}
+
+pub fn matches(
+  index: Catalog(services),
+  query: String,
+  readers: AudienceAccess,
+) -> Result(List(ToolBinding(services)), Error(AgentError)) {
+  find_matches(index, Search(query), for: readers)
+}
+```

@@ -92,6 +92,7 @@ import dream_agent/summary_test
 import dream_agent/suspension_test
 import dream_agent/team_test
 import dream_agent/timer_test
+import dream_agent/tool_search_test
 import dream_agent/tool_test
 import dream_agent/topic_test
 import dream_agent/trace_test
@@ -201,6 +202,7 @@ pub fn main() {
     schedule_test.tests(),
     timer_test.tests(),
     tool_test.tests(),
+    tool_search_test.tests(),
     destination_test.tests(),
     disclosure_test.tests(),
     topic_test.tests(),
