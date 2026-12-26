@@ -220,10 +220,18 @@ pub type ConfigFault {
   MissingSkillName
   /// The decoded name is not text.
   NonTextSkillName
+  /// The normalized name falls outside the Agent Skills character range.
+  InvalidSkillNameLength
   /// The decoded header has no description entry.
   MissingSkillDescription
   /// The decoded description is not text.
   NonTextSkillDescription
+  /// The optional compatibility field is present but not text.
+  NonTextSkillCompatibility
+  /// The environment description exceeds the portable field length.
+  InvalidSkillCompatibilityLength
+  /// A blank or oversized description cannot be exported to Agent Skills.
+  InvalidSkillDescriptionLength
   /// Enabled corrections require a positive count of additional answers.
   InvalidCorrectionCount(value: Int)
   /// The managed recovery threshold must be a positive stored count.

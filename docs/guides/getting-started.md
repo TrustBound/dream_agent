@@ -4541,6 +4541,24 @@ pub fn skill_fields(
 Pass the decoded YAML mapping from the source adapter to `validate_skill_fields`. It checks for a text `name` and `description` and identifies a missing field separately from a field of the wrong type. It preserves multiline text. Errors omit the source values. Validate the contents and folder identity separately. Retain the full header for tool selection, including any `allowed-tools` declaration. The two display fields alone cannot establish what a skill may do.
 
 
+### Check skill lengths before export <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_lengths.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/skill.{type SkillMetadata, validate_skill_lengths}
+import dream_errors.{type Error}
+import gleam/dict.{type Dict}
+import gleam/dynamic.{type Dynamic}
+
+pub fn portable_fields(
+  fields: Dict(String, Dynamic),
+) -> Result(SkillMetadata, Error(AgentError)) {
+  validate_skill_lengths(fields)
+}
+```
+
+Call `validate_skill_lengths` when preparing portable skills. The [Agent Skills reference validator](https://github.com/agentskills/agentskills/blob/main/skills-ref/src/skills_ref/validator.py) counts the name after trimming and Unicode NFKC normalization. It requires 1 to 64 code points. It checks the unmodified description for at most 1,024 code points and requires non-whitespace text. If present, `compatibility` must be text with at most 500 code points. The check preserves the original strings. Folder identity, name spelling, content review and tool authorization remain separate.
+
 ### Read authorized skill content <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/skill_resources.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 
 ```gleam
