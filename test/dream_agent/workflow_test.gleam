@@ -21,9 +21,9 @@ import dream_agent/execution.{
   InputKey, InputSource, ReaderId, Run, RunAudience, SharedOrder,
 }
 import dream_agent/failure.{
-  type WorkflowFailure, ExpectedRouteChoices, InvalidSuccessCount,
-  MissingExecution, WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
-  WorkflowUnavailable,
+  type WorkflowFailure, ExpectedRouteChoices, InvalidReviewCount,
+  InvalidSuccessCount, MissingExecution, WorkflowChanged, WorkflowIncomplete,
+  WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/goal.{Assessment, EvidenceRef, NotAssessed}
 import dream_agent/guardrail.{Trip, input_guardrail, output_guardrail}
@@ -67,15 +67,17 @@ import dream_agent/workflow.{
   type StepFact, type StepJournal, type StepKey, type StepPlan,
   type StepSnapshot, type ToolAction, type Work, type Workflow, type Writer,
   AcceptedDraft, AllRequired, Assigned, AtLeast, AwaitingRevision, Ballot, Begin,
-  BestEffort, BranchReport, Continue, Delay, DraftAccepted, FeedbackPending,
-  FeedbackReceipt, GroupStop, InvokeTool, ObservedRandom, ObservedTime, Parallel,
-  Partial, PartialSuccess, Plan, QuestionAnswered, QuestionFor, QuestionOpen,
-  ReadRandom, ReadTime, Recorded, Report, RequiredComplete, RequiredFailed,
-  RequiredPending, ReturnFeedback, ReviewRecord, ReviewRound, Reviewing,
-  Revising, Revision, Routed, Runner, Single, Snapshot, Stage, Started, StepDone,
+  BestEffort, BranchReport, Continue, Delay, DraftAccepted, FeedbackJournal,
+  FeedbackPending, FeedbackReceipt, GroupStop, InvokeTool, ObservedRandom,
+  ObservedTime, Parallel, Partial, PartialSuccess, Plan, QuestionAnswered,
+  QuestionFor, QuestionOpen, ReadRandom, ReadTime, Recorded, Report,
+  RequiredComplete, RequiredFailed, RequiredPending, ReturnFeedback,
+  ReviewBoundary, ReviewRecord, ReviewRound, Reviewing, Revising, Revision,
+  RevisionAccepted, Routed, Runner, Single, Snapshot, Stage, Started, StepDone,
   StepJournal, StepKey, StepPaused, StepPlan, StepSnapshot, TimerDue,
   TimerElapsed, ToolAction, ToolEntry, Unstarted, Voters, Workflow, Writer,
-  invocation_to_key, run_review_step, run_step, run_workflow, workflow,
+  create_revision_stage, invocation_to_key, run_review_step, run_revision_stage,
+  run_step, run_workflow, workflow,
 }
 import dream_errors.{type Error, Invalid}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -120,6 +122,7 @@ import snippets/research_reports.{research_reports}
 import snippets/review_delivery.{review_delivery}
 import snippets/review_history.{review_history}
 import snippets/review_round.{review_round}
+import snippets/revision_stage.{review_drafts}
 import snippets/revision_step.{revision_step}
 import snippets/routed_stage.{routed_stage}
 import snippets/run_research.{run_research}
@@ -142,6 +145,7 @@ type Desk {
 }
 
 type Fact {
+  AdmittedFeedback(Parent, ReviewRound(String, String))
   Inspected(StepPlan)
   Admitted(Parent, StepPlan)
   Dispatched(Parent, Invocation)
@@ -158,6 +162,352 @@ type Reply =
 
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
+    it("reject a zero review count before loading any draft", fn() {
+      // Arrange
+      let flow = replay(snapshot(single(), []))
+      // Act
+      let actual = check_rounds(flow, original_draft(), 0, private_journal())
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Review count must be positive",
+          AgentError(None, None, ConfigInvalid(InvalidReviewCount(0))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject a zero review count before loading any draft",
+      )
+    }),
+    it("reject a negative review count before loading any draft", fn() {
+      // Arrange
+      let flow = replay(snapshot(single(), []))
+      // Act
+      let actual = check_rounds(flow, original_draft(), -1, private_journal())
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Review count must be positive",
+          AgentError(None, None, ConfigInvalid(InvalidReviewCount(-1))),
+        )),
+      )
+      |> or_fail_with(
+        "Expected to reject a negative review count before loading any draft",
+      )
+    }),
+    it("accept the original draft on the last allowed review", fn() {
+      // Arrange
+      let original = original_draft()
+      let expected =
+        ReviewRound(..saved_review("answer"), writer: original.writer)
+      let flow =
+        replay(
+          snapshot(
+            Plan(expected.step, child_pin(), [
+              #(Reviewing(original.writer), encode("draft")),
+            ]),
+            [answer(expected.reviewer, "answer")],
+          ),
+        )
+      // Act
+      let actual = check_rounds(flow, original, 1, private_journal())
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RevisionAccepted("draft", [ReviewRecord(expected, None)])))
+      |> or_fail_with(
+        "Expected to accept the original draft on the last allowed review",
+      )
+    }),
+    it("accept the original draft before the last review", fn() {
+      // Arrange
+      let original = original_draft()
+      let expected =
+        ReviewRound(..saved_review("answer"), writer: original.writer)
+      let flow =
+        replay(
+          snapshot(
+            Plan(expected.step, child_pin(), [
+              #(Reviewing(original.writer), encode("draft")),
+            ]),
+            [answer(expected.reviewer, "answer")],
+          ),
+        )
+      // Act
+      let actual = check_rounds(flow, original, 2, private_journal())
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(RevisionAccepted("draft", [ReviewRecord(expected, None)])))
+      |> or_fail_with(
+        "Expected to accept the original draft before the last review",
+      )
+    }),
+    it(
+      "count the first rejection and leave its feedback unsent at the boundary",
+      fn() {
+        // Arrange
+        let flow = review_after_restart("answer", RunId(max), new_subject())
+        // Act
+        let actual = check_rounds(flow, original_draft(), 1, private_journal())
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(ReviewBoundary([ReviewRecord(committed_review().round, None)])),
+        )
+        |> or_fail_with(
+          "Expected to count the first rejection and leave its feedback unsent at the boundary",
+        )
+      },
+    ),
+    it(
+      "reject a final automatic admission that conflicts with the review count",
+      fn() {
+        // Arrange
+        let flow = review_after_restart("answer", RunId(max), new_subject())
+        // Act
+        let actual =
+          check_rounds(flow, original_draft(), 1, recovered_journal())
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(WorkflowChanged("review/round-1"))))
+        |> or_fail_with(
+          "Expected to reject a final automatic admission that conflicts with the review count",
+        )
+      },
+    ),
+    it(
+      "deliver one verdict to the original writer session and review the revised draft",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let flow = fresh_review(events)
+        // Act
+        let actual =
+          observe(
+            check_rounds(flow, original_draft(), 2, admit_once(events)),
+            events,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok(
+            RevisionAccepted("revised draft", [
+              committed_review(),
+              later_record("answer"),
+            ]),
+          ),
+          review_dispatches(),
+        ))
+        |> or_fail_with(
+          "Expected to deliver one verdict to the original writer session and review the revised draft",
+        )
+      },
+    ),
+    it(
+      "recover after the first rejection and admit only its missing feedback",
+      fn() {
+        // Arrange
+        let events = new_subject()
+        let flow = review_after_restart("answer", RunId(max), new_subject())
+        // Act
+        let actual =
+          observe(
+            check_rounds(flow, original_draft(), 2, admit_once(events)),
+            events,
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          #(
+            Ok(
+              RevisionAccepted("revised draft", [
+                committed_review(),
+                later_record("answer"),
+              ]),
+            ),
+            [AdmittedFeedback(parent(), committed_review().round)],
+          ),
+        )
+        |> or_fail_with(
+          "Expected to recover after the first rejection and admit only its missing feedback",
+        )
+      },
+    ),
+    it(
+      "recover a saved admission and both children without repeating work",
+      fn() {
+        // Arrange
+        let flow = review_after_restart("answer", RunId(max), new_subject())
+        // Act
+        let actual =
+          check_rounds(flow, original_draft(), 2, recovered_journal())
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(
+            RevisionAccepted("revised draft", [
+              committed_review(),
+              later_record("answer"),
+            ]),
+          ),
+        )
+        |> or_fail_with(
+          "Expected to recover a saved admission and both children without repeating work",
+        )
+      },
+    ),
+    it(
+      "hand back both rejected drafts in order without submitting the last verdict",
+      fn() {
+        // Arrange
+        let flow =
+          review_after_restart("more evidence", RunId(max), new_subject())
+        // Act
+        let actual =
+          check_rounds(flow, original_draft(), 2, recovered_journal())
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(
+            ReviewBoundary([committed_review(), later_record("more evidence")]),
+          ),
+        )
+        |> or_fail_with(
+          "Expected to hand back both rejected drafts in order without submitting the last verdict",
+        )
+      },
+    ),
+    it("reject a writer bound to a different registered version", fn() {
+      // Arrange
+      let flow = replay(snapshot(single(), []))
+      // Act
+      let actual =
+        check_rounds(flow, Revision(writer(), "draft"), 2, private_journal())
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review"))))
+      |> or_fail_with(
+        "Expected to reject a writer bound to a different registered version",
+      )
+    }),
+    it(
+      "reject overlapping reviewer and writer keys before opening the journal",
+      fn() {
+        // Arrange
+        let flow = replay(snapshot(single(), []))
+        let branch = Branch(binding(), definition())
+        let assert Ok(stage) =
+          create_revision_stage(
+            branch,
+            reviewer: branch,
+            accepted: is_accepted,
+            rounds: 2,
+          )
+        // Act
+        let actual =
+          run_revision_stage(
+            flow,
+            stage,
+            original: original_draft(),
+            writer_key: "same",
+            review_key: "same",
+            journal: private_journal(),
+          )
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(WorkflowChanged("same"))))
+        |> or_fail_with(
+          "Expected to reject overlapping reviewer and writer keys before opening the journal",
+        )
+      },
+    ),
+    it("withhold the next draft when feedback authority is lost", fn() {
+      // Arrange
+      let flow = review_after_restart("answer", RunId(max), new_subject())
+      let journal =
+        FeedbackJournal(..private_journal(), load: fn(_, _) { Error(failure()) })
+      // Act
+      let actual = check_rounds(flow, original_draft(), 2, journal)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure()))
+      |> or_fail_with(
+        "Expected to withhold the next draft when feedback authority is lost",
+      )
+    }),
+    it("stop before writer launch if the feedback commit is uncertain", fn() {
+      // Arrange
+      let flow = review_after_restart("answer", RunId(max), new_subject())
+      let journal =
+        FeedbackJournal(..private_journal(), commit: fn(_, _) {
+          Error(failure())
+        })
+      // Act
+      let actual = check_rounds(flow, original_draft(), 2, journal)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(failure()))
+      |> or_fail_with(
+        "Expected to stop before writer launch if the feedback commit is uncertain",
+      )
+    }),
+    it("refuse a prior writer run recycled after two verdicts", fn() {
+      // Arrange
+      let base =
+        review_after_restart("more evidence", RunId(max), new_subject())
+      let flow =
+        Workflow(..base, load: fn(parent, plan: Plan) {
+          recycled_writer(base, parent, plan)
+        })
+      let journal =
+        FeedbackJournal(..recovered_journal(), commit: fn(_, round) {
+          Ok(FeedbackReceipt(..saved_feedback(round), accepted_position: 3))
+        })
+      // Act
+      let actual = check_rounds(flow, original_draft(), 3, journal)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+      |> or_fail_with(
+        "Expected to refuse a prior writer run recycled after two verdicts",
+      )
+    }),
+    it(
+      "refuse a non-increasing feedback receipt before the next revision",
+      fn() {
+        // Arrange
+        let flow =
+          review_after_restart("more evidence", RunId(max), new_subject())
+        let journal =
+          FeedbackJournal(..recovered_journal(), commit: fn(_, round) {
+            Ok(saved_feedback(round))
+          })
+        // Act
+        let actual = check_rounds(flow, original_draft(), 3, journal)
+        // Assert
+        actual
+        |> should
+        |> be_equal(Error(problem(WorkflowChanged("review/round-2"))))
+        |> or_fail_with(
+          "Expected to refuse a non-increasing feedback receipt before the next revision",
+        )
+      },
+    ),
     it("run a registered workflow without a model provider", fn() {
       // Arrange
       let pin = parent().run.pin
@@ -7734,4 +8084,151 @@ fn waiting_for_voter(first, second) {
   let flow =
     election([], [cast(first, Billing), cast(second, Returns), Unstarted])
   Workflow(..flow, schedule: fn(_, _) { Ok(Nil) })
+}
+
+fn original_draft() {
+  Revision(committed_review().round.writer, "draft")
+}
+
+fn later_record(verdict: String) {
+  let original = revised_review()
+  let writer = Writer(..original.writer, pin: child_pin())
+  let action = case is_accepted(verdict) {
+    True -> DraftAccepted
+    False -> rejected_revision().action
+  }
+  ReviewRecord(ReviewRound(..original, writer:, verdict:, action:), None)
+}
+
+fn check_rounds(flow, original, rounds, journal) {
+  let target = Branch(binding(), definition())
+  review_drafts(flow, original, target, target, is_accepted, rounds, journal)
+}
+
+fn private_journal() {
+  FeedbackJournal(fn(_, _) { Ok(None) }, fn(_, round) {
+    forbidden_feedback(round)
+  })
+}
+
+fn recovered_journal() {
+  FeedbackJournal(
+    ..private_journal(),
+    load: fn(_, round: ReviewRound(String, String)) {
+      case round.step.key {
+        "review/round-1" -> Ok(committed_review().receipt)
+        _ -> Ok(None)
+      }
+    },
+  )
+}
+
+fn review_after_restart(verdict, revised_id, events) {
+  let first = committed_review().round
+  let second = later_record(verdict).round
+  let base = replay(snapshot(single(), []))
+  Workflow(..base, load: fn(_, plan) {
+    send(events, Loaded(plan))
+    review_snapshot(plan.step.key, first, second, revised_id)
+  })
+}
+
+fn fresh_review(events) {
+  let base = ready()
+  let saved = new_subject()
+  send(saved, Unstarted)
+  send(saved, answer(RunId(namespace_oid), "cite evidence"))
+  send(saved, Unstarted)
+  send(saved, answer(RunId(max), "revised draft"))
+  send(saved, Unstarted)
+  send(saved, answer(RunId(namespace_url), "answer"))
+  let runner =
+    Runner(
+      fn(_, call) {
+        send(events, Ran(call))
+        review_report(call.step.key)
+      },
+      fn(_, _, _) { Ok(Nil) },
+    )
+  Workflow(..base, runner:, load: fn(_, plan) {
+    Ok(snapshot(plan, [receive_forever(saved)]))
+  })
+}
+
+fn admit_once(events) {
+  FeedbackJournal(..private_journal(), commit: fn(parent, round) {
+    send(events, AdmittedFeedback(parent, round))
+    Ok(saved_feedback(round))
+  })
+}
+
+fn review_dispatches() {
+  let first = committed_review()
+  let last = later_record("answer").round
+  let assert Some(receipt) = first.receipt
+  [
+    Ran(Begin(
+      first.round.step,
+      Reviewing(first.round.writer),
+      StoredInput(child_pin(), encode(first.round.draft)),
+    )),
+    AdmittedFeedback(parent(), first.round),
+    Ran(Begin(
+      step("writer/round-2"),
+      Revising(receipt),
+      StoredInput(child_pin(), encode(first.round.verdict)),
+    )),
+    Ran(Begin(
+      last.step,
+      Reviewing(last.writer),
+      StoredInput(child_pin(), encode(last.draft)),
+    )),
+  ]
+}
+
+fn recycled_writer(base: Workflow(String), parent, plan: Plan) {
+  case plan.step.key {
+    "writer/round-3" -> Ok(snapshot(plan, [answer(RunId(nil), "old")]))
+    _ -> base.load(parent, plan)
+  }
+}
+
+fn review_snapshot(
+  key,
+  first: ReviewRound(String, String),
+  second: ReviewRound(String, String),
+  revised_id,
+) {
+  case key {
+    "review/round-1" ->
+      Ok(
+        snapshot(
+          Plan(first.step, child_pin(), [
+            #(Reviewing(first.writer), encode(first.draft)),
+          ]),
+          [answer(first.reviewer, first.verdict)],
+        ),
+      )
+    "writer/round-2" ->
+      Ok(snapshot(revision_plan(), [answer(revised_id, second.draft)]))
+    "review/round-2" ->
+      Ok(
+        snapshot(
+          Plan(second.step, child_pin(), [
+            #(Reviewing(second.writer), encode(second.draft)),
+          ]),
+          [answer(second.reviewer, second.verdict)],
+        ),
+      )
+    _ -> panic as "Unexpected review beyond the last verdict"
+  }
+}
+
+fn review_report(key) {
+  case key {
+    "review/round-1" -> Ok(report(RunId(namespace_oid), "cite evidence"))
+    "writer/round-2" -> Ok(report(RunId(max), "revised draft"))
+    "review/round-2" -> Ok(report(RunId(namespace_url), "answer"))
+    _ -> panic as "Unexpected review dispatch"
+  }
 }

@@ -178,6 +178,8 @@ pub type ConfigFault {
   InvalidCrashThreshold(value: Int)
   /// AllowRestarts requires a positive restart count.
   InvalidRestartCount(value: Int)
+  /// A revision stage must review its first draft.
+  InvalidReviewCount(value: Int)
   /// The requested minimum is outside the assigned group's positive range.
   InvalidSuccessCount(count: Int, agents: Int)
   /// A run tree must admit at least its lead.

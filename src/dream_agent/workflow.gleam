@@ -11,18 +11,19 @@ import dream_agent/agent.{
   get_agent_ref, get_path, validate_content,
 }
 import dream_agent/config.{
-  type Definition, type Pin, type Registry, type StoredInput, type StoredOutput,
-  Pin, StoredInput, create_stage_target, deserialize_input, deserialize_output,
-  parse_output, require_contract, require_definition, serialize_input,
+  type Branch as Participant, type Definition, type Pin, type Registry,
+  type StoredInput, type StoredOutput, Pin, StoredInput, create_stage_target,
+  deserialize_input, deserialize_output, parse_output, require_contract,
+  require_definition, serialize_input,
 }
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
 }
 import dream_agent/execution.{type InputKey, type Run, InputKey, InputSource}
 import dream_agent/failure.{
-  type WorkflowFailure, ExpectedRouteChoices, InvalidSuccessCount,
-  WorkflowChanged, WorkflowIncomplete, WorkflowResultMissing,
-  WorkflowUnavailable,
+  type WorkflowFailure, ExpectedRouteChoices, InvalidReviewCount,
+  InvalidSuccessCount, WorkflowChanged, WorkflowIncomplete,
+  WorkflowResultMissing, WorkflowUnavailable,
 }
 import dream_agent/guardrail.{InputText, OutputText}
 import dream_agent/identity.{type DecisionId, type RunId, type SessionId, RunId}
@@ -59,6 +60,7 @@ import dream_agent/turn.{
 import dream_errors.{type Error}
 import dream_uuid.{to_string as uuid_to_string}
 import gleam/dict.{type Dict, delete, fold, from_list, get, size, upsert}
+import gleam/int.{to_string as int_to_string}
 import gleam/json.{type Json, int, null, preprocessed_array, string, to_string}
 import gleam/list.{
   filter_map, first, index_map, length, map, repeat, reverse, strict_zip, take,
@@ -274,6 +276,58 @@ pub type ReviewProgress(draft, verdict) {
   FeedbackPending(round: ReviewRound(draft, verdict))
   /// Feedback was admitted. Recover the writer step before doing more work.
   AwaitingRevision(receipt: FeedbackReceipt)
+}
+
+/// A reusable typed reviewer and its feedback target. The original writer
+/// must accept the verdict and return the same draft type.
+pub opaque type RevisionStage(services, draft, verdict) {
+  RevisionStage(
+    writer: Target(services, verdict, draft),
+    reviewer: Target(services, draft, verdict),
+    accepted: fn(verdict) -> Bool,
+    rounds: Int,
+  )
+}
+
+/// Bind both reads and writes to the current parent and scoped authority.
+/// A missing receipt means the verdict has not been delivered. Report
+/// inaccessible or removed evidence as an error. The writer must recheck
+/// the pinned round policy under lock and return an existing receipt on replay.
+pub type FeedbackJournal(draft, verdict) {
+  /// Use the original review identity as the atomic admission key.
+  FeedbackJournal(
+    load: fn(Parent, ReviewRound(draft, verdict)) ->
+      Result(Option(FeedbackReceipt), Error(AgentError)),
+    commit: fn(Parent, ReviewRound(draft, verdict)) ->
+      Result(FeedbackReceipt, Error(AgentError)),
+  )
+}
+
+/// Private, authorized evidence in original review order.
+pub type RevisionResult(draft, verdict) {
+  /// Only a positive verdict permits automatic continuation.
+  RevisionAccepted(draft: draft, history: List(ReviewRecord(draft, verdict)))
+  /// The final verdict rejected the draft. Leave the next decision to the harness.
+  ReviewBoundary(history: List(ReviewRecord(draft, verdict)))
+}
+
+type ReviewDriver(services, draft, verdict) {
+  ReviewDriver(
+    flow: Workflow(services),
+    stage: RevisionStage(services, draft, verdict),
+    writer_key: String,
+    review_key: String,
+    journal: FeedbackJournal(draft, verdict),
+  )
+}
+
+type RoundState(draft, verdict) {
+  RoundState(
+    number: Int,
+    original: Revision(draft),
+    previous: Option(ReviewCursor(draft, verdict)),
+    reversed: List(ReviewRecord(draft, verdict)),
+  )
 }
 
 type ReviewCursor(draft, verdict) {
@@ -1935,6 +1989,111 @@ pub fn stop_failed_agents(
   apply_group_stop(status, flow.parent, plan, stop)
 }
 
+/// Build a stage without opening a journal. Count the first verdict as
+/// review one. Pin the deterministic acceptance function and count to the
+/// parent definition so recovery applies the same policy.
+///
+/// ### Drive a checked revision stage <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/revision_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{type Branch}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{
+///   type FeedbackJournal, type Revision, type RevisionResult, type Workflow,
+///   create_revision_stage, run_revision_stage,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn review_drafts(
+///   flow: Workflow(services),
+///   original: Revision(draft),
+///   writer: Branch(services, verdict, draft),
+///   reviewer: Branch(services, draft, verdict),
+///   accepted: fn(verdict) -> Bool,
+///   rounds: Int,
+///   journal: FeedbackJournal(draft, verdict),
+/// ) -> Result(RevisionResult(draft, verdict), Error(AgentError)) {
+///   use stage <- try(create_revision_stage(writer, reviewer:, accepted:, rounds:))
+///   run_revision_stage(
+///     flow,
+///     stage,
+///     original:,
+///     writer_key: "writer",
+///     review_key: "review",
+///     journal:,
+///   )
+/// }
+/// ```
+pub fn create_revision_stage(
+  writer: Participant(services, verdict, draft),
+  reviewer reviewer: Participant(services, draft, verdict),
+  accepted accepted: fn(verdict) -> Bool,
+  rounds rounds: Int,
+) -> Result(RevisionStage(services, draft, verdict), Error(AgentError)) {
+  case rounds > 0 {
+    True ->
+      Ok(RevisionStage(
+        Target(writer.agent, writer.definition),
+        Target(reviewer.agent, reviewer.definition),
+        accepted,
+        rounds,
+      ))
+    False -> Error(create_error(ConfigInvalid(InvalidReviewCount(rounds))))
+  }
+}
+
+/// Drive a revision stage from the first authorized draft. Reuse both stage
+/// keys on restart. Every read must recheck the exact input, session and
+/// authority. Keep the returned history private and check it again on release.
+/// A last rejection never submits feedback or starts another writer.
+///
+/// ### Drive a checked revision stage <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/revision_stage.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/config.{type Branch}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/workflow.{
+///   type FeedbackJournal, type Revision, type RevisionResult, type Workflow,
+///   create_revision_stage, run_revision_stage,
+/// }
+/// import dream_errors.{type Error}
+/// import gleam/result.{try}
+///
+/// pub fn review_drafts(
+///   flow: Workflow(services),
+///   original: Revision(draft),
+///   writer: Branch(services, verdict, draft),
+///   reviewer: Branch(services, draft, verdict),
+///   accepted: fn(verdict) -> Bool,
+///   rounds: Int,
+///   journal: FeedbackJournal(draft, verdict),
+/// ) -> Result(RevisionResult(draft, verdict), Error(AgentError)) {
+///   use stage <- try(create_revision_stage(writer, reviewer:, accepted:, rounds:))
+///   run_revision_stage(
+///     flow,
+///     stage,
+///     original:,
+///     writer_key: "writer",
+///     review_key: "review",
+///     journal:,
+///   )
+/// }
+/// ```
+pub fn run_revision_stage(
+  flow: Workflow(services),
+  stage: RevisionStage(services, draft, verdict),
+  original original: Revision(draft),
+  writer_key writer_key: String,
+  review_key review_key: String,
+  journal journal: FeedbackJournal(draft, verdict),
+) -> Result(RevisionResult(draft, verdict), Error(AgentError)) {
+  let driver = ReviewDriver(flow, stage, writer_key, review_key, journal)
+  use pin <- try(require_target(stage.writer, flow.registry))
+  use Nil <- try(validate_review_origin(driver, original.writer, pin))
+  run_round(driver, RoundState(1, original, None, []))
+}
+
 /// Run or recover one named review. Use a distinct journal key per round.
 /// The loader verifies the writer, session and draft against the original
 /// stage under current permissions. Supply the deterministic acceptance
@@ -3336,6 +3495,134 @@ fn validate_writer(
   case writer.organization == step.organization {
     True -> Ok(Nil)
     False -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn validate_review_origin(
+  driver: ReviewDriver(services, draft, verdict),
+  writer: Writer,
+  pin: Pin,
+) -> Result(Nil, Error(AgentError)) {
+  let run = driver.flow.parent.run
+  let step = StepKey(run.organization, run.id, run.pin, driver.review_key)
+  let identity = #(
+    driver.writer_key == driver.review_key,
+    writer.pin == pin,
+    writer.run == run.id,
+  )
+  case identity {
+    #(False, True, False) -> Ok(Nil)
+    _ -> Error(workflow_error(step, WorkflowChanged(step.key)))
+  }
+}
+
+fn get_round_key(key: String, number: Int) -> String {
+  key <> "/round-" <> int_to_string(number)
+}
+
+fn run_round(
+  driver: ReviewDriver(services, draft, verdict),
+  state: RoundState(draft, verdict),
+) -> Result(RevisionResult(draft, verdict), Error(AgentError)) {
+  let reviewer = driver.stage.reviewer
+  use round <- try(run_review_step(
+    driver.flow,
+    key: get_round_key(driver.review_key, state.number),
+    reviewer: reviewer.binding,
+    definition: reviewer.definition,
+    writer: state.original.writer,
+    draft: state.original.draft,
+    accepted: driver.stage.accepted,
+  ))
+  use receipt <- try(driver.journal.load(driver.flow.parent, round))
+  let record = ReviewRecord(round, receipt)
+  use cursor <- try(build_round_cursor(state.previous, record))
+  case state.number == driver.stage.rounds {
+    True -> get_last_review(cursor.progress, record, state.reversed)
+    False -> handle_review(driver, state, record, cursor)
+  }
+}
+
+fn build_round_cursor(
+  previous: Option(ReviewCursor(draft, verdict)),
+  record: ReviewRecord(draft, verdict),
+) -> Result(ReviewCursor(draft, verdict), Error(AgentError)) {
+  case previous {
+    None -> build_review_cursor(record, new(), new())
+    Some(cursor) -> get_next_review(cursor, record)
+  }
+}
+
+fn get_last_review(
+  progress: ReviewProgress(draft, verdict),
+  record: ReviewRecord(draft, verdict),
+  reversed: List(ReviewRecord(draft, verdict)),
+) -> Result(RevisionResult(draft, verdict), Error(AgentError)) {
+  case progress {
+    AcceptedDraft(draft) ->
+      Ok(RevisionAccepted(draft, reverse([record, ..reversed])))
+    FeedbackPending(_) -> Ok(ReviewBoundary(reverse([record, ..reversed])))
+    AwaitingRevision(_) ->
+      Error(workflow_error(
+        record.round.step,
+        WorkflowChanged(record.round.step.key),
+      ))
+  }
+}
+
+fn handle_review(
+  driver: ReviewDriver(services, draft, verdict),
+  state: RoundState(draft, verdict),
+  record: ReviewRecord(draft, verdict),
+  cursor: ReviewCursor(draft, verdict),
+) -> Result(RevisionResult(draft, verdict), Error(AgentError)) {
+  case cursor.progress {
+    AcceptedDraft(draft) ->
+      Ok(RevisionAccepted(draft, reverse([record, ..state.reversed])))
+    FeedbackPending(round) -> save_round_feedback(driver, state, round)
+    AwaitingRevision(_) -> run_next_revision(driver, state, record, cursor)
+  }
+}
+
+fn save_round_feedback(
+  driver: ReviewDriver(services, draft, verdict),
+  state: RoundState(draft, verdict),
+  round: ReviewRound(draft, verdict),
+) -> Result(RevisionResult(draft, verdict), Error(AgentError)) {
+  use receipt <- try(
+    save_review_feedback(round, driver.journal.commit(driver.flow.parent, _)),
+  )
+  let saved = ReviewRecord(round, receipt)
+  use cursor <- try(build_round_cursor(state.previous, saved))
+  run_next_revision(driver, state, saved, cursor)
+}
+
+fn run_next_revision(
+  driver: ReviewDriver(services, draft, verdict),
+  state: RoundState(draft, verdict),
+  record: ReviewRecord(draft, verdict),
+  cursor: ReviewCursor(draft, verdict),
+) -> Result(RevisionResult(draft, verdict), Error(AgentError)) {
+  let writer = driver.stage.writer
+  let number = state.number + 1
+  use revised <- try(run_revision_step(
+    driver.flow,
+    key: get_round_key(driver.writer_key, number),
+    writer: writer.binding,
+    definition: writer.definition,
+    review: record,
+  ))
+  case contains(cursor.children, revised.writer.run) {
+    True ->
+      Error(workflow_error(
+        record.round.step,
+        WorkflowChanged(record.round.step.key),
+      ))
+    False ->
+      run_round(
+        driver,
+        RoundState(number, revised, Some(cursor), [record, ..state.reversed]),
+      )
   }
 }
 

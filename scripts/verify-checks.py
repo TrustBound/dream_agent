@@ -36,6 +36,23 @@ def expect_type_error(root, problem, expression, markers, imports=""):
     print(f"Detected {problem}")
 
 
+def check_revision_forms(copy):
+    imports = ("import dream_agent/workflow.{create_revision_stage}\n"
+               "import dream_agent/config.{type Branch}")
+    expect_type_error(copy, "a reviewer that cannot read the draft",
+                      'fn(writer: Branch(Nil, Int, String), reviewer: Branch(Nil, Bool, Int)) { '
+                      'create_revision_stage(writer, reviewer:, accepted: fn(_) { True }, rounds: 2) }',
+                      ["Type mismatch", "String", "Bool"], imports)
+    expect_type_error(copy, "a writer that cannot accept the verdict",
+                      'fn(writer: Branch(Nil, Int, String), reviewer: Branch(Nil, String, Bool)) { '
+                      'create_revision_stage(writer, reviewer:, accepted: fn(_) { True }, rounds: 2) }',
+                      ["Type mismatch", "Int", "Bool"], imports)
+    expect_type_error(copy, "a stage with no review count",
+                      'fn(writer: Branch(Nil, Int, String), reviewer: Branch(Nil, String, Int)) { '
+                      'create_revision_stage(writer, reviewer:, accepted: fn(_) { True }) }',
+                      ["Incorrect arity", "rounds"], imports)
+
+
 def check_vote_forms(copy):
     imports = ("import dream_agent/workflow.{type Voter, Voters, add_vote_stage}\n"
                "pub type Decision { Pass Hold }")
@@ -150,6 +167,7 @@ def main():
         shutil.copytree(".", copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
         check_sponsorship(copy)
         check_schedule_forms(copy)
+        check_revision_forms(copy)
         check_vote_forms(copy)
         check_map_forms(copy)
         check_parallel_forms(copy)
