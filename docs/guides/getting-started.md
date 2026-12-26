@@ -9253,3 +9253,22 @@ pub fn reviewer(
   )
 }
 ```
+
+## Select Responses cache options
+
+Call `set_prompt_cache_options` only for a deployment that supports those options. Bind the request key to a trusted, nonempty organizational scope. Choose `ShortCache` for implicit reuse with a 30-minute minimum or `LongCache` for an explicit 12-hour minimum. The latter marks the end of the initial stable developer instructions. If there is no stable prefix, the adapter returns `UnsupportedCache` before dispatch. Put stable instructions before changing content. Never put private text in the key.
+
+`NoCache` omits the key, options and marks. The provider may still cache automatically. No lifetime promises deletion. See [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) for model support.
+
+### Serialize supported prompt cache options <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/response_cache.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/openai.{
+  type Request, serialize_request, set_prompt_cache_options,
+}
+
+pub fn response_cache(request: Request) -> Result(String, ProviderFailure) {
+  request |> set_prompt_cache_options |> serialize_request
+}
+```

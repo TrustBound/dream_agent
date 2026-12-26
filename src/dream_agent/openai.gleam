@@ -89,7 +89,12 @@ pub type ImageDetail {
 /// An input paired with a deliberate storage choice.
 pub opaque type Request {
   /// The internal settings never appear as free-form model arguments.
-  Request(input: ModelRequest, context: Context, detail: Option(String))
+  Request(
+    input: ModelRequest,
+    context: Context,
+    detail: Option(String),
+    prompt_cache_options: Bool,
+  )
 }
 
 /// Identify the Responses adapter and the caller's model.
@@ -176,7 +181,7 @@ pub fn create_request(
   input: ModelRequest,
   conversation: Conversation,
 ) -> Request {
-  Request(input, conversation_to_context(conversation), None)
+  Request(input, conversation_to_context(conversation), None, False)
 }
 
 /// Select the required detail for user images and tool result images.
@@ -203,6 +208,25 @@ pub fn create_request(
 /// ```
 pub fn set_image_detail(request: Request, detail: ImageDetail) -> Request {
   Request(..request, detail: Some(detail_to_string(detail)))
+}
+
+/// Declare that the selected model supports prompt_cache_options.
+/// Keep the requested cache policy and trusted organizational key.
+///
+/// ### Serialize supported prompt cache options <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/response_cache.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/failure.{type ProviderFailure}
+/// import dream_agent/openai.{
+///   type Request, serialize_request, set_prompt_cache_options,
+/// }
+///
+/// pub fn response_cache(request: Request) -> Result(String, ProviderFailure) {
+///   request |> set_prompt_cache_options |> serialize_request
+/// }
+/// ```
+pub fn set_prompt_cache_options(request: Request) -> Request {
+  Request(..request, prompt_cache_options: True)
 }
 
 /// Check references and emit the streamed Responses JSON body.
@@ -244,7 +268,12 @@ pub fn set_image_detail(request: Request, detail: ImageDetail) -> Request {
 /// }
 /// ```
 pub fn serialize_request(request: Request) -> Result(String, ProviderFailure) {
-  serialize_body(request.input, request.context, request.detail)
+  serialize_body(
+    request.input,
+    request.context,
+    request.detail,
+    request.prompt_cache_options,
+  )
 }
 
 /// Start a reader. Send unchecked deltas only to trusted consumers.

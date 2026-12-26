@@ -19,21 +19,92 @@ import dream_agent/openai.{
   serialize_request,
 }
 import dream_agent/provider.{
-  type ModelRequest, CurrentInstructions, HighEffort, LowEffort, MaximumEffort,
-  Model, ModelOptions, ModelRequest, ProviderState, ServerContext, ShortCache,
-  StableInstructions, StrictToolDefinition, ToolDefinition,
+  type ModelRequest, CurrentInstructions, HighEffort, LongCache, LowEffort,
+  MaximumEffort, Model, ModelOptions, ModelRequest, ProviderState, ServerContext,
+  ShortCache, StableInstructions, StrictToolDefinition, ToolDefinition,
 }
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import gleam/json.{int, object, string}
 import gleam/option.{Some}
+import snippets/response_cache.{response_cache}
 import snippets/responses_body.{responses_body}
 import snippets/responses_continuation.{responses_continuation}
 import snippets/responses_image.{responses_image}
 
 pub fn tests() -> TestSuite {
   describe("Responses input", [
+    it("encode explicit cache options in a scoped Responses request", fn() {
+      // Arrange
+      let turn =
+        ModelRequest(..input([]), cache: LongCache, instructions: [
+          StableInstructions("policy"),
+          StableInstructions("tools"),
+          CurrentInstructions("today"),
+        ])
+      let expected =
+        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"message\",\"role\":\"developer\",\"content\":\"policy\"},{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"tools\",\"prompt_cache_breakpoint\":{\"mode\":\"explicit\"}}]},{\"type\":\"message\",\"role\":\"developer\",\"content\":\"today\"}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"private-scope\",\"prompt_cache_options\":{\"mode\":\"explicit\",\"ttl\":\"12h\"}}"
+      // Act
+      let actual = response_cache(create_request(turn, Stateless))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(expected))
+      |> or_fail_with("Preserve instruction order and the approved lifetime")
+    }),
+    it("encode implicit cache options in a scoped Responses request", fn() {
+      // Arrange
+      let turn =
+        ModelRequest(..input([]), cache: ShortCache, instructions: [
+          StableInstructions("policy"),
+          StableInstructions("tools"),
+          CurrentInstructions("today"),
+        ])
+      let expected =
+        "{\"model\":\"sample\",\"stream\":true,\"max_output_tokens\":50,\"reasoning\":{\"effort\":\"medium\"},\"input\":[{\"type\":\"message\",\"role\":\"developer\",\"content\":\"policy\"},{\"type\":\"message\",\"role\":\"developer\",\"content\":\"tools\"},{\"type\":\"message\",\"role\":\"developer\",\"content\":\"today\"}],\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"private-scope\",\"prompt_cache_options\":{\"mode\":\"implicit\",\"ttl\":\"30m\"}}"
+      // Act
+      let actual = response_cache(create_request(turn, Stateless))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(expected))
+      |> or_fail_with("Preserve instruction order and the approved lifetime")
+    }),
+    it("reject an unbound key or a request without a stable prefix", fn() {
+      // Arrange
+      let unbound = ModelRequest(..input([]), cache: ShortCache, cache_key: "")
+      let changing =
+        ModelRequest(..input([]), cache: LongCache, instructions: [
+          CurrentInstructions("today"),
+        ])
+      let failure = Error(InvalidRequest(UnsupportedCache))
+      // Act
+      let actual = #(
+        response_cache(create_request(unbound, Stateless)),
+        response_cache(create_request(changing, Stateless)),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(failure, failure))
+      |> or_fail_with(
+        "Never mark a changing instruction or silently discard the policy",
+      )
+    }),
+    it("keep cache options absent when no marks are requested", fn() {
+      // Arrange
+      let turn = input([])
+      // Act
+      let actual = response_cache(create_request(turn, Stateless))
+      // Assert
+      actual
+      |> should
+      |> be_equal(encode(turn))
+      |> or_fail_with(
+        "Do not expose a scope or add marks to an ordinary request",
+      )
+    }),
     it(
       "encode an independent request without private context identifiers",
       fn() {
