@@ -5,12 +5,13 @@ import dream_agent/error.{AgentError, agent_error_to_dream_error}
 import dream_agent/hedge.{Candidate, HedgeControl, NoOutput, Selected}
 import dream_agent/limit.{Reservation}
 import dream_agent/outcome.{
-  AttemptConflict, ModelStepMismatch, ModelTaskFailed, OwnershipLost,
+  AttemptConflict, BudgetNotSet, ModelStepMismatch, ModelTaskFailed,
+  OwnershipLost,
 }
 import dream_agent/provider.{
-  type ModelAttempt, Admission, BudgetEntry, ModelAttempt, ModelReceived,
-  ModelRequest, NotAdmitted, Recorded, TextDelta, Unreconciled, create_settings,
-  provider,
+  type ModelAttempt, Admission, BudgetEntry, BudgetRefused, ModelAttempt,
+  ModelReceived, ModelRequest, NotAdmitted, Recorded, TextDelta, Unreconciled,
+  create_settings, provider,
 }
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
@@ -29,6 +30,43 @@ import snippets/race.{race}
 
 pub fn tests() -> TestSuite {
   describe("Hedged attempts", [
+    it("check both overlapping budgets before allowing either send", fn() {
+      // Arrange
+      let pending = new_subject()
+      let timer = new_subject()
+      let result = new_subject()
+      let denied = Recorded(BudgetRefused(problem(BudgetNotSet)))
+      let budget =
+        Admission(..gate(), admit: fn(work: ModelAttempt, _) {
+          let resume = new_subject()
+          send(pending, #(work.id, resume))
+          let Nil = receive_forever(resume)
+          Error(problem(BudgetNotSet))
+        })
+      let first = call(attempt(), forbidden, budget)
+      let second = call(other(), forbidden, budget)
+      let clock =
+        HedgeControl(..control(), arm: fn(signal) {
+          send(timer, signal)
+          Ok(Nil)
+        })
+      // Act
+      let _ = spawn_unlinked(fn() { send(result, race(first, second, clock)) })
+      let #(primary, resume_first) = receive_forever(pending)
+      send(receive_forever(timer), Nil)
+      let #(secondary, resume_second) = receive_forever(pending)
+      send(resume_first, Nil)
+      send(resume_second, Nil)
+      // Assert
+      #(primary, secondary, receive_forever(result))
+      |> should
+      |> be_equal(#(
+        attempt_id(),
+        other().id,
+        Ok(NoOutput(denied, Some(denied))),
+      ))
+      |> or_fail_with("Expected both hedge identities and no provider dispatch")
+    }),
     it("keep a primary response before the configured signal", fn() {
       // Arrange
       let first = call(attempt(), reply, gate())
