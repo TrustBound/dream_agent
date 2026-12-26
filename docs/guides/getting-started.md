@@ -8037,3 +8037,15 @@ Use the same `NeedParallel` interface as for parallel checks. A local driver ret
 Start with an agent and a local driver. The driver can call `create_state`, inspect `get_plan` and supply a checked reply without starting the runtime. To use the same definition as a child, register its binding and codecs. The admission transaction checks the parent, current tree claim and inherited budgets.
 
 An external scheduler can supply an authorized publication to an existing subscriber. Resolve the subscribers, prepare the input with `serialize_delivery` and use `restore_state` for the admitted run. A subscription never grants permission. Leave the schedule registry empty when the host owns the clock. If the host chooses a Dream schedule, the resulting publication goes through the same delivery path.
+
+## Keep the MCP tool list revision through selection
+
+For a typed modern `tools/list` response, call `start_tool_catalog` with the captured revision, request ID and a `CatalogQuery`. Select once on the returned `CatalogRequest` and release its monitor on completion or abandonment. It uses the same router as `start_tool_list`. A malformed envelope, missing name or invalid input schema shape fails the response. A successful `ToolCatalog` keeps the request revision, ordered offers and private response metadata. Pass that revision to `start_tool_call` after review. A change notification can invalidate a reply even while the caller is waiting to inspect it.
+
+Treat each `ToolOffer` as untrusted evidence. Its name, object input schema and remaining metadata do not establish that a tool is safe. Resolve the full supported schema, transport requirements and caller permissions before offering or invoking a tool. Never generate an authorization grant from an annotation.
+
+Bind the query to an opaque local reference for the current authorization context. Rotate the reference when credentials or access change. Keep every response in its original audience, even if the peer labels it public. The reference stays local. Retain the original `ttlMs`, `cacheScope` and any `nextCursor` as private evidence.
+
+The harness owns storage. Before reuse, call `is_catalog_fresh` with the current revision from `load_tool_revision`, the intended query and the monotonic time since transport receipt. Include time in the mailbox. If receipt time is unknown, fetch again. A positive whole number of milliseconds expires at the exact boundary. Zero, negative and fractional hints permit use of the current response only. A changed revision, audience or request invalidates reuse. Multi-round requests containing `inputResponses` or `requestState` are never reusable.
+
+A `Some` continuation means this page may be incomplete. To request the next page call `start_next_catalog` with that continuation, a new ID and the current audience reference. The original connection and parameters travel with the opaque cursor. Each page has its own lifetime. A scope change is an invalid packet. No background request runs. A terminal page has no continuation. Even a complete traversal need not be a consistent snapshot.

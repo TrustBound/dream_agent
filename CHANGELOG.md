@@ -12,6 +12,8 @@
 
 ### Added
 
+- Read typed MCP tool offers with their original connection revision using `start_tool_catalog`. A stale prepared request now reports `ToolListChanged`. Check freshness per audience and follow each opaque continuation explicitly.
+
 - Verify one definition through direct stepping, child admission, an external message and an optional schedule.
 
 - Apply one registered worker per list item with `add_map_stage` and collect results in input order.

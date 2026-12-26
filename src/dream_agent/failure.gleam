@@ -117,6 +117,8 @@ pub type McpFailure {
   DiscoveryConflict
   /// A tool list was invalidated before its response arrived.
   ToolListChanged
+  /// The caller changed authorization contexts between pages.
+  CatalogAudienceChanged
   /// An outbound ID was already used by this client on this connection.
   ReusedRequest(id: RpcId)
   /// There is no outstanding local request for this exact ID.

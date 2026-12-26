@@ -5,7 +5,7 @@ import dream_agent/action.{AttemptId}
 import dream_agent/anthropic_test.{request as model_input}
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/failure.{
-  type McpFailure, ConnectionLost, CredentialChanged,
+  type McpFailure, CatalogAudienceChanged, ConnectionLost, CredentialChanged,
   CredentialConnectionChanged, CredentialLoadCrashed, CredentialSendCrashed,
   DiscoveryConflict, InvalidDocument, InvalidEnvelope, InvalidEvent,
   InvalidHttpResponse, InvalidPacket, OperationDenied, PostFailed,
@@ -16,15 +16,16 @@ import dream_agent/failure.{
 import dream_agent/identity.{type RpcId, IntegerId, RunId, TextId}
 import dream_agent/limit.{Reservation}
 import dream_agent/mcp.{
-  type Answer, type Discovery, type HttpResponse, type HttpTransport,
-  type Incoming, type Outbound, type Pending, type Post, type RootRequest,
-  type Session, type ToolCall, type Transport, Accept, Call, Cancel,
-  CredentialTransport, Decline, Discovering, Discovery, ElicitationModes,
-  ElicitationRequested, HttpResponse, HttpTransport, Inconclusive, Initializing,
-  InvalidDiscovery, InvalidInitialization, InvalidOffer, Legacy, LegacyHandshake,
-  Matched, Modern, ModernRejected, Notification, PeerRequest, Post, PostNotice,
-  Primed, RootsRequested, Sampled, Sampling, SamplingRequested, ToolCall,
-  Undiscovered, VersionRequired, Withheld, start_request,
+  type Answer, type CatalogRequest, type Discovery, type HttpResponse,
+  type HttpTransport, type Incoming, type Outbound, type Pending, type Post,
+  type RootRequest, type Session, type ToolCall, type Transport, Accept, Call,
+  Cancel, CatalogQuery, CredentialTransport, Decline, Discovering, Discovery,
+  ElicitationModes, ElicitationRequested, HttpResponse, HttpTransport,
+  Inconclusive, Initializing, InvalidDiscovery, InvalidInitialization,
+  InvalidOffer, Legacy, LegacyHandshake, Matched, Modern, ModernRejected,
+  Notification, PeerRequest, Post, PostNotice, Primed, RootsRequested, Sampled,
+  Sampling, SamplingRequested, ToolCall, ToolOffer, Undiscovered,
+  VersionRequired, Withheld, start_request,
 }
 import dream_agent/message.{UserMessage, UserText}
 import dream_agent/mock_model.{Closed, Exchange, Received, create_text_reply}
@@ -49,17 +50,19 @@ import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{namespace_url, nil}
-import gleam/dict.{from_list, new}
+import gleam/dict.{from_list, get, insert, new}
 import gleam/dynamic.{int, string}
 import gleam/dynamic/decode.{DecodeError, dynamic}
 import gleam/erlang/process.{
   type Subject, demonitor_process, kill, new_subject, receive_forever,
   selector_receive_forever, send, spawn, spawn_unlinked,
 }
+import gleam/erlang/reference.{new as new_reference}
 import gleam/json.{object, parse as parse_json, string as json_string}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{is_error}
 import gleam/set.{from_list as scope_set}
+import gleam/time/duration.{milliseconds, nanoseconds}
 import script_support.{load_script_events}
 import snippets/adapter.{capabilities}
 import snippets/credential_post.{post_with_grant}
@@ -73,6 +76,7 @@ import snippets/modern_tools.{discover_tools, invoke_tool, read_revision}
 import snippets/peer_callbacks.{sample_model, share_paths}
 import snippets/scenario.{scenario}
 import snippets/scripted_model.{scripted_model}
+import snippets/tool_catalog.{check_freshness, next_page, request_catalog}
 
 type CredentialEvent {
   Loaded(CredentialBinding)
@@ -89,6 +93,573 @@ type Source {
 
 pub fn tests() -> TestSuite {
   describe("MCP connection", [
+    it("expire a catalog at the exact advertised millisecond", fn() {
+      // Arrange
+      let query = catalog_query()
+      let #(session, transport, _, catalog) = load_page(query, "5")
+      let assert Ok(current) = read_revision(session)
+      // Act
+      let actual = #(
+        check_freshness(catalog, current, query, nanoseconds(4_999_999)),
+        check_freshness(catalog, current, query, milliseconds(5)),
+        check_freshness(catalog, current, query, nanoseconds(-1)),
+      )
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(True, False, False))
+      |> or_fail_with(
+        "The boundary is exclusive and negative age is inconclusive",
+      )
+    }),
+    it("keep a whole number expressed with a decimal point", fn() {
+      // Arrange
+      let query = catalog_query()
+      let #(_, transport, _, catalog) = load_page(query, "2.0")
+      // Act
+      let actual =
+        check_freshness(catalog, catalog.revision, query, milliseconds(1))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(True)
+      |> or_fail_with("The numeric lifetime is two whole milliseconds")
+    }),
+    it("treat zero as immediately stale", fn() {
+      // Arrange
+      let query = catalog_query()
+      let #(_, transport, _, catalog) = load_page(query, "0")
+      // Act
+      let actual =
+        check_freshness(catalog, catalog.revision, query, milliseconds(0))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(False)
+      |> or_fail_with("Zero cannot establish freshness")
+    }),
+    it("keep a negative lifetime only as original evidence", fn() {
+      // Arrange
+      let query = catalog_query()
+      let #(_, transport, _, catalog) = load_page(query, "-1")
+      // Act
+      let actual = #(
+        get(catalog.metadata, "ttlMs"),
+        check_freshness(catalog, catalog.revision, query, milliseconds(0)),
+      )
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(int(-1)), False))
+      |> or_fail_with("A negative hint cannot establish freshness")
+    }),
+    it("avoid rounding a fractional lifetime into a usable duration", fn() {
+      // Arrange
+      let query = catalog_query()
+      let #(_, transport, _, catalog) = load_page(query, "3.5")
+      // Act
+      let actual =
+        check_freshness(catalog, catalog.revision, query, milliseconds(1))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(False)
+      |> or_fail_with("A fractional hint cannot authorize reuse")
+    }),
+    it("exclude multi-round input from catalog reuse", fn() {
+      // Arrange
+      let query =
+        CatalogQuery(
+          new_reference(),
+          from_list([#("inputResponses", object([]))]),
+        )
+      let #(_, transport, _, catalog) = load_page(query, "5")
+      // Act
+      let actual =
+        check_freshness(catalog, catalog.revision, query, milliseconds(0))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(False)
+      |> or_fail_with("Input responses depend on previous user choices")
+    }),
+    it("exclude continuation state from multi-round request caching", fn() {
+      // Arrange
+      let query =
+        CatalogQuery(
+          new_reference(),
+          from_list([#("requestState", json_string("state"))]),
+        )
+      let #(_, transport, _, catalog) = load_page(query, "5")
+      // Act
+      let actual =
+        check_freshness(catalog, catalog.revision, query, milliseconds(0))
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(False)
+      |> or_fail_with("Request state is not an ordinary pagination cursor")
+    }),
+    it("bind freshness and continuation to the original audience", fn() {
+      // Arrange
+      let #(_, transport, _, catalog) = load_page(catalog_query(), "5")
+      let assert Some(next) = catalog.continuation
+      let changed = catalog_query()
+      // Act
+      let actual = #(
+        check_freshness(catalog, catalog.revision, changed, milliseconds(1)),
+        next_page(next, IntegerId(9), changed.audience),
+      )
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        False,
+        Error(Conflict(
+          "MCP catalog audience changed",
+          cause(CatalogAudienceChanged),
+        )),
+      ))
+      |> or_fail_with("A changed credential context must start its own request")
+    }),
+    it("invalidate a fresh page and its continuation on a list change", fn() {
+      // Arrange
+      let query = catalog_query()
+      let #(session, transport, _, catalog) = load_page(query, "5")
+      let assert Some(next) = catalog.continuation
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+        )
+      let assert Ok(current) = read_revision(session)
+      // Act
+      let assert Ok(request) = next_page(next, IntegerId(9), query.audience)
+      let actual = #(
+        check_freshness(catalog, current, query, milliseconds(1)),
+        receive_catalog(request),
+      )
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(
+        False,
+        Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+      ))
+      |> or_fail_with("A continuation cannot cross a changed list")
+    }),
+    it(
+      "request the exact opaque cursor and apply the next page's own lifetime",
+      fn() {
+        // Arrange
+        let query =
+          CatalogQuery(
+            new_reference(),
+            from_list([#("filter", json_string("local"))]),
+          )
+        let #(_, transport, wire, first) = load_page(query, "0")
+        let assert Some(next) = first.continuation
+        let later =
+          CatalogQuery(
+            ..query,
+            parameters: insert(
+              query.parameters,
+              "cursor",
+              json_string("a+/==?"),
+            ),
+          )
+        let assert Ok(expected) =
+          parse_json(
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\",\"params\":{\"filter\":\"local\",\"cursor\":\"a+/==?\",\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"Harness\",\"version\":\"1.0\"},\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+            dynamic,
+          )
+        // Act
+        let assert Ok(request) = next_page(next, IntegerId(9), query.audience)
+        let #(_, document) = read_document(receive_forever(wire))
+        let assert Ok(_) =
+          accept_document(
+            transport,
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{\"resultType\":\"complete\",\"cacheScope\":\"private\",\"ttlMs\":7,\"tools\":[]}}",
+          )
+        let assert Ok(last) = receive_catalog(request)
+        let actual = #(
+          parse_json(document, dynamic),
+          last.continuation,
+          check_freshness(last, first.revision, later, milliseconds(6)),
+          check_freshness(last, first.revision, query, milliseconds(6)),
+        )
+        close_transport(transport)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(Ok(expected), None, True, False))
+        |> or_fail_with(
+          "Request only the chosen page and never reuse it for the first page",
+        )
+      },
+    ),
+    it("reject a change of scope on a subsequent page", fn() {
+      // Arrange
+      let query = catalog_query()
+      let #(_, transport, wire, first) = load_page(query, "10")
+      let assert Some(next) = first.continuation
+      let assert Ok(request) = next_page(next, IntegerId(9), query.audience)
+      let _sent = receive_forever(wire)
+      // Act
+      let assert Ok(_) =
+        accept_document(
+          transport,
+          "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{\"resultType\":\"complete\",\"cacheScope\":\"public\",\"ttlMs\":7,\"tools\":[]}}",
+        )
+      let actual = receive_catalog(request)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid MCP message",
+          cause(
+            InvalidPacket([
+              DecodeError("original cache scope", "String", ["cacheScope"]),
+            ]),
+          ),
+        )),
+      )
+      |> or_fail_with("A private list cannot become public on the next page")
+    }),
+    it("return connection loss through a pending catalog selector", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let request = request_catalog(revision, IntegerId(8), catalog_query())
+      let _sent = receive_forever(wire)
+      // Act
+      close_transport(transport)
+      let actual = receive_catalog(request)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Unavailable("MCP connection closed", cause(ConnectionLost))),
+      )
+      |> or_fail_with("Retain the original connection failure")
+    }),
+    it(
+      "report an invalidated catalog request before dispatch and leave the ID unused",
+      fn() {
+        // Arrange
+        let #(session, transport, wire) = open_modern()
+        let assert Ok(original) = read_revision(session)
+        let assert Ok(_) =
+          accept_document(
+            transport,
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+          )
+        let assert Ok(latest) = read_revision(session)
+        // Act
+        let stale =
+          receive_catalog(request_catalog(
+            original,
+            IntegerId(8),
+            catalog_query(),
+          ))
+        let pending = request_catalog(latest, IntegerId(8), catalog_query())
+        let _sent = receive_forever(wire)
+        let assert Ok(Matched(IntegerId(8))) =
+          accept_document(
+            transport,
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\":[]}}",
+          )
+        let assert Ok(catalog) = receive_catalog(pending)
+        let actual = #(stale, catalog.revision)
+        close_transport(transport)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+          latest,
+        ))
+        |> or_fail_with("Only the submitted request owns that ID")
+      },
+    ),
+    it(
+      "keep tool order, annotations and private list evidence on the original revision",
+      fn() {
+        // Arrange
+        let #(session, transport, wire) = open_modern()
+        let assert Ok(revision) = read_revision(session)
+        let request = request_catalog(revision, IntegerId(8), catalog_query())
+        let _sent = receive_forever(wire)
+        let assert Ok(hints) = parse_json("{\"readOnlyHint\":true}", dynamic)
+        let fields =
+          from_list([#("type", string("object")), #("x-extra", int(42))])
+        let details =
+          from_list([#("annotations", hints), #("title", string("original"))])
+        let metadata =
+          from_list([
+            #("resultType", string("complete")),
+            #("ttlMs", int(0)),
+            #("cacheScope", string("private")),
+            #("nextCursor", string("opaque")),
+            #("more", int(1)),
+          ])
+        // Act
+        let assert Ok(Matched(IntegerId(8))) =
+          accept_document(
+            transport,
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"more\":1,\"nextCursor\":\"opaque\",\"tools\":[{\"name\":\"lookup\",\"inputSchema\":{\"type\":\"object\",\"x-extra\":42},\"annotations\":{\"readOnlyHint\":true},\"title\":\"original\"},{\"name\":\"other\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+          )
+        let assert Ok(catalog) = receive_catalog(request)
+        let actual = #(catalog.revision, catalog.tools, catalog.metadata)
+        close_transport(transport)
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          revision,
+          [
+            ToolOffer("lookup", fields, details),
+            ToolOffer("other", from_list([#("type", string("object"))]), new()),
+          ],
+          metadata,
+        ))
+        |> or_fail_with(
+          "Retain untrusted evidence without treating the read-only claim as permission",
+        )
+      },
+    ),
+    it(
+      "refuse a prepared call after a change between delivery and selection",
+      fn() {
+        // Arrange
+        let #(session, transport, wire) = open_modern()
+        let assert Ok(original) = read_revision(session)
+        let request = request_catalog(original, IntegerId(9), catalog_query())
+        let _sent = receive_forever(wire)
+        let assert Ok(Matched(IntegerId(9))) =
+          accept_document(
+            transport,
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{\"resultType\":\"complete\",\"ttlMs\":3.5,\"cacheScope\":\"public\",\"tools\":[{\"name\":\"lookup\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+          )
+        let assert Ok(_) =
+          accept_document(
+            transport,
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+          )
+        // Act
+        let assert Ok(catalog) = receive_catalog(request)
+        let assert Ok(pending) =
+          invoke_tool(catalog.revision, build_checked_tool())
+        let actual = load_answer(pending)
+        close_transport(transport)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+        )
+        |> or_fail_with("Never pair a queued reply with a newer revision")
+      },
+    ),
+    it(
+      "preserve an in-flight list invalidation before decoding the reply",
+      fn() {
+        // Arrange
+        let #(session, transport, wire) = open_modern()
+        let assert Ok(original) = read_revision(session)
+        let request = request_catalog(original, IntegerId(8), catalog_query())
+        let _sent = receive_forever(wire)
+        let assert Ok(_) =
+          accept_document(
+            transport,
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
+          )
+        // Act
+        let assert Ok(_) =
+          accept_document(
+            transport,
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}",
+          )
+        let actual = receive_catalog(request)
+        close_transport(transport)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+        )
+        |> or_fail_with(
+          "Keep the revision error ahead of the malformed stale response",
+        )
+      },
+    ),
+    it("accept an empty tool result on the HTTP path", fn() {
+      // Arrange
+      let #(session, transport, wire) = open_modern()
+      let assert Ok(revision) = read_revision(session)
+      let request = request_catalog(revision, IntegerId(8), catalog_query())
+      let outgoing = receive_forever(wire)
+      let http =
+        build_fixture(
+          Ok(
+            HttpResponse(200, "application/json", [
+              Ok(<<
+                "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\",\"cacheScope\":\"public\",\"ttlMs\":0,\"tools\":[]}}":utf8,
+              >>),
+            ]),
+          ),
+        )
+      // Act
+      let assert Ok(Nil) = send_request(outgoing, http)
+      let assert Ok(catalog) = receive_catalog(request)
+      let actual = #(catalog.revision, catalog.tools)
+      close_transport(transport)
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(revision, []))
+      |> or_fail_with("An empty result is a valid observation")
+    }),
+    it("reject a different result kind", fn() {
+      // Arrange
+      let message =
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"unexpected\",\"cacheScope\":\"private\",\"ttlMs\":0,\"tools\":[]}}"
+      // Act
+      let actual = read_bad_catalog(message)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid MCP message",
+          cause(
+            InvalidPacket([
+              DecodeError("complete result", "String", ["resultType"]),
+            ]),
+          ),
+        )),
+      )
+      |> or_fail_with("Report only the invalid field path and wire shape")
+    }),
+    it("reject an unknown reuse scope", fn() {
+      // Arrange
+      let message =
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\",\"cacheScope\":\"untrusted\",\"ttlMs\":0,\"tools\":[]}}"
+      // Act
+      let actual = read_bad_catalog(message)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid MCP message",
+          cause(
+            InvalidPacket([
+              DecodeError("public or private cache scope", "String", [
+                "cacheScope",
+              ]),
+            ]),
+          ),
+        )),
+      )
+      |> or_fail_with("Report only the invalid field path and wire shape")
+    }),
+    it("retain the path of a malformed lifetime", fn() {
+      // Arrange
+      let message =
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\",\"cacheScope\":\"private\",\"ttlMs\":\"forever\",\"tools\":[]}}"
+      // Act
+      let actual = read_bad_catalog(message)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid MCP message",
+          cause(InvalidPacket([DecodeError("Int", "String", ["ttlMs"])])),
+        )),
+      )
+      |> or_fail_with("Report only the invalid field path and wire shape")
+    }),
+    it("reject a malformed continuation without discarding it", fn() {
+      // Arrange
+      let message =
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\",\"cacheScope\":\"private\",\"ttlMs\":0,\"tools\":[],\"nextCursor\":4}}"
+      // Act
+      let actual = read_bad_catalog(message)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid MCP message",
+          cause(InvalidPacket([DecodeError("String", "Int", ["nextCursor"])])),
+        )),
+      )
+      |> or_fail_with("Report only the invalid field path and wire shape")
+    }),
+    it("preserve the offending tool position on a missing input schema", fn() {
+      // Arrange
+      let message =
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\",\"cacheScope\":\"private\",\"ttlMs\":0,\"tools\":[{\"name\":\"secret\"}]}}"
+      // Act
+      let actual = read_bad_catalog(message)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(Invalid(
+          "Invalid MCP message",
+          cause(
+            InvalidPacket([
+              DecodeError("Field", "Nothing", ["tools", "0", "inputSchema"]),
+            ]),
+          ),
+        )),
+      )
+      |> or_fail_with("Report only the invalid field path and wire shape")
+    }),
+    it(
+      "reject a later non-object schema without returning a partial catalog",
+      fn() {
+        // Arrange
+        let message =
+          "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\",\"cacheScope\":\"private\",\"ttlMs\":0,\"tools\":[{\"name\":\"first\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"private\",\"inputSchema\":{\"type\":\"array\"}}]}}"
+        // Act
+        let actual = read_bad_catalog(message)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Error(Invalid(
+            "Invalid MCP message",
+            cause(
+              InvalidPacket([
+                DecodeError("object input schema", "String", [
+                  "tools",
+                  "1",
+                  "inputSchema",
+                  "type",
+                ]),
+              ]),
+            ),
+          )),
+        )
+        |> or_fail_with("Report only the invalid field path and wire shape")
+      },
+    ),
+
     it("send with an exact grant and unchanged request document", fn() {
       // Arrange
       let source =
@@ -870,12 +1441,14 @@ pub fn tests() -> TestSuite {
           "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}",
         )
       let assert Ok(pending) = invoke_tool(revision, build_checked_tool())
-      let actual = load_answer(pending) |> is_error
+      let actual = load_answer(pending)
       close_transport(transport)
       // Assert
       actual
       |> should
-      |> be_equal(True)
+      |> be_equal(
+        Error(Conflict("MCP tool list changed", cause(ToolListChanged))),
+      )
       |> or_fail_with(
         "Expected the negotiated client to invalidate prepared tools on a list change",
       )
@@ -4673,6 +5246,23 @@ pub fn tests() -> TestSuite {
   ])
 }
 
+fn receive_catalog(request: CatalogRequest) {
+  let answer = selector_receive_forever(request.replies)
+  demonitor_process(request.watch)
+  answer
+}
+
+fn read_bad_catalog(message: String) {
+  let #(session, transport, wire) = open_modern()
+  let assert Ok(revision) = read_revision(session)
+  let request = request_catalog(revision, IntegerId(8), catalog_query())
+  let _sent = receive_forever(wire)
+  let assert Ok(Matched(IntegerId(8))) = accept_document(transport, message)
+  let answer = receive_catalog(request)
+  close_transport(transport)
+  answer
+}
+
 fn load_answer(pending: Pending) -> Answer {
   let answer = selector_receive_forever(pending.replies)
   demonitor_process(pending.watch)
@@ -4968,4 +5558,22 @@ fn posted() -> CredentialEvent {
       "application/json, text/event-stream",
     ),
   )
+}
+
+fn catalog_query() {
+  CatalogQuery(new_reference(), new())
+}
+
+fn load_page(query, lifetime) {
+  let #(session, transport, wire) = open_modern()
+  let assert Ok(revision) = read_revision(session)
+  let pending = request_catalog(revision, IntegerId(8), query)
+  let _sent = receive_forever(wire)
+  let document =
+    "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"resultType\":\"complete\",\"cacheScope\":\"private\",\"ttlMs\":"
+    <> lifetime
+    <> ",\"nextCursor\":\"a+/==?\",\"tools\":[]}}"
+  let assert Ok(_) = accept_document(transport, document)
+  let assert Ok(page) = receive_catalog(pending)
+  #(session, transport, wire, page)
 }
