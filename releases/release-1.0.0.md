@@ -200,6 +200,8 @@ Dream Agent provides building blocks for a harness you control. This first slice
 
 ## What's New
 
+- Retain version-specific procedure publication decisions independently of removable instruction text.
+
 - Offer typed memory operations in declaration order through the standard agent tool path.
 
 - Compose typed memory lookups and saves with journaled recovery.
