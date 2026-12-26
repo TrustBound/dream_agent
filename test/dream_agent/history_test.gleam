@@ -16,9 +16,9 @@ import dream_agent/failure.{
 }
 import dream_agent/history.{
   type Entry, type History, type Origin, type ReplyPart, type Selection,
-  type Source, type Sourced, Derived, Exchange, Input, Original, PrivateItem,
-  Reflection, Reply, Selection, Source, Sourced, Text, Untraceable, get_messages,
-  get_sources, load_history,
+  type Source, type Sourced, CachePrefix, Derived, Exchange, Input, Original,
+  PrivateItem, Reflection, Reply, Selection, Source, Sourced, Text, Untraceable,
+  get_messages, get_sources, load_history,
 }
 import dream_agent/identity.{RunId, SessionId}
 import dream_agent/message.{
@@ -27,13 +27,17 @@ import dream_agent/message.{
   ToolUse, UserMessage, UserText, create_provider_data, get_provider_payload,
 }
 import dream_agent/outcome.{AmbiguousToolCalls, HistoryDenied, RunNotFound}
-import dream_agent/provider.{HighEffort, ModelRequest, ProviderState}
+import dream_agent/provider.{
+  HighEffort, LongCache, Model, ModelRequest, NoCache, ProviderState, ShortCache,
+}
 import dream_errors.{type Error, Failed, Invalid, NotFound}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{nil, v5}
+import gleam/erlang/process.{new_subject, receive_forever, send}
 import gleam/json.{object, string, to_string}
+import gleam/list.{map}
 import gleam/option.{type Option, None, Some}
 import gleam/set.{from_list}
 import gleam/string.{contains, replace, split_once}
@@ -42,6 +46,7 @@ import snippets/context_receipt.{read_edits, read_summary}
 import snippets/continue_summary.{continue_summary}
 import snippets/fallback_request.{fallback_request}
 import snippets/request_summary.{request_summary}
+import snippets/reuse_prefix.{reuse_prefix}
 
 type Operation {
   Read
@@ -49,6 +54,95 @@ type Operation {
 
 pub fn tests() -> TestSuite {
   describe("Journal input for the current audience", [
+    it(
+      "reuse a matching fork only while all current readers can read every input",
+      fn() {
+        // Arrange
+        let prefix = cache_prefix()
+        let access = audience([Some(reader())])
+        let reads = new_subject()
+        let readable = fn(sources, view) {
+          send(reads, #(sources, view))
+          Ok(from_list(sources))
+        }
+        // Act
+        let matched = reuse_prefix(prefix, prefix, access, readable)
+        let changed =
+          reuse_prefix(prefix, prefix, access, fn(_, _) {
+            Ok(from_list(public_sources()))
+          })
+        let actual = #(matched, changed, receive_forever(reads))
+        // Assert
+        actual
+        |> should
+        |> be_equal(#(
+          Ok(True),
+          Ok(False),
+          #([source("entry"), source("summary"), source("secret")], access),
+        ))
+        |> or_fail_with(
+          "Check all roles and transitive dependencies in one read",
+        )
+      },
+    ),
+    it(
+      "reject changed encoding, policy, model, scope and incomplete lineage before lookup",
+      fn() {
+        // Arrange
+        let prefix = cache_prefix()
+        let other = Model(..prefix.model, provider: "different")
+        let changes = [
+          CachePrefix(..prefix, bytes: <<"changed":utf8>>),
+          CachePrefix(..prefix, policy: LongCache),
+          CachePrefix(..prefix, scope: "other"),
+          CachePrefix(..prefix, model: other),
+          CachePrefix(..prefix, origins: [origin("entry")]),
+        ]
+        let invalid = [
+          CachePrefix(..prefix, policy: NoCache),
+          CachePrefix(..prefix, bytes: <<>>),
+          CachePrefix(..prefix, scope: ""),
+          CachePrefix(..prefix, origins: []),
+          CachePrefix(..prefix, origins: [Untraceable]),
+          CachePrefix(..prefix, origins: [Derived(source("entry"), [])]),
+        ]
+        // Act
+        let a = map(changes, fn(value) { compare_without_read(prefix, value) })
+        let b = map(invalid, fn(value) { compare_without_read(value, value) })
+        // Assert
+        #(a, b)
+        |> should
+        |> be_equal(#(
+          map(changes, fn(_) { Ok(False) }),
+          map(invalid, fn(_) { Ok(False) }),
+        ))
+        |> or_fail_with("Never infer reuse from the cache key")
+      },
+    ),
+    it("compare direct provider bytes with the selected lifetime", fn() {
+      // Arrange
+      let input =
+        ModelRequest(
+          ..request([UserMessage([UserText("Question")])]),
+          cache: ShortCache,
+        )
+      let assert Ok(short) = serialize_request(input)
+      let assert Ok(long) =
+        serialize_request(ModelRequest(..input, cache: LongCache))
+      let previous = CachePrefix(..cache_prefix(), bytes: <<short:utf8>>)
+      let current = CachePrefix(..previous, bytes: <<long:utf8>>)
+      // Act
+      let actual = #(
+        contains(short, "\"ttl\":\"5m\""),
+        contains(long, "\"ttl\":\"1h\""),
+        compare_without_read(previous, current),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(True, True, Ok(False)))
+      |> or_fail_with("Effective provider marks are part of the bytes")
+    }),
     it("reject structured output before preparing the summary wire body", fn() {
       // Arrange
       let assert Ok(view) = shared_history()
@@ -1248,4 +1342,16 @@ fn continuation_view(entry: Entry, readable: List(Source)) -> History {
       for: audience([Some(reader())]),
     )
   view
+}
+
+fn cache_prefix() {
+  let input = request([])
+  CachePrefix(input.model, ShortCache, input.cache_key, <<"ordered":utf8>>, [
+    origin("entry"),
+    Derived(source("summary"), [source("secret")]),
+  ])
+}
+
+fn compare_without_read(first, second) {
+  reuse_prefix(first, second, audience([]), fn(_, _) { panic })
 }
