@@ -12,6 +12,8 @@
 
 ### Added
 
+- Send a float-vector batch through the trusted transport and save usage before correlating indexed vectors.
+
 - Pair original input with checked model output for a typed, replayable update stage.
 
 - Preserve typed check refusals and skip downstream stages on both first execution and replay.

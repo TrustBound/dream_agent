@@ -56,6 +56,7 @@ import dream_agent/mode_test
 import dream_agent/money_test
 import dream_agent/oauth_test
 import dream_agent/offline_test
+import dream_agent/openai_embedding_test
 import dream_agent/openai_state_test
 import dream_agent/openai_stream_test
 import dream_agent/openai_test
@@ -115,6 +116,7 @@ pub fn main() {
     execution_test.tests(),
     command_test.tests(),
     outcome_test.tests(),
+    openai_embedding_test.tests(),
     openai_test.tests(),
     openai_stream_test.tests(),
     openai_state_test.tests(),
