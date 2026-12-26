@@ -80,6 +80,7 @@ $query$ USING pg_temp.id(99000), readers, sources, pg_temp.id(99009),
               mode,'simple'::regconfig,'policy','[1,0]'::vector;
  END
 $$;
+:restore
 DO $test$
 DECLARE
  sales agent_reader_columns := ('red','lee',ARRAY['sales'],false);

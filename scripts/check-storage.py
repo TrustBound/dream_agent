@@ -2538,6 +2538,9 @@ def check_memory_search(psql, env, support, execute):
     search = (directory / "search.sql").read_text()
     exercise = (ROOT / "test/sql/memory_search.sql").read_text().replace(":query", search)
     exercise = exercise.replace(":removal", (directory / "forget.sql").read_text())
+    restored = (ROOT / "test/sql/mixed_restore.sql").read_text()
+    restored = restored.replace(":resume", (ROOT / "priv/feed/resume.sql").read_text().strip().removesuffix(";"))
+    exercise = exercise.replace(":restore", restored)
     execute(support + "BEGIN; CREATE EXTENSION vector; " +
             "SELECT pg_temp.verify(vector_available,'pgvector detected') FROM (" +
             capability.strip().removesuffix(";") + ") v; SET LOCAL ROLE fixture_migrator;" +
