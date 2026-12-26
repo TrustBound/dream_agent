@@ -8184,3 +8184,9 @@ If the harness separately authorizes a new attempt for the same intent, carry th
 ## Check the private PKCE verifier
 
 The adapter generates a fresh, high-entropy PKCE verifier and stores it privately. Dream Agent checks the syntax in `build_authorization_fields` before creating the S256 challenge and again in `build_token_request` after matching the binding. RFC 7636 section 4.1 permits 43 to 128 ASCII letters, digits and characters from `-._~`. An invalid value returns `InvalidCodeVerifier` without including the secret. Never trim or repair the value.
+
+## Check effects after a lost receipt
+
+When the first worker loses its receipt, query the destination by the original action reference and revision. A read can return evidence, an inconclusive answer or an unsupported result. None of those outcomes authorizes another write or supplies a goal judgment.
+
+Check duplicate protection and rejection of outdated writes separately. A destination can implement either, both or neither. A fresh refund for the same amount needs its own action reference. Use the destination fixture in `test/dream_agent/destination_test.gleam` to compare these cases independently of worker history.

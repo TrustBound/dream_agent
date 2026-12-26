@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Verify the difference between retrying a refund and requesting another one after worker loss.
+
 - Reject malformed PKCE verifiers at both public client boundaries without exposing the secret.
 
 - Check the intended action, revision and attempt independently of the remote task and RPC IDs.
