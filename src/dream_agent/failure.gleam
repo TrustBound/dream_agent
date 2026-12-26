@@ -457,3 +457,17 @@ pub type RemoteAgentFailure {
   /// No correlated event arrived before end of stream.
   MissingRemoteReply
 }
+
+/// An invalid embedding response. Do not retain private text or vectors.
+pub type EmbeddingFailure {
+  /// The offline fixture did not expect these inputs.
+  UnexpectedDocuments
+  /// No input exists at the reported position.
+  UnexpectedEmbedding(index: Int)
+  /// A second result for the same input.
+  DuplicateEmbedding(index: Int)
+  /// A position was left unanswered.
+  MissingEmbedding(index: Int)
+  /// The result does not belong to the declared vector space.
+  WrongDimensions(index: Int, expected: Int, actual: Int)
+}

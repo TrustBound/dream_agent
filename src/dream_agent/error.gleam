@@ -48,14 +48,14 @@ import dream_agent/outcome.{
   AttemptConflict, AttemptNotFound, BudgetChanged, BudgetNotSet, BudgetReached,
   BudgetScopeMismatch, ConfigInvalid, ContentRemoved, CopyFailed,
   CrashThresholdReached, DecisionChanged, DecisionClosed, DecisionNotFound,
-  DefinitionUnavailable, EditDoesNotFit, ExposureUnbounded, FeedMismatch,
-  GuardrailCrashed, GuardrailRejected, HistoryDenied, InvalidAllowance,
-  InvalidHelperId, InvalidRateHeader, InvalidRule, InvalidStepReply,
-  InvalidUsage, IsolationFailed, LimitReached, McpFailed, MessageInvalid,
-  MigrationConflict, ModelStepMismatch, ModelStepUnavailable, ModelTaskFailed,
-  ModelTaskInterrupted, OutputPending, OwnershipLost, PlaybackExhausted,
-  PlaybackKeyConflict, PlaybackStopped, PriceNotSet, ProviderFailed,
-  ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
+  DefinitionUnavailable, EditDoesNotFit, EmbeddingFailed, ExposureUnbounded,
+  FeedMismatch, GuardrailCrashed, GuardrailRejected, HistoryDenied,
+  InvalidAllowance, InvalidHelperId, InvalidRateHeader, InvalidRule,
+  InvalidStepReply, InvalidUsage, IsolationFailed, LimitReached, McpFailed,
+  MessageInvalid, MigrationConflict, ModelStepMismatch, ModelStepUnavailable,
+  ModelTaskFailed, ModelTaskInterrupted, OutputPending, OwnershipLost,
+  PlaybackExhausted, PlaybackKeyConflict, PlaybackStopped, PriceNotSet,
+  ProviderFailed, ProviderGateMissing, ProviderGateStopped, ProviderTurnClosed,
   RealModelCallRefused, ReceiptConflict, RecordingMismatch, RemoteAgentFailed,
   RepeatedRateHeader, RuleBindingChanged, RuleNotFound, RuleScopeMismatch,
   RunChanged, RunFinished, RunNotFound, RuntimeNotFound, RuntimeStartFailed,
@@ -302,6 +302,7 @@ pub fn agent_error_to_dream_error(error: AgentError) -> Error(AgentError) {
       Conflict("Duplicate active agent name", error)
     ConfigInvalid(DuplicateProvider(_)) ->
       Conflict("Duplicate provider name", error)
+    EmbeddingFailed(_) -> Failed("Incompatible embedding response", error)
     StoredInputInvalid(_) -> Invalid("Invalid stored input", error)
     StoredOutputInvalid(_) -> Invalid("Invalid stored output", error)
     ConfigInvalid(DuplicateReviewPolicy(_)) ->
