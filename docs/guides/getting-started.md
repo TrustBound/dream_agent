@@ -8837,3 +8837,11 @@ pub fn offer_memory(
   agent |> add_memory(collection)
 }
 ```
+
+## Retain a procedure publication decision
+
+Store the instructions in the removable content store. Link the version in `agent_procedure_versions` to its scoped content reference. Attach its sources through `agent_content_sources`. Ordinary memory writers receive no permission to add publication records.
+
+Check `PublishProcedure` against the exact version under current authority. Use the trusted policy writer to append the decision to `agent_procedure_publications` in the same transaction. Keep the publisher identity and actor path, verdict, time and policy identifiers separate from the instruction body. Review and denial records confer no trust. An edit gets a new version and needs its own decision.
+
+A historical allow record alone cannot authorize loading. Recheck policy, the exact content and the availability of every source before use. Removing instruction bytes leaves the version, verdicts and source identities available for authorized audit.
