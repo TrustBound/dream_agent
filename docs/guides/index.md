@@ -13,3 +13,5 @@
 [Event-driven agents](events.html) follows a service alert through publication, subscription and recovery.
 
 [Authorization for people and agents](authorization.html) shows how to separate acting, reviewing and reading.
+
+[Operate the BEAM runtime](operations.html) walks through startup, inspection, draining and takeover during a node replacement.
