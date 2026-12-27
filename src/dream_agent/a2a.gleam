@@ -3,20 +3,22 @@
 //// Remote material is untrusted data, including on a successful task.
 
 import dream_agent/action.{type ActionRef, type ActionRevision, AttemptId}
-import dream_agent/error.{type AgentError}
+import dream_agent/error.{
+  type AgentError, AgentError, agent_error_to_dream_error,
+}
 import dream_agent/execution.{create_run_error}
 import dream_agent/failure.{
-  type RemoteAgentFailure, CorrelationChanged, InterfaceUnavailable,
-  InvalidRemoteValue, MissingRemoteReply, RemoteEventFailure,
-  RemoteProtocolFailure, TaskChanged, UnexpectedRemoteReply,
+  type McpFailure, type RemoteAgentFailure, CorrelationChanged,
+  InterfaceUnavailable, InvalidEnvelope, InvalidRemoteValue, MissingRemoteReply,
+  RemoteEventFailure, RemoteProtocolFailure, TaskChanged, UnexpectedRemoteReply,
 }
 import dream_agent/identity.{
   type RemoteTaskId, type RpcId, type RunId, RemoteTaskId, TextId,
 }
 import dream_agent/internal/agent/authority.{get_organization}
 import dream_agent/internal/mcp/json_rpc.{
-  type Packet, Response as RpcResponse, parse_document, parse_packet,
-  serialize_request,
+  type Packet, Request as RpcRequest, Response as RpcResponse, parse_document,
+  parse_packet, serialize_request,
 }
 import dream_agent/internal/provider/sse.{
   type Reader, create_reader, parse_frame, validate_end,
@@ -92,6 +94,13 @@ pub type Operation {
   Poll(task: TaskKey)
   /// Continue on the original task using the checked answer.
   Respond(task: TaskKey, answer: String, mode: ExchangeMode)
+}
+
+/// A correlated inbound JSON-RPC call. The method and parameters are
+/// untrusted until the receiving harness validates and authorizes them.
+pub type Incoming {
+  /// Absent parameters remain distinct from an empty object.
+  Incoming(id: RpcId, method: String, params: Option(Dict(String, Dynamic)))
 }
 
 /// An encoded, correlated request for the configured interface.
@@ -316,6 +325,38 @@ pub fn run_exchange(
   let exchange = Exchange(call, client, remote, request, operation)
   // The adapter brackets this callback with its response lifetime.
   client.exchange(call, request, handle_response(_, exchange))
+}
+
+/// Parse a single A2A request without starting a session or invoking a tool.
+/// Require an ID and reject repeated object keys at every depth. The
+/// receiving adapter selects the method and checks its parameter schema.
+/// Never log the document or forward raw decoder errors to the caller.
+///
+/// ### Parse an incoming A2A call <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/incoming_call.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/a2a.{type Incoming, parse_call}
+/// import dream_agent/error.{type AgentError}
+/// import dream_errors.{type Error}
+///
+/// pub fn incoming(document: String) -> Result(Incoming, Error(AgentError)) {
+///   parse_call(document)
+/// }
+/// ```
+pub fn parse_call(document: String) -> Result(Incoming, Error(AgentError)) {
+  use packet <- try(parse_packet(document) |> map_error(create_call_error))
+  case packet {
+    RpcRequest(id, method, params) -> Ok(Incoming(id, method, params))
+    _ -> Error(create_call_error(InvalidEnvelope))
+  }
+}
+
+fn create_call_error(reason: McpFailure) -> Error(AgentError) {
+  agent_error_to_dream_error(AgentError(
+    None,
+    None,
+    RemoteAgentFailed(RemoteProtocolFailure(reason)),
+  ))
 }
 
 fn build_input() -> Schema(String) {

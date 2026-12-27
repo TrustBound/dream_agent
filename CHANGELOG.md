@@ -18,6 +18,8 @@
 
 ### Added
 
+- Parse correlated incoming A2A calls with the same duplicate-key checks as outgoing exchanges.
+
 - Refresh the optional Luerl snapshot from a reviewed fork commit with a local maintainer command.
 
 - Build the optional Luerl interpreter from the vendored source while upstream sandbox changes are pending.
