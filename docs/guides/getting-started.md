@@ -7183,6 +7183,58 @@ pub fn request_summary(
 }
 ```
 
+Use [Anthropic context editing](https://platform.claude.com/docs/en/build-with-claude/context-editing) only on supported direct Messages requests. Use the ordinary request with both generic server flags off. Pass a typed policy to the editing serializer and send its returned header with the body. Leave the journal and accounting unchanged when the provider reports an edit.
+
+Choose `InputTokens` or `ToolUses` with a positive count, or select `ProviderDefault` to delegate the trigger. Use `KeepRecent` with a positive count or `ProviderRetention` for the protected suffix. Set `ClearAtLeast` to require positive token savings or choose `NoMinimum`. Nonpositive counts return `InvalidRequest(UnsupportedContext)` before sending. Select `KeepInputs` or `ClearInputs` explicitly. Protect individual tools by their provider-facing names. Neither the names nor the policy grant permission to invoke tools.
+
+### Protect a tool during clearing <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/edited_messages.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/anthropic.{
+  type ClearingTrigger, type Continuation, type MinimumSavings, type ToolInputs,
+  type ToolRetention, add_protected_tool, create_tool_clearing,
+  serialize_edited_request,
+}
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/provider.{type ModelRequest}
+
+pub fn edited_messages(
+  input: ModelRequest,
+  trigger: ClearingTrigger,
+  keep: ToolRetention,
+  savings: MinimumSavings,
+  inputs: ToolInputs,
+  protected: String,
+) -> Result(Continuation, ProviderFailure) {
+  let policy =
+    create_tool_clearing(trigger, keep, savings, inputs)
+    |> add_protected_tool(protected)
+  serialize_edited_request(input, policy)
+}
+```
+
+Create the summary in a separate request. Reload its authorized sources and pass the view to the continuation serializer. It rejects missing proof or replacement messages. A continuation after a signed summary requires both beta features.
+
+### Clear results after a signed summary <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/edited_continuation.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/anthropic.{
+  type Continuation, type ToolClearing, serialize_edited_continuation,
+}
+import dream_agent/failure.{type ProviderFailure}
+import dream_agent/history.{type History}
+import dream_agent/message.{type Message}
+import dream_agent/provider.{type ModelRequest}
+
+pub fn edited_continuation(
+  view: History,
+  prepare: fn(List(Message)) -> ModelRequest,
+  policy: ToolClearing,
+) -> Result(Continuation, ProviderFailure) {
+  serialize_edited_continuation(view, prepare, policy)
+}
+```
+
 Configure each publisher with a positive duration and a mode. `FixedWindow` measures from acceptance. `SlidingWindow` moves the deadline on every duplicate. The exact deadline starts a new window. Use a fresh key for a distinct intentional event and preserve that key across attempts. Without a key extractor the proposed message ID supplies the key, so the trusted writer must reuse it across attempts of the same intent.
 
 After verifying current publishing authority, call `agent_publish_in_window` from migration 64 in the protected transaction. Pass the exact duration in nanoseconds. PostgreSQL observes time at its native clock resolution and compares without rounding the duration. The returned ID identifies the accepted message. A duplicate adds no delivery or wake. Commit before returning the ID. Completion topics use the producing agent's pinned result path.

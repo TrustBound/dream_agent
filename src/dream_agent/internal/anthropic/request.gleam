@@ -62,9 +62,24 @@ pub fn serialize_followup(
   build_body(
     request,
     Direct,
-    [create_message("assistant", [block])],
+    build_summary_messages([block]),
     build_parameters(request, Direct),
   )
+}
+
+/// Attach explicit edits only to direct Messages turns. A signed summary
+/// replaces its prior transcript only after the caller reauthorizes it.
+pub fn serialize_context(
+  request: ModelRequest,
+  previous: List(Json),
+  edit: Json,
+) -> Result(String, ProviderFailure) {
+  let management = object([#("edits", preprocessed_array([edit]))])
+  let parameters = [
+    #("context_management", management),
+    ..build_parameters(request, Direct)
+  ]
+  build_body(request, Direct, build_summary_messages(previous), parameters)
 }
 
 pub fn serialize_summary(
@@ -78,11 +93,14 @@ pub fn serialize_summary(
     #("stream", bool(stream)),
     #("compaction", object([#("type", string("summarize"))])),
   ]
-  let prefix = case previous {
+  build_body(request, Direct, build_summary_messages(previous), parameters)
+}
+
+fn build_summary_messages(previous: List(Json)) -> List(Json) {
+  case previous {
     [] -> []
     blocks -> [create_message("assistant", blocks)]
   }
-  build_body(request, Direct, prefix, parameters)
 }
 
 fn build_body(

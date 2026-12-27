@@ -7,12 +7,16 @@ import dream_access.{
   authorize_audience, create_agent_ref, owner, permission, role, rules,
 }
 import dream_agent/anthropic.{
-  BufferedSummary, ClearedThinking, ClearedTools, OmitSchemaForSummary,
-  RejectSchema, StreamedSummary, serialize_request,
+  BufferedSummary, ClearAtLeast, ClearInputs, ClearedThinking, ClearedTools,
+  Continuation, InputTokens, KeepInputs, KeepRecent, NoMinimum,
+  OmitSchemaForSummary, ProviderDefault, ProviderRetention, RejectSchema,
+  StreamedSummary, ToolUses, create_tool_clearing, serialize_edited_request,
+  serialize_request,
 }
 import dream_agent/error.{type AgentError, AgentError}
 import dream_agent/failure.{
-  InvalidProviderData, InvalidRequest, StateMismatch, UnsupportedOutput,
+  InvalidProviderData, InvalidRequest, StateMismatch, UnsupportedContext,
+  UnsupportedOutput,
 }
 import dream_agent/history.{
   type Entry, type History, type Origin, type ReplyPart, type Selection,
@@ -44,6 +48,8 @@ import gleam/string.{contains, replace, split_once}
 import snippets/authorized_input.{authorized_input}
 import snippets/context_receipt.{read_edits, read_summary}
 import snippets/continue_summary.{continue_summary}
+import snippets/edited_continuation.{edited_continuation}
+import snippets/edited_messages.{edited_messages}
 import snippets/fallback_request.{fallback_request}
 import snippets/request_summary.{request_summary}
 import snippets/reuse_prefix.{reuse_prefix}
@@ -54,6 +60,317 @@ type Operation {
 
 pub fn tests() -> TestSuite {
   describe("Journal input for the current audience", [
+    it("delegate both counts only on explicit selection", fn() {
+      // Arrange
+      let input = request(allowed_messages())
+      let assert Ok(body) = serialize_request(input)
+      let assert Ok(#("", rest)) = split_once(body, "{")
+      // Act
+      let actual =
+        serialize_edited_request(
+          input,
+          create_tool_clearing(
+            ProviderDefault,
+            ProviderRetention,
+            NoMinimum,
+            KeepInputs,
+          ),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(Continuation(
+          #("anthropic-beta", "context-management-2025-06-27"),
+          "{\"context_management\":{\"edits\":[{\"type\":\"clear_tool_uses_20250919\",\"clear_tool_inputs\":false}]},"
+            <> rest,
+        )),
+      )
+      |> or_fail_with(
+        "Expected to delegate both counts only on explicit selection",
+      )
+    }),
+    it("encode a tool count without introducing a savings minimum", fn() {
+      // Arrange
+      let input = request(allowed_messages())
+      let assert Ok(body) = serialize_request(input)
+      let assert Ok(#("", rest)) = split_once(body, "{")
+      // Act
+      let actual =
+        serialize_edited_request(
+          input,
+          create_tool_clearing(
+            ToolUses(4),
+            KeepRecent(1),
+            NoMinimum,
+            ClearInputs,
+          ),
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(Continuation(
+          #("anthropic-beta", "context-management-2025-06-27"),
+          "{\"context_management\":{\"edits\":[{\"type\":\"clear_tool_uses_20250919\",\"clear_tool_inputs\":true,\"trigger\":{\"type\":\"tool_uses\",\"value\":4},\"keep\":{\"type\":\"tool_uses\",\"value\":1}}]},"
+            <> rest,
+        )),
+      )
+      |> or_fail_with(
+        "Expected to encode a tool count without introducing a savings minimum",
+      )
+    }),
+    it("preserve a protected tool and the exact token settings", fn() {
+      // Arrange
+      let input = request(allowed_messages())
+      let assert Ok(body) = serialize_request(input)
+      let assert Ok(#("", rest)) = split_once(body, "{")
+      // Act
+      let actual =
+        edited_messages(
+          input,
+          InputTokens(37),
+          KeepRecent(2),
+          ClearAtLeast(5),
+          KeepInputs,
+          "lookup",
+        )
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Ok(Continuation(
+          #("anthropic-beta", "context-management-2025-06-27"),
+          "{\"context_management\":{\"edits\":[{\"type\":\"clear_tool_uses_20250919\",\"clear_tool_inputs\":false,\"trigger\":{\"type\":\"input_tokens\",\"value\":37},\"keep\":{\"type\":\"tool_uses\",\"value\":2},\"clear_at_least\":{\"type\":\"input_tokens\",\"value\":5},\"exclude_tools\":[\"lookup\"]}]},"
+            <> rest,
+        )),
+      )
+      |> or_fail_with(
+        "Expected to preserve a protected tool and the exact token settings",
+      )
+    }),
+    it("reject a zero input token trigger", fn() {
+      // Arrange
+      let policy =
+        create_tool_clearing(
+          InputTokens(0),
+          ProviderRetention,
+          NoMinimum,
+          KeepInputs,
+        )
+      // Act
+      let actual = serialize_edited_request(request(allowed_messages()), policy)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedContext)))
+      |> or_fail_with("Expected to reject a zero input token trigger")
+    }),
+    it("reject a negative input token trigger", fn() {
+      // Arrange
+      let policy =
+        create_tool_clearing(
+          InputTokens(-1),
+          ProviderRetention,
+          NoMinimum,
+          KeepInputs,
+        )
+      // Act
+      let actual = serialize_edited_request(request(allowed_messages()), policy)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedContext)))
+      |> or_fail_with("Expected to reject a negative input token trigger")
+    }),
+    it("reject a zero tool use trigger", fn() {
+      // Arrange
+      let policy =
+        create_tool_clearing(
+          ToolUses(0),
+          ProviderRetention,
+          NoMinimum,
+          KeepInputs,
+        )
+      // Act
+      let actual = serialize_edited_request(request(allowed_messages()), policy)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedContext)))
+      |> or_fail_with("Expected to reject a zero tool use trigger")
+    }),
+    it("reject a negative tool use trigger", fn() {
+      // Arrange
+      let policy =
+        create_tool_clearing(
+          ToolUses(-1),
+          ProviderRetention,
+          NoMinimum,
+          KeepInputs,
+        )
+      // Act
+      let actual = serialize_edited_request(request(allowed_messages()), policy)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedContext)))
+      |> or_fail_with("Expected to reject a negative tool use trigger")
+    }),
+    it("reject a zero protected result count", fn() {
+      // Arrange
+      let policy =
+        create_tool_clearing(
+          ProviderDefault,
+          KeepRecent(0),
+          NoMinimum,
+          KeepInputs,
+        )
+      // Act
+      let actual = serialize_edited_request(request(allowed_messages()), policy)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedContext)))
+      |> or_fail_with("Expected to reject a zero protected result count")
+    }),
+    it("reject a negative protected result count", fn() {
+      // Arrange
+      let policy =
+        create_tool_clearing(
+          ProviderDefault,
+          KeepRecent(-1),
+          NoMinimum,
+          KeepInputs,
+        )
+      // Act
+      let actual = serialize_edited_request(request(allowed_messages()), policy)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedContext)))
+      |> or_fail_with("Expected to reject a negative protected result count")
+    }),
+    it("reject a zero savings minimum", fn() {
+      // Arrange
+      let policy =
+        create_tool_clearing(
+          ProviderDefault,
+          ProviderRetention,
+          ClearAtLeast(0),
+          KeepInputs,
+        )
+      // Act
+      let actual = serialize_edited_request(request(allowed_messages()), policy)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedContext)))
+      |> or_fail_with("Expected to reject a zero savings minimum")
+    }),
+    it("reject a negative savings minimum", fn() {
+      // Arrange
+      let policy =
+        create_tool_clearing(
+          ProviderDefault,
+          ProviderRetention,
+          ClearAtLeast(-1),
+          KeepInputs,
+        )
+      // Act
+      let actual = serialize_edited_request(request(allowed_messages()), policy)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(InvalidRequest(UnsupportedContext)))
+      |> or_fail_with("Expected to reject a negative savings minimum")
+    }),
+    it(
+      "keep the authorized signature and attach both edit and continuation headers",
+      fn() {
+        // Arrange
+        let assert Ok(original) = shared_history()
+        let journal = source("summary")
+        let assert Ok(receipt) =
+          read_summary(saved_summary(), original, journal)
+        let policy =
+          create_tool_clearing(
+            ProviderDefault,
+            ProviderRetention,
+            NoMinimum,
+            KeepInputs,
+          )
+        let view =
+          continuation_view(receipt.entry, [journal, ..get_sources(original)])
+        let assert Ok(wire) = continue_summary(view, request)
+        let assert Ok(#("", rest)) = split_once(wire.body, "{")
+        // Act
+        let actual = edited_continuation(view, request, policy)
+        // Assert
+        actual
+        |> should
+        |> be_equal(
+          Ok(Continuation(
+            #(
+              "anthropic-beta",
+              "compact-2026-09-04,context-management-2025-06-27",
+            ),
+            "{\"context_management\":{\"edits\":[{\"type\":\"clear_tool_uses_20250919\",\"clear_tool_inputs\":false}]},"
+              <> rest,
+          )),
+        )
+        |> or_fail_with(
+          "Expected to keep the authorized signature and attach both edit and continuation headers",
+        )
+      },
+    ),
+    it("refuse an edit after the summary loses its source", fn() {
+      // Arrange
+      let assert Ok(original) = shared_history()
+      let journal = source("summary")
+      let assert Ok(receipt) = read_summary(saved_summary(), original, journal)
+      let policy =
+        create_tool_clearing(
+          ProviderDefault,
+          ProviderRetention,
+          NoMinimum,
+          KeepInputs,
+        )
+      let view = continuation_view(receipt.entry, [])
+      // Act
+      let actual = edited_continuation(view, request, policy)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(StateMismatch))
+      |> or_fail_with(
+        "Expected to refuse an edit after the summary loses its source",
+      )
+    }),
+    it("refuse substituted messages before applying an edit", fn() {
+      // Arrange
+      let assert Ok(original) = shared_history()
+      let journal = source("summary")
+      let assert Ok(receipt) = read_summary(saved_summary(), original, journal)
+      let policy =
+        create_tool_clearing(
+          ProviderDefault,
+          ProviderRetention,
+          NoMinimum,
+          KeepInputs,
+        )
+      let view =
+        continuation_view(receipt.entry, [journal, ..get_sources(original)])
+      // Act
+      let actual = edited_continuation(view, fn(_) { request([]) }, policy)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Error(StateMismatch))
+      |> or_fail_with(
+        "Expected to refuse substituted messages before applying an edit",
+      )
+    }),
     it(
       "reuse a matching fork only while all current readers can read every input",
       fn() {
