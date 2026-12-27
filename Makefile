@@ -4,7 +4,7 @@ check:
 	sh scripts/check.sh
 
 test:
-	cd integrations/lua && rebar3 eunit
+	cd integrations/lua && python3 verify_source.py && rebar3 eunit
 	ERL_LIBS="$(CURDIR)/integrations/lua/_build/test/lib$${ERL_LIBS:+:$$ERL_LIBS}" gleam test
 
 check-snippets:

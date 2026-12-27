@@ -6,6 +6,8 @@ Draft. The package has not been published.
 
 ## Key Highlights
 
+- Build the optional Luerl interpreter from the vendored source while upstream sandbox changes are pending.
+
 - Choose when Anthropic clears tool results and which recent calls, inputs and tools remain available. Reauthorize signed summaries before continuing.
 
 - Bind six memory file commands to an authorized transaction with explicit file budgets, expiry and directory listing rules.
