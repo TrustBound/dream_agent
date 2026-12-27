@@ -14,6 +14,8 @@
 
 ### Added
 
+- Refresh the optional Luerl snapshot from a reviewed fork commit with a local maintainer command.
+
 - Build the optional Luerl interpreter from the vendored source while upstream sandbox changes are pending.
 
 - Choose when Anthropic clears tool results and which recent calls, inputs and tools remain available. Reauthorize signed summaries before continuing.
