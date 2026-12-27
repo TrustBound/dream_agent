@@ -6,7 +6,7 @@
 
 ## Example applications
 
-Run these examples with local fixtures. Each guide shows the input, the expected answer and how to change it.
+Use local fixtures or [connect OpenAI or Anthropic](connect-a-model.html). Each guide shows the input, the expected answer and how to change it.
 
 - [Route a support ticket](route-a-ticket.html)
 - [Ask for missing trip details](plan-a-trip.html)

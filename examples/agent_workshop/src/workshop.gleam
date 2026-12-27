@@ -1,5 +1,8 @@
-//// Local harness for examples. The model sees only the planned request.
+//// Configurable harness for examples. The model sees only the planned request.
 
+import connection.{
+  type Backend, type Failure, Live, Offline, format_failure, load_backend,
+}
 import dream_agent/agent.{type Agent, model}
 import dream_agent/error.{type AgentError}
 import dream_agent/mock_model.{create_mock_model, create_text_reply}
@@ -9,7 +12,9 @@ import dream_agent/turn.{
   get_plan, get_request_input,
 }
 import dream_agent/usage.{Usage}
+import dream_config/loader.{get_required}
 import dream_errors.{type Error}
+import dream_http_client/client.{send}
 import gleam/erlang/charlist.{type Charlist, to_string}
 import gleam/io.{println, println_error}
 import gleam/list.{map}
@@ -21,6 +26,8 @@ pub type Problem {
   Rejected(message: String, cause: Error(AgentError))
   /// The local script could not interpret the requested step.
   Unexpected(message: String)
+  /// A configuration, transport or protocol failure.
+  ProviderFailed(Failure)
 }
 
 /// Return the text safe to display at the command line.
@@ -34,7 +41,24 @@ pub type Problem {
 /// ```
 pub fn get_message(problem: Problem) -> String {
   case problem {
+    ProviderFailed(reason) -> format_failure(reason)
     Rejected(message, _) | Unexpected(message) -> message
+  }
+}
+
+/// Resolve the backend for one command before handling its arguments.
+///
+/// ```gleam
+/// import workshop
+///
+/// pub fn example() {
+///   workshop.run_command(fn(_) { Nil })
+/// }
+/// ```
+pub fn run_command(run: fn(Backend) -> Nil) -> Nil {
+  case load_backend(get_required, send) {
+    Ok(backend) -> run(backend)
+    Error(reason) -> print_result(Error(ProviderFailed(reason)))
   }
 }
 
@@ -67,21 +91,22 @@ pub fn print_result(value: Result(String, Problem)) -> Nil {
   }
 }
 
-/// Build a text agent for the fixture model.
+/// Build a text agent for the selected model.
 ///
 /// ```gleam
 /// import workshop
 ///
-/// pub fn example() {
-///   workshop.assistant("orders", "Track an order.")
+/// pub fn example(backend) {
+///   workshop.assistant(backend,"orders", "Track an order.")
 /// }
 /// ```
 pub fn assistant(
+  backend: Backend,
   name: String,
   instructions: String,
 ) -> Agent(services, String, String) {
   agent.agent(name:)
-  |> model(create_mock_model(id: "local", options: ModelOptions([])))
+  |> model(get_model(backend))
   |> agent.instructions(instructions)
 }
 
@@ -104,12 +129,13 @@ pub fn text(value: String) -> ModelResponse {
 /// ```gleam
 /// import workshop
 ///
-/// pub fn example(state) {
-///   workshop.run_model(state, fn(_) { Ok(workshop.text("Ready")) })
+/// pub fn example(state, backend) {
+///   workshop.run_model(state, backend, fn(_) { Ok(workshop.text("Ready")) })
 /// }
 /// ```
 pub fn run_model(
   state: State(services, output),
+  backend: Backend,
   respond: fn(ModelWork) -> Result(ModelResponse, Problem),
 ) -> Result(State(services, output), Problem) {
   use plan <- try(
@@ -117,7 +143,11 @@ pub fn run_model(
   )
   case plan {
     NeedModel(request) -> {
-      use response <- try(respond(get_request_input(request)))
+      use response <- try(run_backend(
+        backend,
+        get_request_input(request),
+        respond,
+      ))
       apply_reply(state, create_reply(request, result: Ok(response)))
       |> map_error(Rejected("Reply rejected.", _))
     }
@@ -130,19 +160,34 @@ pub fn run_model(
 /// ```gleam
 /// import workshop
 ///
-/// pub fn example(state) {
-///   workshop.finish(state, fn(_) { Ok(workshop.text("Ready")) })
+/// pub fn example(state, backend) {
+///   workshop.finish(state, backend, fn(_) { Ok(workshop.text("Ready")) })
 /// }
 /// ```
 pub fn finish(
   state: State(services, output),
+  backend: Backend,
   respond: fn(ModelWork) -> Result(ModelResponse, Problem),
 ) -> Result(output, Problem) {
-  use next <- try(run_model(state, respond))
+  use next <- try(run_model(state, backend, respond))
   use plan <- try(get_plan(next) |> map_error(Rejected("Request rejected.", _)))
   case plan {
     Produced(value) -> Ok(value)
     _ -> Error(Unexpected("Expected a completed turn."))
+  }
+}
+
+fn get_model(backend) {
+  case backend {
+    Offline -> create_mock_model(id: "local", options: ModelOptions([]))
+    Live(selected, _) -> selected
+  }
+}
+
+fn run_backend(backend, work, mock) {
+  case backend {
+    Offline -> mock(work)
+    Live(_, dispatch) -> dispatch(work) |> map_error(ProviderFailed)
   }
 }
 

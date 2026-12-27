@@ -2,7 +2,7 @@
 
 An editor wants to share a handbook answer. Everyone who will see the answer must have access before any passage reaches the model.
 
-From the repository root, run `cd examples/agent_workshop` and `gleam deps download`. Use Gleam and Erlang. The [application source](https://github.com/TrustBound/dream_agent/blob/release/1.0.0/examples/agent_workshop/src/handbook.gleam) uses local fixtures and needs no API key.
+From the repository root, run `cd examples/agent_workshop` and `gleam deps download`. Use Gleam and Erlang. The [application source](https://github.com/TrustBound/dream_agent/blob/release/1.0.0/examples/agent_workshop/src/handbook.gleam) supports both modes. Run `export DREAM_AGENT_PROVIDER=mock` for the exact answers below, or [connect OpenAI or Anthropic](connect-a-model.html) for live replies.
 
 [Try it](#try-it) · [How it works](#how-it-works)
 

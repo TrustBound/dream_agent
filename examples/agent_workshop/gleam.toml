@@ -3,6 +3,8 @@ version = "1.0.0"
 
 [dependencies]
 dream_agent = { path = "../.." }
+dream_config = ">= 2.0.0 and < 3.0.0"
+dream_http_client = { git = "https://github.com/TrustBound/dream_http_client.git", ref = "321a55d50fb61bf7e746b451dad2d8e347686108" }
 dream_access = { git = "https://github.com/TrustBound/dream_access.git", ref = "7a19b172c215c5cf0a1ff04406802a97d1111772" }
 dream_errors = ">= 2.0.0 and < 3.0.0"
 dream_uuid = ">= 1.0.0 and < 2.0.0"

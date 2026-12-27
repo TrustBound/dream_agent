@@ -1,9 +1,11 @@
 //// Replay a review and reconcile an earlier write without sending another refund.
 
+import connection.{type Backend}
 import dream_access.{Actor, ForPerson, Principal}
 import dream_agent/action.{
   ActionRef, ActionRevision, Inconclusive, LookupContext, Observed,
 }
+import dream_agent/agent.{output}
 import dream_agent/decision.{
   type ApprovalRequest, ApprovalReceipt, ApprovalWriter, Decision,
   DecisionVersion, ReviewedAction, approval, save_approval, to_person,
@@ -14,15 +16,17 @@ import dream_agent/goal.{
 }
 import dream_agent/history.{create_denial}
 import dream_agent/identity.{DecisionId}
-import dream_agent/schema.{
-  build_schema, field, integer_schema, parse_input, string_schema,
-}
+import dream_agent/schema.{build_schema, field, integer_schema, string_schema}
 import dream_agent/tool.{Returned, ToolFailure, run_lookup, set_action_status}
+import dream_agent/turn.{create_state}
 import dream_uuid.{v4}
 import gleam/list.{contains, find}
 import gleam/option.{None, Some}
 import gleam/result.{map_error, try}
-import workshop.{type Problem, Rejected, Unexpected, get_arguments, print_result}
+import workshop.{
+  type Problem, Rejected, Unexpected, assistant, finish, get_arguments,
+  print_result, run_command, text,
+}
 
 /// Select the records available during recovery.
 pub type Scenario {
@@ -58,16 +62,7 @@ type Receipt {
 /// }
 /// ```
 pub fn main() -> Nil {
-  case get_arguments() {
-    ["revised"] -> report(Revised)
-    ["unknown"] -> report(MissingReceipt)
-    ["failed-email"] -> report(EmailFailed)
-    ["confirmed"] -> report(Confirmed)
-    _ ->
-      print_result(
-        Error(Unexpected("Supply revised, unknown, failed-email or confirmed.")),
-      )
-  }
+  run_command(run_scenario)
 }
 
 /// Check approval and collect evidence for both requirements.
@@ -75,16 +70,31 @@ pub fn main() -> Nil {
 /// ```gleam
 /// import refund
 ///
-/// pub fn example() {
-///   refund.reconcile(refund.EmailFailed)
+/// pub fn example(backend) {
+///   refund.reconcile(backend, refund.EmailFailed)
 /// }
 /// ```
-pub fn reconcile(scenario: Scenario) -> Result(goal.Assessment, Problem) {
-  let proposal = "{\"order_id\":\"B7\",\"amount_cents\":500}"
+pub fn reconcile(
+  backend: Backend,
+  scenario: Scenario,
+) -> Result(goal.Assessment, Problem) {
+  let state =
+    assistant(
+      backend,
+      "intake",
+      "Extract the requested order ID and amount in integer cents. Do not approve or issue a payment.",
+    )
+    |> output(refund_schema())
+    |> create_state(
+      input: "Please refund five dollars for order B7.",
+      reference: "intake",
+    )
   use details <- try(
-    parse_input(proposal, using: refund_schema())
-    |> map_error(Rejected("Invalid refund.", _)),
+    finish(state, backend, fn(_) {
+      Ok(text("{\"order_id\":\"B7\",\"amount_cents\":500}"))
+    }),
   )
+  use Nil <- try(require_match(details))
   let action = ReviewedAction(ActionRef(v4()), ActionRevision(v4()))
   let view =
     Decision(
@@ -123,8 +133,21 @@ pub fn reconcile(scenario: Scenario) -> Result(goal.Assessment, Problem) {
   assess_lookup(observed, scenario)
 }
 
-fn report(scenario) {
-  case reconcile(scenario) {
+fn run_scenario(backend) {
+  case get_arguments() {
+    ["revised"] -> report(backend, Revised)
+    ["unknown"] -> report(backend, MissingReceipt)
+    ["failed-email"] -> report(backend, EmailFailed)
+    ["confirmed"] -> report(backend, Confirmed)
+    _ ->
+      print_result(
+        Error(Unexpected("Supply revised, unknown, failed-email or confirmed.")),
+      )
+  }
+}
+
+fn report(backend, scenario) {
+  case reconcile(backend, scenario) {
     Error(reason) -> print_result(Error(reason))
     Ok(Assessment(Achieved, ..)) ->
       print_result(Ok("Achieved — refund and email confirmed."))
@@ -237,5 +260,15 @@ fn get_ledger(scenario, action: decision.ReviewedAction) {
   case scenario {
     MissingReceipt -> []
     _ -> [Receipt(action.reference, action.revision, EvidenceRef(v4()))]
+  }
+}
+
+fn require_match(proposed) {
+  case proposed == Refund("B7", 500) {
+    True -> Ok(Nil)
+    False ->
+      Error(Unexpected(
+        "The proposal does not match the reviewed order and amount.",
+      ))
   }
 }

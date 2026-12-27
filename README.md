@@ -78,7 +78,7 @@ Dream Agent provides building blocks for a harness you control. Inspect a typed 
 
 ## A Quick Example
 
-[Try the five command-line apps](examples/agent_workshop/README.md) with local model replies. Route a ticket, collect a missing detail, look up an order, search a shared handbook or review a refund. Each app runs against this checkout without a provider key or a database.
+[Try the five command-line apps](examples/agent_workshop/README.md) with local replies or [connect OpenAI or Anthropic](docs/guides/connect-a-model.md). Route a ticket, collect a missing detail, look up an order, search a shared handbook or review a refund. Set `DREAM_AGENT_PROVIDER=mock` to run without a provider key or database.
 
 Start with an agent definition, its typed input and a reference for this execution. Inspect the plan before dispatching work. A tool proposal still requires authorization. The harness chooses how to execute it and persist the result.
 
