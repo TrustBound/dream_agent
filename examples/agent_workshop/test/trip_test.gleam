@@ -1,3 +1,4 @@
+import connection.{Offline}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
@@ -11,7 +12,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Ok("What is the forecast, rain or sun?")
       // Act
-      let actual = run_trip("Lima", [])
+      let actual = run_trip(Offline, "Lima", [])
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -24,7 +25,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Ok("Reminder — Pack a raincoat for Lisbon.")
       // Act
-      let actual = run_trip("Lisbon", ["rain"])
+      let actual = run_trip(Offline, "Lisbon", ["rain"])
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -37,7 +38,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Ok("Reminder — Pack a sun hat for Lima.")
       // Act
-      let actual = run_trip("Lima", ["sun"])
+      let actual = run_trip(Offline, "Lima", ["sun"])
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -50,7 +51,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Error("Choose rain or sun.")
       // Act
-      let actual = run_trip("Lima", ["snow"])
+      let actual = run_trip(Offline, "Lima", ["snow"])
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -63,7 +64,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Error("Request rejected.")
       // Act
-      let actual = run_trip("passport=demo", ["rain"])
+      let actual = run_trip(Offline, "passport=demo", ["rain"])
       let message = map_error(actual, get_message)
       // Assert
       message

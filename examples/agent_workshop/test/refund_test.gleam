@@ -1,3 +1,4 @@
+import connection.{Offline}
 import dream_agent/goal.{
   Achieved, NotAssessed, PartiallyAchieved, Unknown, Unmet,
 }
@@ -15,7 +16,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Error("The refund changed. Request a fresh review.")
       // Act
-      let actual = reconcile(Revised)
+      let actual = reconcile(Offline, Revised)
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -66,7 +67,7 @@ pub fn tests() -> TestSuite {
 }
 
 fn assessment(scenario) {
-  reconcile(scenario)
+  reconcile(Offline, scenario)
   |> result.map(fn(report) {
     #(report.overall, list.map(report.requirements, fn(item) { item.result }))
   })

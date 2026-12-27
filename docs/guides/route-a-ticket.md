@@ -2,7 +2,7 @@
 
 A customer asks where a parcel is. A classifier selects a queue and the harness passes the original request to a specialist.
 
-From the repository root, run `cd examples/agent_workshop` and `gleam deps download`. Use Gleam and Erlang. The [application source](https://github.com/TrustBound/dream_agent/blob/release/1.0.0/examples/agent_workshop/src/inbox.gleam) uses local fixtures and needs no API key.
+From the repository root, run `cd examples/agent_workshop` and `gleam deps download`. Use Gleam and Erlang. The [application source](https://github.com/TrustBound/dream_agent/blob/release/1.0.0/examples/agent_workshop/src/inbox.gleam) supports both modes. Run `export DREAM_AGENT_PROVIDER=mock` for the exact answers below, or [connect OpenAI or Anthropic](connect-a-model.html) for live replies.
 
 [Try it](#try-it) · [How it works](#how-it-works)
 
@@ -18,7 +18,7 @@ From the repository root, run `cd examples/agent_workshop` and `gleam deps downl
 
 ## How it works
 
-The classifier uses keywords to make its responses predictable. The output schema is the important part. A response of `"admin"` fails validation before the harness can select a specialist. Try changing the reply in `local_classifier` and run the tests. The queues belong to this application.
+The mock classifier uses keywords to make its responses predictable. The output schema is the important part. A response of `{"queue":"admin"}` fails validation before the harness can select a specialist. Try changing the reply in `local_classifier` and run the tests. The queues belong to this application.
 
 The same `output` step can require a number instead of a queue. Compare the two schemas when adapting the classifier.
 

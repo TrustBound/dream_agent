@@ -2,7 +2,7 @@
 
 A reviewer saw a five-dollar refund for order B7. The recovery worker must determine what happened after an acknowledgement went missing. It has no ability to issue another refund.
 
-From the repository root, run `cd examples/agent_workshop` and `gleam deps download`. Use Gleam and Erlang. The [application source](https://github.com/TrustBound/dream_agent/blob/release/1.0.0/examples/agent_workshop/src/refund.gleam) uses local fixtures and needs no API key.
+From the repository root, run `cd examples/agent_workshop` and `gleam deps download`. Use Gleam and Erlang. The [application source](https://github.com/TrustBound/dream_agent/blob/release/1.0.0/examples/agent_workshop/src/refund.gleam) supports both modes. Run `export DREAM_AGENT_PROVIDER=mock` for the exact answers below, or [connect OpenAI or Anthropic](connect-a-model.html) for live replies.
 
 [Try it](#try-it) · [How it works](#how-it-works)
 
@@ -19,7 +19,7 @@ From the repository root, run `cd examples/agent_workshop` and `gleam deps downl
 
 ## How it works
 
-The example starts with a recorded proposal. A local snapshot stands in for the approval transaction and a list stands in for the destination ledger. Each command is an independent replay. A durable service must keep the original action reference across attempts, recheck authority and revision atomically, and independently authorize the status read. A missing receipt alone cannot justify a second write.
+The model extracts `order_id` and `amount_cents` from a sample request. The harness requires B7 and 500 cents before review. A model reply cannot approve a refund. A local snapshot stands in for the approval transaction and a list stands in for the destination ledger. Each command is an independent replay. A durable service must keep the original action reference across attempts, recheck authority and revision atomically, and independently authorize the status read. A missing receipt alone cannot justify a second write.
 
 ### Save an approval against the reviewed snapshot <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/approval.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
 

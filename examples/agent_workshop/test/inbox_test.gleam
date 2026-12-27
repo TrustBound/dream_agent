@@ -1,3 +1,4 @@
+import connection.{Offline}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
@@ -11,7 +12,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Ok("accounts — Open Billing and select Download receipt.")
       // Act
-      let actual = run_ticket("Receipt please")
+      let actual = run_ticket(Offline, "Receipt please")
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -24,7 +25,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Ok("delivery — Which order should I track?")
       // Act
-      let actual = run_ticket("My parcel is late")
+      let actual = run_ticket(Offline, "My parcel is late")
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -37,7 +38,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Ok("front desk — What can I help you with?")
       // Act
-      let actual = run_ticket("parcel receipt")
+      let actual = run_ticket(Offline, "parcel receipt")
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -50,7 +51,8 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Error("Reply rejected.")
       // Act
-      let actual = classify("ticket", fn(_) { Ok(text("\"admin\"")) })
+      let actual =
+        classify(Offline, "ticket", fn(_) { Ok(text("{\"queue\":\"admin\"}")) })
       let message = map_error(actual, get_message)
       // Assert
       message

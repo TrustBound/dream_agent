@@ -1,3 +1,4 @@
+import connection.{Offline}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
@@ -11,7 +12,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Ok("In transit.")
       // Act
-      let actual = run_lookup("B7")
+      let actual = run_lookup(Offline, "B7")
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -24,7 +25,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Ok("Delivered.")
       // Act
-      let actual = run_lookup("R2")
+      let actual = run_lookup(Offline, "R2")
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -37,7 +38,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Ok("No matching order.")
       // Act
-      let actual = run_lookup("Z9")
+      let actual = run_lookup(Offline, "Z9")
       let message = map_error(actual, get_message)
       // Assert
       message

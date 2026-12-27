@@ -4,7 +4,7 @@
 
 ### Added
 
-- Run five local example applications with command-line inputs. Each has a guide and tests. Run `make check-examples` to check them together.
+- Run five command-line examples with OpenAI, Anthropic or explicit offline fixtures. Each has a guide and tests. Run `make check-examples` to check them together.
 
 ### Changed
 

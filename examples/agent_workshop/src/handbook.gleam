@@ -1,5 +1,6 @@
 //// Retrieve sourced passages before asking a model for a shared answer.
 
+import connection.{type Backend}
 import dream_access.{
   Actor, AllRows, ForPerson, Principal, SharedAccess, allow, authorize_audience,
   permission, role, rules,
@@ -19,6 +20,7 @@ import gleam/result.{map_error, try}
 import gleam/string.{lowercase}
 import workshop.{
   type Problem, Rejected, Unexpected, finish, get_arguments, print_result,
+  run_command,
 }
 
 /// Choose the second reader in a shared session.
@@ -43,11 +45,7 @@ type Operation {
 /// }
 /// ```
 pub fn main() -> Nil {
-  case get_arguments() {
-    ["team", topic] -> answer(Team, topic) |> print_result
-    ["visitor", topic] -> answer(Visitor, topic) |> print_result
-    _ -> print_result(Error(Unexpected("Supply team or visitor and a topic.")))
-  }
+  run_command(run_scenario)
 }
 
 /// Retrieve a section visible to both readers.
@@ -55,11 +53,15 @@ pub fn main() -> Nil {
 /// ```gleam
 /// import handbook
 ///
-/// pub fn example() {
-///   handbook.answer(handbook.Team, "leave")
+/// pub fn example(backend) {
+///   handbook.answer(backend, handbook.Team, "leave")
 /// }
 /// ```
-pub fn answer(audience: Audience, topic: String) -> Result(String, Problem) {
+pub fn answer(
+  backend: Backend,
+  audience: Audience,
+  topic: String,
+) -> Result(String, Problem) {
   // Fixtures stand in for trusted session identities. The CLI picks a scenario.
   let operator = Actor(ForPerson(Principal("sam", "studio", ["editor"])), [])
   let roles = get_roles(audience)
@@ -71,6 +73,7 @@ pub fn answer(audience: Audience, topic: String) -> Result(String, Problem) {
     |> authorize_audience(ReadHandbook, by: operator, readers: [Some(reader)])
   let assistant =
     workshop.assistant(
+      backend,
       "guide",
       "Answer from the supplied handbook passage. Cite its section.",
     )
@@ -87,7 +90,15 @@ pub fn answer(audience: Audience, topic: String) -> Result(String, Problem) {
   let #(state, origins) = recalled
   case origins {
     [] -> Ok("No matching section.")
-    _ -> finish(state, quote)
+    _ -> finish(state, backend, quote)
+  }
+}
+
+fn run_scenario(backend) {
+  case get_arguments() {
+    ["team", topic] -> answer(backend, Team, topic) |> print_result
+    ["visitor", topic] -> answer(backend, Visitor, topic) |> print_result
+    _ -> print_result(Error(Unexpected("Supply team or visitor and a topic.")))
   }
 }
 

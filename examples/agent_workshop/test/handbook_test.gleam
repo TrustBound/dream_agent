@@ -1,3 +1,4 @@
+import connection.{Offline}
 import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
@@ -11,7 +12,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Ok("Leave (§4) — Send the dates to your manager.")
       // Act
-      let actual = answer(Team, "leave")
+      let actual = answer(Offline, Team, "leave")
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -24,7 +25,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Error("Cannot share the handbook with this audience.")
       // Act
-      let actual = answer(Visitor, "leave")
+      let actual = answer(Offline, Visitor, "leave")
       let message = map_error(actual, get_message)
       // Assert
       message
@@ -37,7 +38,7 @@ pub fn tests() -> TestSuite {
       // Arrange
       let expected = Ok("No matching section.")
       // Act
-      let actual = answer(Team, "coffee")
+      let actual = answer(Offline, Team, "coffee")
       let message = map_error(actual, get_message)
       // Assert
       message

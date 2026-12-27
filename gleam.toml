@@ -17,6 +17,7 @@ pages = [
   { title = "Combine agents", path = "guides/composition.html", source = "./docs/guides/composition.md" },
   { title = "Event-driven agents", path = "guides/events.html", source = "./docs/guides/events.md" },
   { title = "Authorization for people and agents", path = "guides/authorization.html", source = "./docs/guides/authorization.md" },
+  { title = "Connect a model to the workshop", path = "guides/connect-a-model.html", source = "./docs/guides/connect-a-model.md" },
   { title = "Route a support ticket", path = "guides/route-a-ticket.html", source = "./docs/guides/route-a-ticket.md" },
   { title = "Ask for missing trip details", path = "guides/plan-a-trip.html", source = "./docs/guides/plan-a-trip.md" },
   { title = "Look up an order with a tool", path = "guides/look-up-an-order.html", source = "./docs/guides/look-up-an-order.md" },

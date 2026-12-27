@@ -1,5 +1,6 @@
 //// Ask for missing information before drafting a packing reminder.
 
+import connection.{type Backend}
 import dream_agent/agent.{add_guardrail}
 import dream_agent/guardrail.{Pass, Trip, input_guardrail}
 import dream_agent/message.{UserMessage, UserText}
@@ -13,7 +14,7 @@ import gleam/result.{map_error, try}
 import gleam/string.{contains, lowercase}
 import workshop.{
   type Problem, Rejected, Unexpected, assistant, finish, get_arguments,
-  print_result,
+  print_result, run_command,
 }
 
 /// Run the trip example with command-line input.
@@ -26,14 +27,7 @@ import workshop.{
 /// }
 /// ```
 pub fn main() -> Nil {
-  case get_arguments() {
-    [place] -> run_trip(place, []) |> print_result
-    [place, weather] -> run_trip(place, [weather]) |> print_result
-    _ ->
-      print_result(
-        Error(Unexpected("Supply a destination and optionally rain or sun.")),
-      )
-  }
+  run_command(run_scenario)
 }
 
 /// Ask for the forecast or draft a reminder with the supplied weather.
@@ -41,11 +35,12 @@ pub fn main() -> Nil {
 /// ```gleam
 /// import trip
 ///
-/// pub fn example() {
-///   trip.run_trip("Lisbon", ["rain"])
+/// pub fn example(backend) {
+///   trip.run_trip(backend, "Lisbon", ["rain"])
 /// }
 /// ```
 pub fn run_trip(
+  backend: Backend,
   place: String,
   answers: List(String),
 ) -> Result(String, Problem) {
@@ -60,26 +55,37 @@ pub fn run_trip(
     get_plan(state)
     |> map_error(Rejected("Request rejected.", _)),
   )
-  handle_answer(plan, state, answers, place)
+  handle_answer(backend, plan, state, answers, place)
 }
 
-fn handle_answer(plan, state, answers, place) {
+fn run_scenario(backend) {
+  case get_arguments() {
+    [place] -> run_trip(backend, place, []) |> print_result
+    [place, weather] -> run_trip(backend, place, [weather]) |> print_result
+    _ ->
+      print_result(
+        Error(Unexpected("Supply a destination and optionally rain or sun.")),
+      )
+  }
+}
+
+fn handle_answer(backend, plan, state, answers, place) {
   case plan, answers {
     NeedInput(request), [] -> Ok(get_request_input(request).question)
     NeedInput(request), [weather] ->
-      apply_forecast(state, request, weather, place)
+      apply_forecast(backend, state, request, weather, place)
     _, _ -> Error(Unexpected("Expected one forecast."))
   }
 }
 
-fn draft(place, item) {
-  assistant("packing", "Write a packing reminder.")
+fn draft(backend, place, item) {
+  assistant(backend, "packing", "Write a packing reminder.")
   |> add_guardrail(input_guardrail(name: "private data", check: check_input))
   |> create_state(
     input: "Pack " <> item <> " for " <> place <> ".",
     reference: "packing",
   )
-  |> finish(reminder)
+  |> finish(backend, reminder)
 }
 
 fn check_input(text) {
@@ -96,23 +102,23 @@ fn reminder(work: ModelWork) {
   }
 }
 
-fn prepare_reminder(next, place) {
+fn prepare_reminder(backend, next, place) {
   use plan <- try(
     get_plan(next)
     |> map_error(Rejected("Request rejected.", _)),
   )
   case plan {
-    Produced(item) -> draft(place, item)
+    Produced(item) -> draft(backend, place, item)
     _ -> Error(Unexpected("The forecast is missing."))
   }
 }
 
-fn apply_forecast(state, request, weather, place) {
+fn apply_forecast(backend, state, request, weather, place) {
   let reply =
     create_reply(request, result: Ok(InputAnswer(json.string(weather))))
   use next <- try(
     apply_reply(state, reply)
     |> map_error(Rejected("Choose rain or sun.", _)),
   )
-  prepare_reminder(next, place)
+  prepare_reminder(backend, next, place)
 }
