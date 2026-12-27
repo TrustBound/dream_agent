@@ -8,7 +8,9 @@ import dream_access.{
 }
 import dream_agent/access.{type Operation, ApproveAction, Dispatch, ReadRuns}
 import dream_agent/action.{ActionRef, ActionRevision}
-import dream_agent/audit.{type AuditRecord, AuditRecord, Closed, Opened}
+import dream_agent/audit.{
+  type AuditRecord, AuditRecord, AuditStore, Closed, Opened, load_audit_records,
+}
 import dream_agent/config.{Pin}
 import dream_agent/error.{
   type AgentError, AgentError, agent_error_to_dream_error,
@@ -23,6 +25,7 @@ import dream_agent/identity.{
 }
 import dream_agent/message.{type Message, UserMessage, UserText}
 import dream_agent/outcome.{Automatic, DecisionApproved, HistoryDenied, Running}
+import dream_agent/replay.{Available}
 import dream_agent/sharing.{SharedAuditStore}
 import dream_errors.{type Error}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -41,6 +44,81 @@ type Records =
 
 pub fn tests() -> TestSuite {
   describe("Shared readers", [
+    it(
+      "withhold the proposal from an unassigned reviewer with the same role",
+      fn() {
+        // Arrange
+        let another = Principal(..reviewer(), id: "another")
+        // Act
+        let actual = inspect_detail(detailed_record(), another)
+        // Assert
+        actual
+        |> should
+        |> be_equal(denied("Private proposal"))
+        |> or_fail_with(
+          "Expected the assigned identity as well as current authority",
+        )
+      },
+    ),
+    it(
+      "show the proposed action to the assigned reviewer outside the audience",
+      fn() {
+        // Arrange
+        let row = detailed_record()
+        // Act
+        let actual = inspect_detail(row, reviewer())
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok([row]))
+        |> or_fail_with("Expected the assigned reviewer to see the proposal")
+      },
+    ),
+    it("keep decision detail private from the receipt reader", fn() {
+      // Arrange
+      let row = detailed_record()
+      // Act
+      let actual = inspect_detail(row, reader())
+      // Assert
+      actual
+      |> should
+      |> be_equal(denied("Private proposal"))
+      |> or_fail_with(
+        "Expected receipt access alone to grant no proposal access",
+      )
+    }),
+    it(
+      "withdraw proposal visibility when the assigned reviewer loses the role",
+      fn() {
+        // Arrange
+        let former = Principal(..reviewer(), roles: [])
+        // Act
+        let actual = inspect_detail(detailed_record(), former)
+        // Assert
+        actual
+        |> should
+        |> be_equal(denied("Private proposal"))
+        |> or_fail_with("Expected the current role to govern the proposal")
+      },
+    ),
+    it("refuse the shared audit after a recipient loses the read grant", fn() {
+      // Arrange
+      let former = Actor(ForPerson(Principal(..reader(), roles: [])), [])
+      let access =
+        authorize_audience(
+          permissions(),
+          ReadRuns(shared_run().pin.agent),
+          by: starter(),
+          readers: [Some(former)],
+        )
+      // Act
+      let actual = inspect_shared([detailed_record()], reader(), access)
+      // Assert
+      actual
+      |> should
+      |> be_equal(denied("Add an allow rule for this authority and operation."))
+      |> or_fail_with("Expected every recipient to retain current access")
+    }),
     it("show the receipt without authorizing dispatch or approval", fn() {
       // Arrange
       let refusal = Deny("Add an allow rule for this authority and operation.")
@@ -416,4 +494,31 @@ fn check_receipt(
     authorize_action(permissions(), actor, dispatch),
     authorize_action(permissions(), actor, review),
   )
+}
+
+fn detailed_record() {
+  AuditRecord(..opened(), detail: Some(Available("refund receipt A")))
+}
+
+fn inspect_detail(row, person) {
+  load_audit_records(DecisionId(nil), AuditStore(row, read_detail), by: person)
+}
+
+fn read_detail(row, key, person: Principal) {
+  let decision =
+    Action(
+      ApproveAction(ActionRef(namespace_url), ActionRevision(max)),
+      "red",
+      None,
+    )
+  let verdict =
+    authorize_action(permissions(), Actor(ForPerson(person), []), decision)
+  let current = #(key, person.id, person.organization, verdict)
+  let assigned = reviewer()
+  case
+    current == #(DecisionId(nil), assigned.id, assigned.organization, Allow)
+  {
+    True -> Ok([row])
+    False -> denied("Private proposal")
+  }
 }

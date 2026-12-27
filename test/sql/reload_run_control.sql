@@ -11,8 +11,9 @@ SELECT pg_temp.verify((SELECT count(*)=4 FROM agent_runs WHERE root_run_id=pg_te
 CREATE TEMP TABLE before_receipt ON COMMIT DROP AS SELECT pg_temp.execution_state(pg_temp.id(30010)) AS snapshot;
 SELECT pg_temp.reject($q$INSERT INTO agent_tool_evidence VALUES('red',pg_temp.id(30010),pg_temp.id(30011),1,
   pg_temp.id(30061),pg_temp.id(30066),pg_temp.id(30065),pg_temp.id(30067),pg_temp.id(30060))$q$,'23503');
-INSERT INTO agent_tool_evidence VALUES('red',pg_temp.id(30010),pg_temp.id(30011),1,
-  pg_temp.id(30061),pg_temp.id(30062),pg_temp.id(30065),pg_temp.id(30067),pg_temp.id(30060));
+INSERT INTO agent_tool_evidence
+ SELECT 'red',pg_temp.id(30010),pg_temp.id(30011),1,action_ref,revision,receipt_id,body_ref,pg_temp.id(30060)
+ FROM fixture_payments;
 SELECT pg_temp.verify((SELECT visibility='diagnostic' AND step_sequence=1 FROM agent_feed_entries
   WHERE event_id=pg_temp.id(30065)) AND (SELECT status='finished' FROM agent_runs WHERE id=pg_temp.id(30010)),
   'late evidence publishes without reactivation');

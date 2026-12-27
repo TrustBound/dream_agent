@@ -18,6 +18,10 @@
 
 - Choose when Anthropic clears tool results and which recent calls, inputs and tools remain available. Reauthorize signed summaries before continuing.
 
+- Verify model identity, access and source lineage before reusing opaque response handles.
+
+- Compile the standalone turn, managed runtime and recovery examples in the public consumer fixture.
+
 - Identify invalidated descendants and external copies after a source removal.
 
 - Reauthorize ordered source dependencies and exact provider bytes before prefix reuse.

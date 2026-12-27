@@ -10,6 +10,8 @@ Draft. The package has not been published.
 
 - Choose when Anthropic clears tool results and which recent calls, inputs and tools remain available. Reauthorize signed summaries before continuing.
 
+- Compile the standalone turn, managed runtime and recovery examples in the public consumer fixture.
+
 - Bind six memory file commands to an authorized transaction with explicit file budgets, expiry and directory listing rules.
 
 - Wait for the first claim fixture to load before starting the competing VM. Both workers still contend for the same pending wake.
@@ -203,6 +205,8 @@ Draft. The package has not been published.
 Dream Agent provides building blocks for a harness you control. This first slice handles costs without starting a model, a database or a server.
 
 ## What's New
+
+- Verify model identity, access and source lineage before reusing opaque response handles.
 
 - Identify invalidated descendants and external copies after a source removal.
 

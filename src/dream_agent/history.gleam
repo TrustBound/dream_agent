@@ -21,7 +21,8 @@ import dream_agent/outcome.{AmbiguousToolCalls, HistoryDenied}
 import dream_agent/provider.{
   type Admission, type AttemptResult, type CachePolicy, type Model,
   type ModelAttempt, type ModelEvent, type ModelRequest, type Provider,
-  ModelAttempt, ModelRequest, NoCache, NotAdmitted, run_attempt,
+  type ProviderState, ModelAttempt, ModelRequest, NoCache, NotAdmitted,
+  run_attempt,
 }
 import dream_errors.{type Error}
 import dream_uuid.{type Uuid}
@@ -30,7 +31,7 @@ import gleam/json.{type Json}
 import gleam/list.{
   all, append, filter, filter_map, flat_map, map, try_each, unique,
 }
-import gleam/option.{None}
+import gleam/option.{type Option, None, Some}
 import gleam/result.{try}
 import gleam/set.{type Set, contains, from_list}
 
@@ -117,6 +118,18 @@ pub type CachePrefix {
   )
 }
 
+/// An authorized view of a stored continuation for a single dispatch.
+pub type StateRecord {
+  /// Map each source label to its full lineage in provider order. The
+  /// trusted store resolves currently available sources for all readers.
+  StateRecord(
+    model: Model,
+    state: ProviderState,
+    inputs: List(Sourced(String)),
+    readable: Set(Source),
+  )
+}
+
 type Scope {
   Scope(organization: String, readable: Set(Source))
 }
@@ -193,6 +206,50 @@ pub fn load_cache_match(
   case is_candidate(stored, current) {
     False -> Ok(False)
     True -> check_prefix(current.origins, organization, audience, read)
+  }
+}
+
+/// Check a stored response against a fresh, trusted destination and audience.
+/// Return no handle on incompatible or incomplete provenance. Propagate
+/// storage failures. This check does not dispatch or retry a request.
+///
+/// ### Reauthorize a continuation <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/authorized_state.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_access.{type AudienceAccess}
+/// import dream_agent/error.{type AgentError}
+/// import dream_agent/history.{type StateRecord, load_provider_state}
+/// import dream_agent/provider.{type ModelRequest, type ProviderState}
+/// import dream_errors.{type Error}
+/// import gleam/option.{type Option}
+///
+/// pub fn authorized_state(
+///   previous: ProviderState,
+///   destination: ModelRequest,
+///   audience: AudienceAccess,
+///   read: fn(ProviderState, AudienceAccess) ->
+///     Result(Option(StateRecord), Error(AgentError)),
+/// ) -> Result(Option(ProviderState), Error(AgentError)) {
+///   load_provider_state(previous, destination:, for: audience, read:)
+/// }
+/// ```
+pub fn load_provider_state(
+  previous: ProviderState,
+  destination destination: ModelRequest,
+  for audience: AudienceAccess,
+  read read: fn(ProviderState, AudienceAccess) ->
+    Result(Option(StateRecord), Error(AgentError)),
+) -> Result(Option(ProviderState), Error(AgentError)) {
+  use organization <- try(require_organization(audience))
+  case is_compatible(previous, destination) {
+    False -> Ok(None)
+    True ->
+      load_record(
+        previous,
+        destination.model,
+        organization,
+        read(previous, audience),
+      )
   }
 }
 
@@ -637,4 +694,52 @@ fn check_current(origins, sources, organization, audience, read) {
   use readable <- try(read(sources, audience))
   let scope = Scope(organization, readable)
   Ok(all(origins, has_access(_, scope)))
+}
+
+fn is_compatible(previous: ProviderState, destination: ModelRequest) -> Bool {
+  case previous.cache_key, previous.response_id, previous.sources {
+    "", _, _ | _, "", _ | _, _, [] -> False
+    _, _, _ ->
+      #(previous.provider, previous.cache_key)
+      == #(destination.model.provider, destination.cache_key)
+  }
+}
+
+fn load_record(previous, model, organization, result) {
+  use found <- try(result)
+  case found {
+    None -> Ok(None)
+    Some(record) -> get_verified_state(previous, model, organization, record)
+  }
+}
+
+fn get_verified_state(
+  previous: ProviderState,
+  model,
+  organization,
+  record: StateRecord,
+) {
+  let scope = Scope(organization, record.readable)
+  case
+    #(record.state, record.model, map(record.inputs, get_label))
+    == #(previous, model, previous.sources)
+  {
+    False -> Ok(None)
+    True -> get_visible_state(record, scope)
+  }
+}
+
+fn get_label(input: Sourced(String)) {
+  input.value
+}
+
+fn get_visible_state(record: StateRecord, scope) {
+  case all(record.inputs, is_visible_label(_, scope)) {
+    False -> Ok(None)
+    True -> Ok(Some(record.state))
+  }
+}
+
+fn is_visible_label(input: Sourced(String), scope: Scope) -> Bool {
+  input.value != "" && has_access(input.origin, scope)
 }

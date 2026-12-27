@@ -183,6 +183,20 @@ type Fact {
 type Reply =
   Result(Nil, Error(AgentError))
 
+/// Reuse the unit fixtures' registered codecs against a separate test journal.
+pub fn resume_fixture_stage(
+  scenario: String,
+  exchange: fn(String) -> String,
+) -> Nil {
+  case scenario {
+    "vote" -> resume_ballots(exchange)
+    "map" -> resume_items(exchange)
+    "all" -> resume_parallel(AllRequired, exchange)
+    "most" -> resume_parallel(PartialSuccess(AtLeast(1)), exchange)
+    _ -> panic as "Unknown recovery fixture"
+  }
+}
+
 pub fn tests() -> TestSuite {
   describe("Versioned workflow steps", [
     it(
@@ -10585,4 +10599,88 @@ fn get_versioned_routes(wire, latest) {
     |> add_agent(billing(), definition: text_definition(latest))
     |> validate_config
   registry
+}
+
+@external(erlang, "dream_agent_model_step_fixture", "serialize")
+fn fixture_key(plan: Plan) -> String
+
+fn resume_parallel(rule, exchange) {
+  let plan = parallel_plan(rule)
+  let value = exchange(fixture_key(plan) <> " second")
+  let saved =
+    Recorded(
+      RunId(nil),
+      Available(Ok(StoredOutput(check_pin(), to_string(envelope(value))))),
+    )
+  let child = RunId(namespace_oid)
+  let events = new_subject()
+  let flow =
+    Workflow(
+      ..script(
+        snapshot(plan, [Started(child), saved]),
+        snapshot(plan, [answer(child, "answer"), saved]),
+        events,
+      ),
+      registry: parallel_flow(rule, [Unstarted, saved]).registry,
+    )
+  let assert Ok(done) =
+    advance_checks(restore(flow.registry), flow, unexpected_stop)
+  let assert #(
+    Ok(Produced(StoredOutput(_, "[\"answer\",\"second\"]"))),
+    [Loaded(_), Ran(Continue(_, _, _, found)), Saved(_, _), Loaded(_)],
+  ) = observe(get_plan(done), events)
+  let assert True = found == child
+  Nil
+}
+
+fn resume_items(exchange) {
+  let inputs = ["same", "same", "same"]
+  let plan = mapped_plan(inputs)
+  let first = answer(RunId(nil), exchange(fixture_key(plan) <> " first"))
+  let last = answer(RunId(max), exchange(fixture_key(plan) <> " last"))
+  let child = RunId(namespace_oid)
+  let events = new_subject()
+  let flow =
+    Workflow(
+      ..script(
+        snapshot(plan, [first, Started(child), last]),
+        snapshot(plan, [first, answer(child, "answer"), last]),
+        events,
+      ),
+      registry: mapped_registry(),
+    )
+  let assert Ok(done) =
+    advance_checks(mapped_state(inputs, flow.registry), flow, unexpected_stop)
+  let assert #(
+    Ok(Produced(StoredOutput(_, "[\"first\",\"answer\",\"last\"]"))),
+    [
+      Loaded(_),
+      Ran(Continue(_, Assigned(1, _), _, found)),
+      Saved(_, _),
+      Loaded(_),
+    ],
+  ) = observe(get_plan(done), events)
+  let assert True = found == child
+  Nil
+}
+
+fn resume_ballots(exchange) {
+  let key = fixture_key(election_plan())
+  let ids = [RunId(nil), RunId(max), RunId(namespace_oid)]
+  let progress =
+    index_map(ids, fn(id, index) {
+      let ballot = exchange(key <> " " <> to_string(int(index)))
+      cast(id, read_ballot(ballot))
+    })
+  let assert Ok(Produced(StoredOutput(_, "\"billing\""))) =
+    count_saved(election([], progress), ids)
+  Nil
+}
+
+fn read_ballot(ballot) {
+  case ballot {
+    "billing" -> Billing
+    "returns" -> Returns
+    _ -> panic as "Unknown ballot"
+  }
 }

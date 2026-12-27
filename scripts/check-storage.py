@@ -1,5 +1,8 @@
 """Apply packaged migrations to an isolated PostgreSQL server over a private socket."""
 
+from check_refund import check_refund
+from check_crash import check_crash_boundaries
+from check_stages import check_stage_recovery
 from datetime import datetime, timedelta, timezone
 import os
 import argparse
@@ -127,6 +130,14 @@ def check_journal_batches(psql, env, helpers):
             raise SystemExit(f"Unexpected batch visibility {check.stdout!r}")
 
     before = "3|0|0|0|0|0"
+    interrupt_write(psql, env, helpers, """
+        BEGIN;
+        SET LOCAL ROLE agent_runtime;
+        SET LOCAL dream_agent.scope='runtime';
+        SELECT cardinality(started), cardinality(finished)
+          FROM agent_flush_journal(pg_temp.queued_starts(), pg_temp.queued_finishes());
+    """, "2|3")
+    observe(before)
     # A successful flush inside a transaction is provisional. Disconnect
     # before COMMIT, then check again on an independent connection.
     with subprocess.Popen(psql, env=env, text=True, stdin=subprocess.PIPE,
@@ -589,7 +600,26 @@ def check_model_step(psql, env, support):
             if vm.stdout.read() or vm.wait():
                 raise SystemExit("Unexpected model driver output or exit")
 
+    def durable_snapshot():
+        relations = (
+            "agent_runs", "agent_steps", "agent_decisions", "agent_decision_records",
+            "agent_tool_dispatches", "agent_tool_evidence", "agent_billable_attempts",
+            "agent_usage", "agent_budgets", "agent_exposure", "agent_audit",
+            "agent_feed_entries", "fixture_model_content",
+        )
+        rows = [f"(SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM {name} r)"
+                for name in relations]
+        return sql("SELECT jsonb_build_array(" + ",".join(rows) + ");")
+
     drive("double", 7501, "commit", "advanced")
+    before = durable_snapshot()
+    local = subprocess.check_output(
+        ["gleam", "run", "-m", "model_step_fixture"], cwd=ROOT, env=env, text=True,
+        input="double|01940000-0000-7000-8000-000000007501|standalone\n",
+    )
+    if local.splitlines() != ["fixture", "rejected"] or before != durable_snapshot():
+        raise SystemExit("A standalone reply reached the managed store or changed durable facts")
+    print("Verified standalone reply rejection with unchanged approval, budget, receipt, run and feed rows")
     drive("double", 7501, "recover", "advanced")
     drive("interrupted", 7502, "rollback", "unconfirmed")
     drive("interrupted", 7502, "recover", "reconcile")
@@ -944,6 +974,21 @@ def wait_for_blocked_session(holder, waiting, pid):
             raise SystemExit("The competing operation bypassed the first transaction")
 
 
+def interrupt_write(psql, env, setup, operation, expected="t"):
+    """Kill only the test client after its write returns, while still uncommitted."""
+    with subprocess.Popen(psql, env=env, text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as client:
+        try:
+            result = read_session(client, setup + operation)
+            if result != expected:
+                raise SystemExit(f"Unexpected write before interruption: {result!r}")
+            client.kill()
+            if client.wait() >= 0:
+                raise SystemExit("Fixture connection exited without interruption")
+        finally:
+            client.stdin.close()
+
+
 def compete_for_work(psql, env, connection, first, second):
     options = dict(text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     with subprocess.Popen(psql, **options) as waiting, subprocess.Popen(psql, **options) as holder:
@@ -1120,6 +1165,7 @@ def check_competing_drain(psql, env, support):
         SELECT pg_temp.reject($q$SELECT agent_require_admission(pg_temp.id(27210))$q$,'55000');
         COMMIT;
     """
+    interrupt_write(psql, env, setup, first)
     compete_for_work(psql, env, setup, first, second)
     inspect = setup + """
         SELECT pg_temp.reject($q$SELECT agent_require_admission(pg_temp.id(27200))$q$,'55000');
@@ -1272,6 +1318,7 @@ def check_schedule_race(psql, env, support):
     """
     first = "BEGIN; SELECT pg_temp.tick(67020)=pg_temp.id(67020);"
     second = "SELECT pg_temp.verify(pg_temp.tick(67030)=pg_temp.id(67020),'same committed occurrence');"
+    interrupt_write(psql, env, connection, first)
     compete_for_work(psql, env, connection, first, second)
     subprocess.run(psql, env=env, text=True, check=True, input=connection + """
         SELECT pg_temp.verify((SELECT count(*)=1 AND bool_and(id=pg_temp.id(67020))
@@ -1302,6 +1349,7 @@ def check_publication_race(psql, env, support):
         SELECT pg_temp.verify(pg_temp.publish_once(33011)=pg_temp.id(33001),
           'duplicate returns the committed identity');
     """
+    interrupt_write(psql, env, connection, first)
     compete_for_work(psql, env, connection, first, second)
 
 
@@ -1315,6 +1363,7 @@ def check_claim_race(psql, env, support):
     second = """
         SELECT pg_temp.reject($q$SELECT agent_claim_tree('red',pg_temp.id(9000),pg_temp.id(9023),1)$q$,'55000');
     """
+    interrupt_write(psql, env, connection, first)
     compete_for_work(psql, env, connection, first, second)
 
 
@@ -1553,6 +1602,7 @@ def check_park_race(psql, env, support):
               pg_temp.id(39090),pg_temp.id(39010),pg_temp.id(39016))"""
     first = f"BEGIN; SELECT ({wake}).claimed_generation=2;"
     second = f"SELECT pg_temp.reject($q$SELECT {wake.replace('39081','39082')}$q$,'55000');"
+    interrupt_write(psql, env, connection, first)
     compete_for_work(psql, env, connection, first, second)
 
 
@@ -1618,6 +1668,7 @@ def check_slot_race(psql, env, support):
     """
     first = "SELECT pg_temp.book(89021,89022);"
     second = "SELECT pg_temp.verify(NOT pg_temp.book(89023,89024),'one reservation wins'); COMMIT;"
+    interrupt_write(psql, env, connection, first)
     compete_for_work(psql, env, connection, first, second)
     subprocess.run(psql, env=env, text=True, check=True, input=connection + """
         SELECT pg_temp.verify((SELECT disposition='ready' FROM agent_wakeups
@@ -1857,6 +1908,12 @@ def check_missed_wake_race(psql, env, support):
 def check_provider_ledger(psql, env, support, execute):
     execute(support + (ROOT / "test/sql/billing_race.sql").read_text())
     scoped = support + (ROOT / "test/sql/billing_support.sql").read_text()
+    interrupt_write(psql, env, scoped + "BEGIN;", "SELECT pg_temp.dispatch(98101,98301,98001,1250,401,1);")
+    execute(scoped + """
+        SELECT pg_temp.verify(NOT EXISTS(SELECT FROM agent_billable_attempts WHERE attempt_id=pg_temp.id(98301))
+          AND NOT EXISTS(SELECT FROM agent_exposure WHERE attempt_id=pg_temp.id(98301)),
+          'interrupted admission leaves no attempt or reservation');
+    """)
     # Check an unbounded request while the entire reservation is still free.
     execute(scoped + "SELECT pg_temp.reject('SELECT pg_temp.dispatch(98102,98305,98001,NULL,401,1)','23514');")
     compete_for_work(
@@ -2046,6 +2103,18 @@ def check_combined_feed(psql, env, support, restart):
           'tenant separation on reconnect');
         COMMIT;
     """)
+    fixtures = ROOT / "test/sql"
+    resume = (ROOT / "priv/feed/resume.sql").read_text().strip().removesuffix(";")
+    reader = connection + (fixtures / "feed_reader.sql").read_text().replace(":resume", resume)
+    initial = reader + """
+        SELECT count(*) WHERE pg_temp.visible_events(NULL,'public',
+          ARRAY[pg_temp.id(87061),pg_temp.id(87062)])=ARRAY[pg_temp.id(87062)];
+    """
+    takeover = connection + (fixtures / "feed_takeover.sql").read_text()
+    replay = (fixtures / "feed_reconnected.sql").read_text()
+    check_stale_snapshot(psql, env, initial, takeover, replay)
+    subprocess.run(psql, env=env, text=True, check=True, input=reader + replay)
+    print("Verified interrupted and fresh readers across generation change and independent child commits")
     print("Verified combined feed positions across competing single and batch child writers")
 
 
@@ -2066,6 +2135,7 @@ def check_delivery_binding(psql, env, support):
     """)
     first = "SELECT pg_temp.launch(79020,79021)=pg_temp.id(79021);"
     second = "SELECT pg_temp.verify(pg_temp.launch(79030,79031)=pg_temp.id(79021),'one binding'); COMMIT;"
+    interrupt_write(psql, env, connection, first)
     compete_for_work(psql, env, connection, first, second)
     subprocess.run(psql, env=env, text=True, check=True, input=connection + """
         SELECT pg_temp.verify(pg_temp.launch(79040,79041)=pg_temp.id(79021),'recover lost acknowledgement');
@@ -2148,6 +2218,10 @@ def check_review_decision(psql, env, support):
 
     execute("open_review_decision")
     execute("resume_review_decision")
+    interrupt_write(psql, env, read("review_respondent"), """
+        BEGIN;
+        SELECT pg_temp.resolve_review('sam',95214,95211)='closed';
+    """)
     compete_for_work(psql, env, read("review_respondent"), """
         BEGIN;
         SELECT pg_temp.resolve_review('sam',95214,95211)='closed';
@@ -2173,6 +2247,7 @@ def check_review_feedback(psql, env, support):
           ROW(pg_current_xact_id(),true,pg_temp.id(44300),target)::agent_review_grant)).accepted_position=2
           FROM round;
     """
+    interrupt_write(psql, env, connection, accept)
     compete_for_work(psql, env, connection, accept, accept + "COMMIT;\n")
 
 
@@ -2559,6 +2634,7 @@ def check_workflow_migration(psql, env, support):
             AND run_version=pg_temp.id(20024) RETURNING id)
         SELECT pg_temp.verify(NOT EXISTS(SELECT FROM changed),'stale resume rejected');
     """
+    interrupt_write(psql, env, connection, "BEGIN; " + migrate)
     compete_for_work(psql, env, connection, "BEGIN; " + migrate, resume + """
         SELECT pg_temp.verify((SELECT count(*)=1 AND bool_and(s.result_ref=pg_temp.id(20008)
           AND r.definition_version='replacement' AND r.run_version=t.resulting_version
@@ -2657,6 +2733,9 @@ def check_schema(psql, env, restart, load_runs):
     execute(support + (ROOT / "test/sql/reload_workflow.sql").read_text())
     check_group_closure(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_fork.sql").read_text())
+    # The route choice, pending revision and paused definition now have
+    # committed keys. Read them only after reopening the fixture cluster.
+    restart()
     execute(support + (ROOT / "test/sql/reload_definition_history.sql").read_text())
     check_workflow_migration(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_helper_messages.sql").read_text())
@@ -2669,11 +2748,13 @@ def check_schema(psql, env, restart, load_runs):
     execute(support + (ROOT / "test/sql/reload_process_recovery.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_stand_in_grants.sql").read_text())
     execute(support + late + (ROOT / "test/sql/reload_run_control.sql").read_text())
+    execute(support + late + (ROOT / "test/sql/payment_replay.sql").read_text())
     check_control_driver(psql, env, support)
     execute(support + (ROOT / "test/sql/reload_session_order.sql").read_text())
     execute(support + (ROOT / "test/sql/reload_live_evaluation.sql").read_text())
     check_publication_race(psql, env, support)
     check_schedule_race(psql, env, support)
+    restart()
     execute(support + (ROOT / "test/sql/reload_atomic_publication.sql").read_text())
     check_message_history(execute, support)
     compete_for_work(
@@ -2779,6 +2860,9 @@ def check_schema(psql, env, restart, load_runs):
     check_protected_outputs(psql, env, support)
     check_organization_rules(psql, env, support)
     check_model_step(psql, env, support)
+    check_crash_boundaries(psql, env, support, read_session)
+    check_stage_recovery(env)
+    check_refund(psql, env, support, read_session)
     if load_runs is not None:
         measure_journal(psql, env, support, load_runs)
         measure_budget(psql, env, support, load_runs)

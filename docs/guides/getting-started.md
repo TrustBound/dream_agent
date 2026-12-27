@@ -9354,3 +9354,28 @@ pub fn reuse_prefix(
 Register each external handle in `agent_external_copies` with the organization and exact content reference before dispatch. Store the processor and remote identifiers in the harness. Bind each derivative to every original or intermediate source in `agent_content_sources`. Check `agent_content_available` in the authorized read before reuse, including during queue delivery, diagnostics, provider continuation and cache lookup.
 
 After an authorized removal commits, call `agent_invalidated_copies` with the removed reference in the same tenant. The query includes the original, related derivatives and any registered external handles. Invalidate local caches and reconcile external handles with their processors. A returned handle proves neither delivery nor erasure. Retain external confirmations separately. Reconcile restored markers and registrations before reopening reads. No schedule is implied.
+
+## Reauthorize provider state
+
+Before reusing an opaque response handle, call `load_provider_state` with the destination and current audience. The store must authenticate the recorded handle, verify compatibility with the current agent definition, and resolve all contributors and their availability together. A source label alone grants nothing. Supply only a verified handle for this request. When switching providers or preparing an independent evaluation, use `load_fallback_request` with fresh destination settings to reconstruct permitted messages without private provider blocks or prior state.
+
+### Reauthorize a continuation <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/authorized_state.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+
+```gleam
+import dream_access.{type AudienceAccess}
+import dream_agent/error.{type AgentError}
+import dream_agent/history.{type StateRecord, load_provider_state}
+import dream_agent/provider.{type ModelRequest, type ProviderState}
+import dream_errors.{type Error}
+import gleam/option.{type Option}
+
+pub fn authorized_state(
+  previous: ProviderState,
+  destination: ModelRequest,
+  audience: AudienceAccess,
+  read: fn(ProviderState, AudienceAccess) ->
+    Result(Option(StateRecord), Error(AgentError)),
+) -> Result(Option(ProviderState), Error(AgentError)) {
+  load_provider_state(previous, destination:, for: audience, read:)
+}
+```

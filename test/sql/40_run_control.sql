@@ -34,6 +34,18 @@ INSERT INTO agent_decisions(id,organization,run_id,root_run_id,version,kind,aske
   VALUES(pg_temp.id(30070),'red',pg_temp.id(30000),pg_temp.id(30000),pg_temp.id(30071),
   'question','lead',ARRAY[pg_temp.id(30003)],pg_temp.id(30072),'owner',pg_temp.id(30073),'open');
 COMMIT;
+-- The destination accepts a committed dispatch before cancellation. Keep
+-- its receipt outside the worker's transaction and deny the worker writes.
+BEGIN;
+SELECT agent_use_organization('red');
+SELECT action_ref AS payment_action,revision AS payment_revision
+ FROM agent_tool_dispatches WHERE run_id=pg_temp.id(30010) AND sequence=1
+\gset
+SET LOCAL ROLE fixture_migrator;
+CREATE TABLE fixture_payments(action_ref uuid, revision uuid, receipt_id uuid, body_ref uuid);
+INSERT INTO fixture_payments VALUES(:'payment_action',:'payment_revision',pg_temp.id(30065),pg_temp.id(30067));
+GRANT SELECT ON fixture_payments TO fixture_writer;
+COMMIT;
 BEGIN;
 SELECT agent_use_organization('red');
 CREATE FUNCTION pg_temp.control(member integer,v integer,op text,verdict text,generation bigint)
