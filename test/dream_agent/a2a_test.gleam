@@ -5,8 +5,9 @@ import dream_agent/a2a.{
   type Client, type Endpoint, type ExchangeMode, type Observation,
   type Operation, type Request, type Response, type TaskKey, Artifact,
   AuthRequired, Cancelled, Client, Completed, Direct, Document, Endpoint, Events,
-  Failed, InputRequired, Poll, Progress, Rejected, Respond, ReturnOnAdmission,
-  StreamUpdates, Submit, Submitted, TaskKey, Unspecified, WaitForResult, Working,
+  Failed, Incoming, InputRequired, Poll, Progress, Rejected, Respond,
+  ReturnOnAdmission, StreamUpdates, Submit, Submitted, TaskKey, Unspecified,
+  WaitForResult, Working,
 }
 import dream_agent/action.{ActionRef, ActionRevision, AttemptId}
 import dream_agent/error.{
@@ -14,11 +15,11 @@ import dream_agent/error.{
 }
 import dream_agent/failure.{
   type RemoteAgentFailure, CorrelationChanged, InterfaceUnavailable,
-  InvalidDocument, InvalidRemoteValue, MissingRemoteReply, RemoteEventFailure,
-  RemoteFailure, RemoteProtocolFailure, RepeatedMember, StreamBroken,
-  TaskChanged, UnexpectedRemoteReply,
+  InvalidDocument, InvalidEnvelope, InvalidRemoteValue, MissingRemoteReply,
+  RemoteEventFailure, RemoteFailure, RemoteProtocolFailure, RepeatedMember,
+  StreamBroken, TaskChanged, UnexpectedRemoteReply,
 }
-import dream_agent/identity.{IntegerId, RemoteTaskId, RunId}
+import dream_agent/identity.{IntegerId, RemoteTaskId, RunId, TextId}
 import dream_agent/outcome.{HistoryDenied, RemoteAgentFailed}
 import dream_agent/question.{
   type QuestionRequest, OpenUrlQuestion, QuestionRequest,
@@ -33,11 +34,13 @@ import dream_test/matchers.{be_equal, or_fail_with, should}
 import dream_test/suite.{type TestSuite}
 import dream_test/unit.{describe, it}
 import dream_uuid.{max, namespace_oid, namespace_url, nil}
+import gleam/dict.{new as empty_dict}
 import gleam/dynamic/decode.{DecodeError, dynamic}
 import gleam/erlang/process.{new_subject, receive_forever, send}
 import gleam/json.{parse}
 import gleam/option.{type Option, None, Some}
 import gleam/string.{replace}
+import snippets/incoming_call.{incoming}
 import snippets/remote_exchange.{remote_exchange}
 import snippets/remote_service.{bind_remote}
 
@@ -58,6 +61,113 @@ const direct =
 
 pub fn tests() -> TestSuite {
   describe("Remote agent", [
+    it("preserve a zero request ID and missing parameters", fn() {
+      // Arrange
+      let document = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"ListTasks\"}"
+      // Act
+      let actual = incoming(document)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Incoming(IntegerId(0), "ListTasks", None)))
+      |> or_fail_with(
+        "Expected to preserve a zero request ID and missing parameters",
+      )
+    }),
+    it("preserve a string ID and an empty parameter object", fn() {
+      // Arrange
+      let document =
+        "{\"jsonrpc\":\"2.0\",\"id\":\"0\",\"method\":\"ListTasks\",\"params\":{}}"
+      // Act
+      let actual = incoming(document)
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(Incoming(TextId("0"), "ListTasks", Some(empty_dict()))))
+      |> or_fail_with(
+        "Expected to preserve a string ID and an empty parameter object",
+      )
+    }),
+    it("reject an escaped duplicate nested task ID", fn() {
+      // Arrange
+      let document =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"GetTask\",\"params\":{\"id\":\"a\",\"\\u0069d\":\"b\"}}"
+      // Act
+      let actual = incoming(document)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            None,
+            RemoteAgentFailed(RemoteProtocolFailure(RepeatedMember)),
+          )),
+        ),
+      )
+      |> or_fail_with("Expected to reject an escaped duplicate nested task ID")
+    }),
+    it("reject malformed inbound JSON", fn() {
+      // Arrange
+      let document = "{"
+      // Act
+      let actual = incoming(document)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            None,
+            RemoteAgentFailed(RemoteProtocolFailure(InvalidDocument)),
+          )),
+        ),
+      )
+      |> or_fail_with("Expected to reject malformed inbound JSON")
+    }),
+    it("refuse a notification in place of a correlated request", fn() {
+      // Arrange
+      let document = "{\"jsonrpc\":\"2.0\",\"method\":\"ListTasks\"}"
+      // Act
+      let actual = incoming(document)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            None,
+            RemoteAgentFailed(RemoteProtocolFailure(InvalidEnvelope)),
+          )),
+        ),
+      )
+      |> or_fail_with(
+        "Expected to refuse a notification in place of a correlated request",
+      )
+    }),
+    it("refuse a result in place of a request", fn() {
+      // Arrange
+      let document = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
+      // Act
+      let actual = incoming(document)
+      // Assert
+      actual
+      |> should
+      |> be_equal(
+        Error(
+          agent_error_to_dream_error(AgentError(
+            None,
+            None,
+            RemoteAgentFailed(RemoteProtocolFailure(InvalidEnvelope)),
+          )),
+        ),
+      )
+      |> or_fail_with("Expected to refuse a result in place of a request")
+    }),
+
     it("preserve a direct reply without treating its text as authority", fn() {
       // Arrange
       let response = reply(direct)
