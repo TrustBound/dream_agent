@@ -2,6 +2,7 @@
 # Both local builds and hosted CI use this entry point.
 set -eu
 python3 .github/scripts/check-git-lock.py
+python3 -B integrations/lua/test_refresh.py
 gleam format --check src dev test
 gleam build --warnings-as-errors
 gleam export package-interface --out build/interface.json
