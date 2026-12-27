@@ -16,6 +16,7 @@ import dream_agent/provider.{
   StopSequenceReached, StrictToolDefinition, ToolDefinition, ToolUseRequested,
 }
 import dream_agent/usage.{type Usage, Usage}
+import dream_json/json_decoders.{nullable_field_decoder}
 import gleam/dynamic/decode.{
   type Decoder, at, failure, field, list, map, optional, optional_field, success,
   then,
@@ -149,8 +150,8 @@ fn build_response() -> Decoder(ModelResponse) {
   use parts <- field("message", then(build_decoder(), require_assistant))
   use stop <- field("stop", build_stop())
   use usage <- field("usage", build_usage())
-  use state <- field("state", optional(build_state()))
-  use rate <- field("rate_observation", optional(build_rate()))
+  use state <- nullable_field_decoder("state", build_state())
+  use rate <- nullable_field_decoder("rate_observation", build_rate())
   success(ModelResponse(id, parts, stop, usage, state, rate))
 }
 
@@ -224,8 +225,8 @@ fn counter_to_json(counter: RateCounter) -> Json {
 
 fn build_counter() -> Decoder(RateCounter) {
   use unit <- field("unit", decode.string)
-  use remaining <- field("remaining", optional(decode.int))
-  use reset <- field("reset_at", optional(build_time()))
+  use remaining <- nullable_field_decoder("remaining", decode.int)
+  use reset <- nullable_field_decoder("reset_at", build_time())
   success(RateCounter(unit, remaining, reset))
 }
 

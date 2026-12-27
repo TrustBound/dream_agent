@@ -5,6 +5,7 @@ import dream_agent/failure.{
   type McpFailure, InvalidEnvelope, InvalidPacket, RemoteFailure,
 }
 import dream_agent/identity.{type RpcId, IntegerId, TextId}
+import dream_json/json_decoders.{optional_field_decoder}
 import gleam/dict.{type Dict, has_key}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{
@@ -106,8 +107,8 @@ fn build_id() -> Decoder(RpcId) {
 
 fn build_method() -> Decoder(Packet) {
   use method <- field("method", string)
-  use id <- optional_field("id", None, map(build_id(), Some))
-  use params <- optional_field("params", None, map(dict(string, dynamic), Some))
+  use id <- optional_field_decoder("id", build_id())
+  use params <- optional_field_decoder("params", dict(string, dynamic))
   success(build_call(id, method, params))
 }
 
@@ -137,7 +138,7 @@ fn build_fault() -> Decoder(Fault) {
 fn build_details() -> Decoder(#(Int, String, Option(Dynamic))) {
   use code <- field("code", int)
   use message <- field("message", string)
-  use data <- optional_field("data", None, map(dynamic, Some))
+  use data <- optional_field_decoder("data", dynamic)
   success(#(code, message, data))
 }
 

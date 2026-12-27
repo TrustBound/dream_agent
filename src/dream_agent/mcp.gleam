@@ -40,6 +40,7 @@ import dream_agent/sandbox.{
 }
 import dream_agent/schema.{type Schema, parse_input}
 import dream_errors.{type Error}
+import dream_json/json_decoders.{optional_field_decoder}
 import gleam/bit_array.{concat, to_string as bytes_to_string}
 import gleam/dict.{
   type Dict, delete, from_list, get, has_key, insert, map_values, new, to_list,
@@ -2434,7 +2435,7 @@ fn build_catalog(
   use _kind <- field("resultType", then(string, require_complete))
   use lifetime <- field("ttlMs", build_lifetime())
   use scope <- field("cacheScope", then(string, require_scope(_, previous)))
-  use cursor <- optional_field("nextCursor", None, decode_map(string, Some))
+  use cursor <- optional_field_decoder("nextCursor", string)
   use tools <- field("tools", list(build_offer()))
   success(#(tools, lifetime, scope, cursor))
 }
@@ -2538,16 +2539,8 @@ fn build_discovery() -> Decoder(#(String, List(String), String)) {
   use kind <- field("resultType", string)
   use supported <- field("supportedVersions", list(string))
   use _capabilities <- field("capabilities", dict(string, dynamic))
-  use _instructions <- optional_field(
-    "instructions",
-    None,
-    decode_map(string, Some),
-  )
-  use _metadata <- optional_field(
-    "_meta",
-    None,
-    decode_map(dict(string, dynamic), Some),
-  )
+  use _instructions <- optional_field_decoder("instructions", string)
+  use _metadata <- optional_field_decoder("_meta", dict(string, dynamic))
   use _ttl <- field("ttlMs", build_lifetime())
   use scope <- field("cacheScope", string)
   success(#(kind, supported, scope))
