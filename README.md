@@ -78,6 +78,8 @@ Dream Agent provides building blocks for a harness you control. Inspect a typed 
 
 ## A Quick Example
 
+[Try the five command-line apps](examples/agent_workshop/README.md) with local model replies. Route a ticket, collect a missing detail, look up an order, search a shared handbook or review a refund. Each app runs against this checkout without a provider key or a database.
+
 Start with an agent definition, its typed input and a reference for this execution. Inspect the plan before dispatching work. A tool proposal still requires authorization. The harness chooses how to execute it and persist the result.
 
 ### Inspect the first plan without a runtime <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/first_plan.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a> <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/docs/guides/getting-started.md#inspect-the-first-plan-without-a-runtime-"><img align="right" alt="Guide: Getting started with Dream Agent" title="Guide: Getting started with Dream Agent" src="https://img.shields.io/badge/%F0%9F%93%96_read-guide-blue.svg?style=flat-square"></a>

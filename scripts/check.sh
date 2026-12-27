@@ -9,6 +9,7 @@ gleam export package-interface --out build/interface.json
 sh .github/scripts/check-hidden-types.sh build/interface.json
 python3 scripts/check-workflow-types.py
 make test
+make check-examples
 python3 -B scripts/check-storage.py
 gleam run -m dream_snippets
 gleam docs build
