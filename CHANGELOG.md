@@ -20,6 +20,8 @@
 
 - Verify model identity, access and source lineage before reusing opaque response handles.
 
+- Generate a public API inventory with constructor ownership and package references during release checks.
+
 - Compile the standalone turn, managed runtime and recovery examples in the public consumer fixture.
 
 - Identify invalidated descendants and external copies after a source removal.

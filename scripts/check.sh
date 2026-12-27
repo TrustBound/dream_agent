@@ -13,3 +13,4 @@ gleam run -m dream_snippets
 gleam docs build
 python3 scripts/check-guide-links.py
 sh scripts/standards.sh
+python3 -B scripts/check-package-inventory.py
