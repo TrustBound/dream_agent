@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Use Dream JSON for optional protocol fields and required nullable recording and task fields. Existing rules for missing and null values still apply.
+
 ### Fixed
 
 - Wait for the first claim fixture to load before starting the competing VM. Both workers still contend for the same pending wake.

@@ -23,6 +23,7 @@ pages = [
 extra_applications = ["crypto"]
 
 [dependencies]
+dream_json = { git = "https://github.com/TrustBound/dream_json.git", ref = "5c0cddeeedb37eb55c211ca70684f4e96494b215" }
 gleam_erlang = ">= 1.3.0 and < 2.0.0"
 dream_access = { git = "https://github.com/TrustBound/dream_access.git", ref = "7a19b172c215c5cf0a1ff04406802a97d1111772" }
 dream_errors = ">= 2.0.0 and < 3.0.0"

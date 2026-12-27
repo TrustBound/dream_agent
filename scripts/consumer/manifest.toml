@@ -8,8 +8,9 @@
 
 packages = [
   { name = "dream_access", version = "1.0.0", build_tools = ["gleam"], requirements = ["dream_errors", "dream_uuid", "gleam_json", "gleam_stdlib"], source = "git", repo = "https://github.com/TrustBound/dream_access.git", commit = "7a19b172c215c5cf0a1ff04406802a97d1111772" },
-  { name = "dream_agent", version = "1.0.0", build_tools = ["gleam"], requirements = ["dream_access", "dream_errors", "dream_uuid", "gleam_erlang", "gleam_json", "gleam_otp", "gleam_stdlib", "gleam_time"], source = "local", path = "../.." },
+  { name = "dream_agent", version = "1.0.0", build_tools = ["gleam"], requirements = ["dream_access", "dream_errors", "dream_json", "dream_uuid", "gleam_erlang", "gleam_json", "gleam_otp", "gleam_stdlib", "gleam_time"], source = "local", path = "../.." },
   { name = "dream_errors", version = "2.0.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "dream_errors", source = "hex", outer_checksum = "C156AE0A5C17294790B5B98C7823945481A1A928979D80F9F0A6B44188403B0A" },
+  { name = "dream_json", version = "2.1.0", build_tools = ["gleam"], requirements = ["gleam_json", "gleam_stdlib", "gleam_time"], source = "git", repo = "https://github.com/TrustBound/dream_json.git", commit = "5c0cddeeedb37eb55c211ca70684f4e96494b215" },
   { name = "dream_uuid", version = "1.0.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "dream_uuid", source = "hex", outer_checksum = "230E0687C447198FEC541E7C1DE21DAA1368CA9DC78F34DDABE095C0F9567E48" },
   { name = "gleam_erlang", version = "1.3.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_erlang", source = "hex", outer_checksum = "1124AD3AA21143E5AF0FC5CF3D9529F6DB8CA03E43A55711B60B6B7B3874375C" },
   { name = "gleam_json", version = "3.1.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_json", source = "hex", outer_checksum = "44FDAA8847BE8FC48CA7A1C089706BD54BADCC4C45B237A992EDDF9F2CDB2836" },

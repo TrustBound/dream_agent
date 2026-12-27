@@ -16,11 +16,12 @@ import dream_agent/mcp.{
 import dream_agent/mcp_input.{type InputKey, type TaskOffer, get_task_offer}
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{type Error}
+import dream_json/json_decoders.{nullable_field_decoder}
 import gleam/dict.{type Dict, from_list, get, to_list}
 import gleam/dynamic.{type Dynamic, properties, string as dynamic_string}
 import gleam/dynamic/decode.{
   type DecodeError, type Decoder, dict, dynamic, field, float, int,
-  map as decode_map, one_of, optional, run, string, success,
+  map as decode_map, one_of, run, string, success,
 }
 import gleam/erlang/process.{type Monitor, type Selector, map_selector}
 import gleam/float.{floor, truncate}
@@ -433,7 +434,7 @@ fn build_task_decoder() -> Decoder(WireTask) {
   use status <- field("status", string)
   use created <- field("createdAt", string)
   use updated <- field("lastUpdatedAt", string)
-  use lifetime <- field("ttlMs", optional(int))
+  use lifetime <- nullable_field_decoder("ttlMs", int)
   success(WireTask(id, status, created, updated, lifetime))
 }
 

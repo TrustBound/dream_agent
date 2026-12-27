@@ -23,6 +23,7 @@ import dream_agent/internal/mcp/challenge.{
 import dream_agent/internal/mcp/json_rpc.{parse_document}
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{type Error}
+import dream_json/json_decoders.{optional_field_decoder}
 import dream_uuid.{type Uuid}
 import gleam/bit_array.{base64_url_encode, byte_size, from_string}
 import gleam/dict.{type Dict, get, has_key, insert, new}
@@ -860,9 +861,9 @@ fn build_token_decoder() -> Decoder(TokenResponse) {
   let text = then(string, validate_token_field)
   use access <- field("access_token", text)
   use kind <- field("token_type", text)
-  use refresh <- optional_field("refresh_token", None, map(text, Some))
-  use scope <- optional_field("scope", None, map(text, Some))
-  use expiry <- optional_field("expires_in", None, map(int, Some))
+  use refresh <- optional_field_decoder("refresh_token", text)
+  use scope <- optional_field_decoder("scope", text)
+  use expiry <- optional_field_decoder("expires_in", int)
   success(TokenResponse(access, kind, refresh, scope, expiry))
 }
 
@@ -882,10 +883,9 @@ fn build_resource_document() -> Decoder(ResourceDocument) {
 fn build_server_document() -> Decoder(ServerDocument) {
   use issuer <- field("issuer", string)
   use endpoint <- field("token_endpoint", string)
-  use advertisement <- optional_field(
+  use advertisement <- optional_field_decoder(
     "authorization_response_iss_parameter_supported",
-    None,
-    map(bool, Some),
+    bool,
   )
   success(ServerDocument(Issuer(issuer), endpoint, advertisement))
 }

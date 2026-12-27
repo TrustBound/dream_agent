@@ -16,6 +16,7 @@ import dream_agent/provider.{
   ToolInputDelta, ToolUseRequested,
 }
 import dream_agent/usage.{type Usage, Usage}
+import dream_json/json_decoders.{optional_field_decoder}
 import gleam/dict.{to_list}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{
@@ -96,7 +97,7 @@ fn build_start() -> Decoder(Change) {
 fn build_call(index: Int) -> Decoder(Change) {
   use id <- field("toolUseId", string)
   use name <- field("name", string)
-  use kind <- optional_field("type", None, map(string, Some))
+  use kind <- optional_field_decoder("type", string)
   validate_call(index, id, name, kind)
 }
 

@@ -14,19 +14,20 @@ import dream_agent/mcp.{
 import dream_agent/message.{type UserPart}
 import dream_agent/outcome.{McpFailed}
 import dream_errors.{type Error}
+import dream_json/json_decoders.{optional_field_decoder}
 import gleam/bit_array.{base64_decode}
 import gleam/dict.{type Dict, from_list, has_key, to_list}
 import gleam/dynamic.{type Dynamic, properties, string as dynamic_string}
 import gleam/dynamic/decode.{
   type DecodeError, type Decoder, dict, dynamic, failure, field, float, int,
-  list, map as decode_map, one_of, optional_field, run, string, success, then,
+  list, map as decode_map, one_of, run, string, success, then,
 }
 import gleam/erlang/process.{type Monitor, type Selector, map_selector}
 import gleam/erlang/reference.{type Reference}
 import gleam/function.{identity}
 import gleam/json.{dict as json_dict, string as json_string}
 import gleam/list.{map, try_each, try_map}
-import gleam/option.{type Option, None, Some}
+import gleam/option.{type Option, Some}
 import gleam/result.{map_error, try}
 
 /// The operation checked by the harness. A resource URI is opaque to the host.
@@ -405,7 +406,7 @@ fn build_complete(request: Read) -> Decoder(Content) {
 
 fn build_resource() -> Decoder(ResourcePart) {
   use uri <- field("uri", string)
-  use mime <- optional_field("mimeType", None, decode_map(string, Some))
+  use mime <- optional_field_decoder("mimeType", string)
   use body <- then(build_body())
   success(ResourcePart(uri, mime, body))
 }

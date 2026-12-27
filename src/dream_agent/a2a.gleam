@@ -31,12 +31,13 @@ import dream_agent/tool.{
   AwaitingRemoteTask, ToolFailure, text_output, tool,
 }
 import dream_errors.{type Error}
+import dream_json/json_decoders.{optional_field_decoder}
 import dream_uuid.{to_string}
 import gleam/dict.{type Dict, from_list, get, insert, to_list}
 import gleam/dynamic.{type Dynamic, properties, string as dynamic_string}
 import gleam/dynamic/decode.{
-  type Decoder, bool, dict, dynamic, field, list, map as decode_map,
-  optional_field, run, string, success,
+  type Decoder, bool, dict, dynamic, field, list, optional_field, run, string,
+  success,
 }
 import gleam/json.{
   type Json, bool as json_bool, object, preprocessed_array,
@@ -413,7 +414,7 @@ fn build_streaming() -> Decoder(Bool) {
 
 fn build_interface() -> Decoder(Interface) {
   use url <- field("url", string)
-  use tenant <- optional_field("tenant", None, decode_map(string, Some))
+  use tenant <- optional_field_decoder("tenant", string)
   use binding <- field("protocolBinding", string)
   use version <- field("protocolVersion", string)
   success(Interface(Endpoint(url, tenant), binding, version))
@@ -733,7 +734,7 @@ fn validate_key(
 
 fn build_snapshot() -> Decoder(Snapshot) {
   use id <- field("id", string)
-  use context <- optional_field("contextId", None, decode_map(string, Some))
+  use context <- optional_field_decoder("contextId", string)
   use state <- field("status", build_state())
   success(Snapshot(id, context, state))
 }
@@ -821,7 +822,7 @@ fn parse_message(
 }
 
 fn build_message() -> Decoder(#(String, Option(String))) {
-  use task <- optional_field("taskId", None, decode_map(string, Some))
+  use task <- optional_field_decoder("taskId", string)
   use role <- field("role", string)
   use _context <- field("contextId", string)
   use _id <- field("messageId", string)
