@@ -20,9 +20,9 @@ import dream_agent/failure.{
 }
 import dream_agent/history.{
   type Entry, type History, type Origin, type ReplyPart, type Selection,
-  type Source, type Sourced, CachePrefix, Derived, Exchange, Input, Original,
-  PrivateItem, Reflection, Reply, Selection, Source, Sourced, Text, Untraceable,
-  get_messages, get_sources, load_history,
+  type Source, type Sourced, type StateRecord, CachePrefix, Derived, Exchange,
+  Input, Original, PrivateItem, Reflection, Reply, Selection, Source, Sourced,
+  StateRecord, Text, Untraceable, get_messages, get_sources, load_history,
 }
 import dream_agent/identity.{RunId, SessionId}
 import dream_agent/message.{
@@ -30,9 +30,14 @@ import dream_agent/message.{
   ProviderItem, Reasoning, ResultText, Succeeded, ToolResult, ToolResultMessage,
   ToolUse, UserMessage, UserText, create_provider_data, get_provider_payload,
 }
+import dream_agent/openai.{
+  Stateless, create_openai_model, create_request,
+  serialize_request as serialize_responses,
+}
 import dream_agent/outcome.{AmbiguousToolCalls, HistoryDenied, RunNotFound}
 import dream_agent/provider.{
-  HighEffort, LongCache, Model, ModelRequest, NoCache, ProviderState, ShortCache,
+  type ModelRequest, HighEffort, LongCache, Model, ModelRequest, NoCache,
+  ProviderState, ShortCache,
 }
 import dream_errors.{type Error, Failed, Invalid, NotFound}
 import dream_test/matchers.{be_equal, or_fail_with, should}
@@ -46,6 +51,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/set.{from_list}
 import gleam/string.{contains, replace, split_once}
 import snippets/authorized_input.{authorized_input}
+import snippets/authorized_state.{authorized_state}
 import snippets/context_receipt.{read_edits, read_summary}
 import snippets/continue_summary.{continue_summary}
 import snippets/edited_continuation.{edited_continuation}
@@ -371,6 +377,134 @@ pub fn tests() -> TestSuite {
         "Expected to refuse substituted messages before applying an edit",
       )
     }),
+    it("send only permitted evidence to Messages after adding a reader", fn() {
+      // Arrange
+      let assert Ok(expected) = serialize_request(request(allowed_messages()))
+      let target = request(all_messages())
+      // Act
+      let actual = serialize_request(rebuild_for_reader(target))
+      // Assert
+      actual
+      |> should
+      |> be_equal(Ok(expected))
+      |> or_fail_with("Expected only current Messages evidence")
+    }),
+    it(
+      "rebuild evaluation input without a prior Responses handle or unavailable sources",
+      fn() {
+        // Arrange
+        let target =
+          ModelRequest(
+            ..request(all_messages()),
+            model: create_openai_model("sample"),
+          )
+        let permitted = ModelRequest(..target, messages: allowed_messages())
+        let assert Ok(expected) =
+          serialize_responses(create_request(permitted, Stateless))
+        // Act
+        let actual =
+          serialize_responses(create_request(
+            rebuild_for_reader(target),
+            Stateless,
+          ))
+        // Assert
+        actual
+        |> should
+        |> be_equal(Ok(expected))
+        |> or_fail_with("Expected only current Responses evidence")
+      },
+    ),
+    it("reauthorize the same handle after the audience changes", fn() {
+      // Arrange
+      let turn = request([])
+      let record = saved_state()
+      let old = audience([])
+      let current = audience([Some(reader())])
+      let read = fn(_, access) { state_for(record, access) }
+      // Act
+      let actual = #(
+        authorized_state(record.state, turn, old, read),
+        authorized_state(record.state, turn, current, read),
+      )
+      // Assert
+      actual
+      |> should
+      |> be_equal(#(Ok(Some(record.state)), Ok(None)))
+      |> or_fail_with(
+        "A hidden contributor prevents reuse of the whole summary",
+      )
+    }),
+    it("refuse unavailable or substituted provider records", fn() {
+      // Arrange
+      let record = saved_state()
+      let turn = request([])
+      let other = Model(..turn.model, id: "new")
+      let stale = ProviderState(..record.state, response_id: "other")
+      let mismatches = [
+        StateRecord(..record, state: stale),
+        StateRecord(..record, model: other),
+        StateRecord(..record, inputs: []),
+        StateRecord(..record, inputs: [Sourced(Untraceable, "summary")]),
+      ]
+      // Act
+      let missing =
+        authorized_state(record.state, turn, audience([]), fn(_, _) { Ok(None) })
+      let actual = map(mismatches, fn(row) { check_stored_state(row) })
+      // Assert
+      #(missing, actual)
+      |> should
+      |> be_equal(#(Ok(None), map(mismatches, fn(_) { Ok(None) })))
+      |> or_fail_with("Require a fresh record matching every label and source")
+    }),
+    it(
+      "refuse a provider switch or an unbound handle before reading private state",
+      fn() {
+        // Arrange
+        let previous = saved_state().state
+        let invalid = [
+          ProviderState(..previous, provider: "other"),
+          ProviderState(..previous, cache_key: "elsewhere"),
+          ProviderState(..previous, response_id: ""),
+          ProviderState(..previous, sources: []),
+        ]
+        // Act
+        let actual = map(invalid, fn(value) { check_without_lookup(value) })
+        // Assert
+        actual
+        |> should
+        |> be_equal(map(invalid, fn(_) { Ok(None) }))
+        |> or_fail_with("Never transfer opaque state to another provider")
+      },
+    ),
+    it(
+      "prepare independent judge input without an old response or hidden source",
+      fn() {
+        // Arrange
+        let original =
+          Input(origin("entry"), [
+            question(),
+            Sourced(origin("secret"), UserText("withheld")),
+          ])
+        let judge =
+          ModelRequest(
+            ..request([UserMessage([UserText("stale")])]),
+            state: Some(saved_state().state),
+          )
+        // Act
+        let assert Ok(actual) =
+          fallback_request(
+            [original],
+            read_for_audience,
+            audience([Some(reader())]),
+            judge,
+          )
+        // Assert
+        #(actual.state, actual.messages)
+        |> should
+        |> be_equal(#(None, [UserMessage([UserText("Question")])]))
+        |> or_fail_with("Only transfer currently permitted messages")
+      },
+    ),
     it(
       "reuse a matching fork only while all current readers can read every input",
       fn() {
@@ -1671,4 +1805,53 @@ fn cache_prefix() {
 
 fn compare_without_read(first, second) {
   reuse_prefix(first, second, audience([]), fn(_, _) { panic })
+}
+
+fn saved_state() {
+  let turn = request([])
+  let previous =
+    ProviderState(turn.model.provider, turn.cache_key, "stored", ["summary"])
+  StateRecord(
+    turn.model,
+    previous,
+    [Sourced(Derived(source("summary"), [source("secret")]), "summary")],
+    from_list([source("summary"), source("secret")]),
+  )
+}
+
+fn state_for(record: StateRecord, access) {
+  case access == audience([]) {
+    True -> Ok(Some(record))
+    False ->
+      Ok(Some(StateRecord(..record, readable: from_list(public_sources()))))
+  }
+}
+
+fn check_stored_state(row) {
+  authorized_state(saved_state().state, request([]), audience([]), fn(_, _) {
+    Ok(Some(row))
+  })
+}
+
+fn check_without_lookup(value) {
+  authorized_state(value, request([]), audience([]), fn(_, _) { panic })
+}
+
+fn rebuild_for_reader(target: ModelRequest) {
+  let stale =
+    ProviderState(target.model.provider, target.cache_key, "old-response", [
+      "secret",
+    ])
+  let journal = [
+    Reply(origin("reply"), [Sourced(Untraceable, Text("unknown"))]),
+    ..conversation()
+  ]
+  let assert Ok(next) =
+    fallback_request(
+      journal,
+      read_for_audience,
+      audience([Some(reader())]),
+      ModelRequest(..target, state: Some(stale)),
+    )
+  next
 }

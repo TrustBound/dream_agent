@@ -74,7 +74,11 @@ def main():
             shutil.copytree(CONSUMER / folder, consumer / folder)
         shutil.copytree(ROOT / "build/packages", consumer / "build/packages")
         check_graph(consumer)
-        check(consumer, "valid workflow examples", ())
+        # Use the same source files that dream_snippets checks in the guides.
+        # Compiling in the consumer catches accidental reliance on test modules.
+        for module in ("first_plan", "named_definition", "local_runtime", "managed_step"):
+            shutil.copy2(ROOT / "test/snippets" / f"{module}.gleam", consumer / "src")
+        check(consumer, "standalone, managed and workflow examples", ())
         source = consumer / "test/workflow_consumer_test.gleam"
         valid = source.read_text()
         for name, before, after, markers in CASES:

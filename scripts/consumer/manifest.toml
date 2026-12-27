@@ -20,3 +20,4 @@ packages = [
 
 [requirements]
 dream_agent = { path = "../.." }
+dream_errors = { version = ">= 2.0.0 and < 3.0.0" }

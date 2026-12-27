@@ -2,7 +2,7 @@
 
 ## What is Dream Agent?
 
-Dream Agent provides building blocks for a harness you control. Describe typed JSON inputs and calculate costs without starting a model, database or server.
+Dream Agent provides building blocks for a harness you control. Inspect a typed request, decide which work to authorize and feed the result back to the agent. Standalone turns run without a database. The managed runtime adds supervised execution and recovery from a PostgreSQL journal.
 
 ## Features
 
@@ -78,14 +78,38 @@ Dream Agent provides building blocks for a harness you control. Describe typed J
 
 ## A Quick Example
 
-### Combine dollar and cent amounts <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/total.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a> <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/docs/guides/getting-started.md#combine-dollar-and-cent-amounts-"><img align="right" alt="Guide: Getting started with Dream Agent" title="Guide: Getting started with Dream Agent" src="https://img.shields.io/badge/%F0%9F%93%96_read-guide-blue.svg?style=flat-square"></a>
+Start with an agent definition, its typed input and a reference for this execution. Inspect the plan before dispatching work. A tool proposal still requires authorization. The harness chooses how to execute it and persist the result.
+
+### Inspect the first plan without a runtime <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/first_plan.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a> <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/docs/guides/getting-started.md#inspect-the-first-plan-without-a-runtime-"><img align="right" alt="Guide: Getting started with Dream Agent" title="Guide: Getting started with Dream Agent" src="https://img.shields.io/badge/%F0%9F%93%96_read-guide-blue.svg?style=flat-square"></a>
 
 ```gleam
-import dream_agent/money.{add_cost, cents, dollars, format_dollars}
+import dream_agent/agent.{type Agent}
+import dream_agent/error.{type AgentError}
+import dream_agent/turn.{type Plan, create_state, get_plan}
+import dream_errors.{type Error}
 
-pub fn total() -> String {
-  dollars(1) |> add_cost(cents(25)) |> format_dollars()
-  // -> "$1.25"
+pub fn first_plan(
+  agent: Agent(services, input, output),
+  value: input,
+  reference reference: String,
+) -> Result(Plan(output), Error(AgentError)) {
+  create_state(agent, input: value, reference:) |> get_plan
+}
+```
+
+For supervised execution, validate your registrations, schema and isolation checks when [creating a runtime name](docs/guides/getting-started.md#configure-managed-startup). Start that runtime once at application startup and share its handle with callers.
+
+### Start a runtime for the calling process <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/local_runtime.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a> <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/docs/guides/getting-started.md#start-a-runtime-for-the-calling-process-"><img align="right" alt="Guide: Getting started with Dream Agent" title="Guide: Getting started with Dream Agent" src="https://img.shields.io/badge/%F0%9F%93%96_read-guide-blue.svg?style=flat-square"></a>
+
+```gleam
+import dream_agent/error.{type AgentError}
+import dream_agent/runtime.{type Runtime, type RuntimeName, start_runtime}
+import dream_errors.{type Error}
+
+pub fn local_runtime(
+  name: RuntimeName(services),
+) -> Result(Runtime(services), Error(AgentError)) {
+  start_runtime(name)
 }
 ```
 

@@ -8,14 +8,20 @@ import dream_agent/driver.{
 }
 import dream_agent/error.{type AgentError}
 import dream_agent/message.{AssistantText}
-import dream_agent/mock_model.{Closed, Exchange, Received}
-import dream_agent/outcome.{ContentRemoved, ModelTaskInterrupted, OwnershipLost}
+import dream_agent/mock_model.{Closed, Exchange, Received, create_text_reply}
+import dream_agent/outcome.{
+  ContentRemoved, ModelStepUnavailable, ModelTaskInterrupted, OwnershipLost,
+}
 import dream_agent/provider.{
   type ModelAttempt, type ModelResponse, Admission, ModelAttempt, ModelReceipt,
   ModelReceived, ModelRequest, ModelResponse, create_settings, provider,
   run_request,
 }
-import dream_agent/turn.{type State, Produced, create_state, get_plan}
+import dream_agent/turn.{
+  type State, NeedModel, Produced, apply_reply, create_reply, create_state,
+  get_plan,
+}
+import dream_agent/usage.{Usage}
 import dream_errors.{type Error}
 import dream_uuid.{from_string}
 import gleam/erlang/process.{
@@ -39,7 +45,12 @@ pub fn main() -> Nil {
   let expected =
     ModelAttempt(AttemptId(uuid), ModelRequest(..attempt().request, reference:))
   let state = create_state(calculator(scripted_model()), input: 21, reference:)
-  let progress = case mode {
+  print_progress(route_fixture(mode, state, expected, scope), expected)
+}
+
+fn route_fixture(mode, state, expected, scope) {
+  case mode {
+    "standalone" -> submit_local(state, expected, scope)
     "interrupt" -> run_interruptible(state, expected, scope)
     _ ->
       durable_model(
@@ -49,7 +60,21 @@ pub fn main() -> Nil {
         settings: settings(),
       )
   }
-  print_progress(progress, expected)
+}
+
+fn submit_local(state, expected, scope) {
+  let assert Ok(NeedModel(step)) = get_plan(state)
+  let response =
+    create_text_reply("43", message_id: "local", usage: Usage(1, 2, 0, 0, 1, 0))
+  let assert Ok(local) =
+    apply_reply(state, create_reply(step, result: Ok(response)))
+  let assert Ok(Produced(43)) = get_plan(local)
+  durable_model(
+    local,
+    load(_, expected, new_subject()),
+    scope:,
+    settings: settings(),
+  )
 }
 
 // Wait for PostgreSQL to choose the outcome before interrupting the
@@ -80,11 +105,19 @@ fn print_progress(
   expected: ModelAttempt,
 ) -> Nil {
   case progress {
+    Error(reason) -> print_rejected(reason, progress)
     Ok(Advanced(sent, next)) -> print_advanced(sent, expected.id, next)
     Ok(Reconcile(sent)) -> print_reconciliation(sent, expected.id)
     Ok(Unconfirmed(sent, ModelReceived([], returned), reason)) ->
       print_unconfirmed(sent, expected, returned.response, reason)
     _ -> print_failure(progress)
+  }
+}
+
+fn print_rejected(reason, progress) {
+  case reason == problem(ModelStepUnavailable) {
+    True -> println("rejected")
+    False -> print_failure(progress)
   }
 }
 
