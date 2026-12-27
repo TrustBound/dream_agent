@@ -1,0 +1,4 @@
+# Keep the pinned local dependency under version control.
+!deps/
+deps/*
+!deps/luerl/

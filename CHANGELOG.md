@@ -14,6 +14,8 @@
 
 ### Added
 
+- Build the optional Luerl interpreter from the vendored source while upstream sandbox changes are pending.
+
 - Choose when Anthropic clears tool results and which recent calls, inputs and tools remain available. Reauthorize signed summaries before continuing.
 
 - Identify invalidated descendants and external copies after a source removal.
