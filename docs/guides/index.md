@@ -1,6 +1,18 @@
 # Dream Agent guides
 
-[Contents](#guides)
+[Applications](#applications) · [Guides](#guides)
+
+<a id="applications"></a>
+
+## Example applications
+
+Run these examples with local fixtures. Each guide shows the input, the expected answer and how to change it.
+
+- [Route a support ticket](route-a-ticket.html)
+- [Ask for missing trip details](plan-a-trip.html)
+- [Look up an order with a tool](look-up-an-order.html)
+- [Search a handbook for a group](search-a-handbook.html)
+- [Review and reconcile a refund](reconcile-a-refund.html)
 
 <a id="guides"></a>
 

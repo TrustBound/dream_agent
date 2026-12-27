@@ -1,0 +1,32 @@
+# Do not manually edit this file, it is managed by Gleam.
+#
+# This file locks the dependency versions used, to make your build
+# deterministic and to prevent unexpected versions from being included
+# in your application.
+#
+# You should check this file into your source control repository.
+
+packages = [
+  { name = "dream_access", version = "1.0.0", build_tools = ["gleam"], requirements = ["dream_errors", "dream_uuid", "gleam_json", "gleam_stdlib"], source = "git", repo = "https://github.com/TrustBound/dream_access.git", commit = "7a19b172c215c5cf0a1ff04406802a97d1111772" },
+  { name = "dream_agent", version = "1.0.0", build_tools = ["gleam"], requirements = ["dream_access", "dream_errors", "dream_json", "dream_uuid", "gleam_erlang", "gleam_json", "gleam_otp", "gleam_stdlib", "gleam_time"], source = "local", path = "../.." },
+  { name = "dream_errors", version = "2.0.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "dream_errors", source = "hex", outer_checksum = "C156AE0A5C17294790B5B98C7823945481A1A928979D80F9F0A6B44188403B0A" },
+  { name = "dream_json", version = "2.1.0", build_tools = ["gleam"], requirements = ["gleam_json", "gleam_stdlib", "gleam_time"], source = "git", repo = "https://github.com/TrustBound/dream_json.git", commit = "5c0cddeeedb37eb55c211ca70684f4e96494b215" },
+  { name = "dream_test", version = "3.1.0", build_tools = ["gleam"], requirements = ["gleam_erlang", "gleam_json", "gleam_otp", "gleam_regexp", "gleam_stdlib"], otp_app = "dream_test", source = "hex", outer_checksum = "A2B0A75410D010F51CC7F8CC89C4CB1B5112FC9E8BB4A83D296067F69A761525" },
+  { name = "dream_uuid", version = "1.0.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "dream_uuid", source = "hex", outer_checksum = "230E0687C447198FEC541E7C1DE21DAA1368CA9DC78F34DDABE095C0F9567E48" },
+  { name = "gleam_erlang", version = "1.3.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_erlang", source = "hex", outer_checksum = "1124AD3AA21143E5AF0FC5CF3D9529F6DB8CA03E43A55711B60B6B7B3874375C" },
+  { name = "gleam_json", version = "3.1.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_json", source = "hex", outer_checksum = "44FDAA8847BE8FC48CA7A1C089706BD54BADCC4C45B237A992EDDF9F2CDB2836" },
+  { name = "gleam_otp", version = "1.3.0", build_tools = ["gleam"], requirements = ["gleam_erlang", "gleam_stdlib"], otp_app = "gleam_otp", source = "hex", outer_checksum = "DE4CA6850842F0266EE95317A25DD6A0A0F20CDFAB7C0ADC2E63251D7C3C72EC" },
+  { name = "gleam_regexp", version = "1.1.1", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_regexp", source = "hex", outer_checksum = "9C215C6CA84A5B35BB934A9B61A9A306EC743153BE2B0425A0D032E477B062A9" },
+  { name = "gleam_stdlib", version = "1.3.2", build_tools = ["gleam"], requirements = [], otp_app = "gleam_stdlib", source = "hex", outer_checksum = "04442C1CCACFAB10349D5CC4FCA0CE6BEF23234731499BE2E24FDDFD0F9DFAF3" },
+  { name = "gleam_time", version = "1.13.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_time", source = "hex", outer_checksum = "B8031EB33FFCD6B4C5CCD7A216F6692F618CCE2022CD88B6D6D6A0F7A1CD579F" },
+]
+
+[requirements]
+dream_access = { git = "https://github.com/TrustBound/dream_access.git", ref = "7a19b172c215c5cf0a1ff04406802a97d1111772" }
+dream_agent = { path = "../.." }
+dream_errors = { version = ">= 2.0.0 and < 3.0.0" }
+dream_test = { version = ">= 3.0.0 and < 4.0.0" }
+dream_uuid = { version = ">= 1.0.0 and < 2.0.0" }
+gleam_erlang = { version = ">= 1.3.0 and < 2.0.0" }
+gleam_json = { version = ">= 3.0.2 and < 4.0.0" }
+gleam_stdlib = { version = ">= 1.3.0 and < 2.0.0" }

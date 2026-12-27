@@ -600,6 +600,8 @@ This will be the first release. Supply the required `run_isolation_probe` callba
 
 ## Documentation
 
+[Run the example applications](../examples/agent_workshop/README.md) to try a support handoff, a personal assistant, order tracking, shared retrieval and refund recovery.
+
 The generated guide index opens Getting started, and each contents link leads to its section. The package checks verify these links in the built HTML.
 
 Read the [getting started guide](../docs/guides/getting-started.md).

@@ -1,4 +1,4 @@
-.PHONY: check-registration check test check-snippets docs standards
+.PHONY: check-examples check-registration check test check-snippets docs standards
 
 check:
 	sh scripts/check.sh
@@ -6,6 +6,9 @@ check:
 test:
 	cd integrations/lua && python3 verify_source.py && rebar3 eunit
 	ERL_LIBS="$(CURDIR)/integrations/lua/_build/test/lib$${ERL_LIBS:+:$$ERL_LIBS}" gleam test
+
+check-examples:
+	python3 scripts/check-examples.py
 
 check-snippets:
 	gleam run -m dream_snippets
