@@ -29,3 +29,15 @@ Keep examples in test/snippets and exercise them through Dream Test. Copy the fo
 ## Review
 
 Dream Quality generates instructions from Dream Standards. Never edit the generated sections by hand. Complete the generated checklist and review the actual CI run before merging. The Git dependency on Dream Quality is pinned only for development of this release. Replace it with a Hex dependency before publishing.
+
+## Review the package inventory
+
+After a successful `make check`, keep `build/package-inventory.json` with
+`build/interface.json`, `build/standards.sarif` and the check log for that commit.
+Compare each exported type and constructor with its defining module.
+An empty constructor list means callers cannot construct that type directly.
+Review the signature imports against the runtime dependencies. Match both lock
+digests to the consumer and package manifests before using the compile results.
+The log records downstream compilation and the intentionally invalid examples.
+Inspect any exceptions in the standards report. Verify registration separately
+with `make check-registration` before publication.

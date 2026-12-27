@@ -10,6 +10,8 @@ Draft. The package has not been published.
 
 - Choose when Anthropic clears tool results and which recent calls, inputs and tools remain available. Reauthorize signed summaries before continuing.
 
+- Generate a public API inventory with constructor ownership and package references during release checks.
+
 - Compile the standalone turn, managed runtime and recovery examples in the public consumer fixture.
 
 - Bind six memory file commands to an authorized transaction with explicit file budgets, expiry and directory listing rules.
