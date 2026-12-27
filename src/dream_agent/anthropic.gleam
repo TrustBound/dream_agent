@@ -3,7 +3,7 @@
 
 import dream_agent/failure.{
   type ProviderFailure, InvalidProviderData, InvalidRequest, StateMismatch,
-  UnsupportedOutput,
+  UnsupportedContext, UnsupportedOutput,
 }
 import dream_agent/history.{
   type Entry, type History, type Source, Derived, PrivateItem, Reply, Sourced,
@@ -11,7 +11,7 @@ import dream_agent/history.{
 }
 import dream_agent/internal/anthropic/binding.{Direct, get_provider_name}
 import dream_agent/internal/anthropic/request.{
-  serialize_body, serialize_followup, serialize_summary,
+  serialize_body, serialize_context, serialize_followup, serialize_summary,
 }
 import dream_agent/internal/anthropic/response.{
   type State, apply_event, create_state,
@@ -29,9 +29,59 @@ import gleam/dynamic/decode.{
   type Decoder, failure, field, int, list, string, success, then,
 }
 import gleam/erlang/process.{type Subject}
-import gleam/json.{type Json, object, parse, to_string}
+import gleam/json.{
+  type Json, bool, int as json_int, object, parse, preprocessed_array,
+  string as json_string, to_string,
+}
+import gleam/list.{append, map as map_list, reverse}
 import gleam/option.{type Option, None, Some}
 import gleam/result.{map, map_error, try}
+
+/// Choose when Anthropic may start clearing old tool interactions.
+pub type ClearingTrigger {
+  /// Require a positive input token threshold.
+  InputTokens(count: Int)
+  /// Require a positive tool use threshold.
+  ToolUses(count: Int)
+  /// Omit the trigger and follow the provider's current threshold.
+  ProviderDefault
+}
+
+/// Choose how many recent tool interactions are protected.
+pub type ToolRetention {
+  /// Keep this positive number of recent tool calls and their results.
+  KeepRecent(count: Int)
+  /// Explicitly delegate the protected suffix to the provider.
+  ProviderRetention
+}
+
+/// Decide when savings justify disrupting a cached prompt.
+pub type MinimumSavings {
+  /// Skip the minimum savings check.
+  NoMinimum
+  /// Require a positive number of input tokens to be freed.
+  ClearAtLeast(tokens: Int)
+}
+
+/// Decide whether removing a tool result also removes its arguments.
+pub type ToolInputs {
+  /// Retain arguments for cleared results.
+  KeepInputs
+  /// Clear the corresponding arguments.
+  ClearInputs
+}
+
+/// Direct Messages tool clearing. This policy never edits the local journal.
+pub opaque type ToolClearing {
+  /// Carry the selected counts, input policy and protected tool names.
+  ToolClearing(
+    trigger: ClearingTrigger,
+    retention: ToolRetention,
+    savings: MinimumSavings,
+    inputs: ToolInputs,
+    protected: List(String),
+  )
+}
 
 /// One provider observation. A context edit changes no local history or usage.
 pub type ContextEdit {
@@ -82,6 +132,9 @@ pub opaque type ResponseStream {
   /// Retain both the framing state and the Messages decoder.
   ResponseStream(stream: EventStream(State, ModelResponse))
 }
+
+type EditFields =
+  List(#(String, Json))
 
 /// Select a Messages model by its provider ID. Choose a model that supports
 /// the requested effort and input types.
@@ -357,18 +410,142 @@ pub fn serialize_continuation(
   history: History,
   prepare: fn(List(Message)) -> ModelRequest,
 ) -> Result(Continuation, ProviderFailure) {
-  use #(block, messages) <- try(load_summary(
-    get_entries(history),
-    get_messages(history),
-  ))
-  let request = prepare(messages)
-  case request.messages == messages {
-    False -> Error(StateMismatch)
-    True -> {
-      use body <- try(serialize_followup(request, block))
-      Ok(Continuation(#("anthropic-beta", "compact-2026-09-04"), body))
-    }
-  }
+  use #(request, block) <- try(load_followup(history, prepare))
+  use body <- try(serialize_followup(request, block))
+  Ok(Continuation(#("anthropic-beta", "compact-2026-09-04"), body))
+}
+
+/// Select tool clearing for one request. No clearing policy is installed globally.
+///
+/// ### Protect a tool during clearing <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/edited_messages.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/anthropic.{
+///   type ClearingTrigger, type Continuation, type MinimumSavings, type ToolInputs,
+///   type ToolRetention, add_protected_tool, create_tool_clearing,
+///   serialize_edited_request,
+/// }
+/// import dream_agent/failure.{type ProviderFailure}
+/// import dream_agent/provider.{type ModelRequest}
+///
+/// pub fn edited_messages(
+///   input: ModelRequest,
+///   trigger: ClearingTrigger,
+///   keep: ToolRetention,
+///   savings: MinimumSavings,
+///   inputs: ToolInputs,
+///   protected: String,
+/// ) -> Result(Continuation, ProviderFailure) {
+///   let policy =
+///     create_tool_clearing(trigger, keep, savings, inputs)
+///     |> add_protected_tool(protected)
+///   serialize_edited_request(input, policy)
+/// }
+/// ```
+pub fn create_tool_clearing(
+  trigger: ClearingTrigger,
+  retention: ToolRetention,
+  savings: MinimumSavings,
+  inputs: ToolInputs,
+) -> ToolClearing {
+  ToolClearing(trigger, retention, savings, inputs, [])
+}
+
+/// Protect a provider-facing tool name. This grants no permission to call it.
+///
+/// ### Protect a tool during clearing <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/edited_messages.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/anthropic.{
+///   type ClearingTrigger, type Continuation, type MinimumSavings, type ToolInputs,
+///   type ToolRetention, add_protected_tool, create_tool_clearing,
+///   serialize_edited_request,
+/// }
+/// import dream_agent/failure.{type ProviderFailure}
+/// import dream_agent/provider.{type ModelRequest}
+///
+/// pub fn edited_messages(
+///   input: ModelRequest,
+///   trigger: ClearingTrigger,
+///   keep: ToolRetention,
+///   savings: MinimumSavings,
+///   inputs: ToolInputs,
+///   protected: String,
+/// ) -> Result(Continuation, ProviderFailure) {
+///   let policy =
+///     create_tool_clearing(trigger, keep, savings, inputs)
+///     |> add_protected_tool(protected)
+///   serialize_edited_request(input, policy)
+/// }
+/// ```
+pub fn add_protected_tool(policy: ToolClearing, name: String) -> ToolClearing {
+  ToolClearing(..policy, protected: [name, ..policy.protected])
+}
+
+/// Build a private streamed request for a model with context editing enabled.
+/// The harness sends the returned beta header together with the body.
+///
+/// ### Protect a tool during clearing <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/edited_messages.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/anthropic.{
+///   type ClearingTrigger, type Continuation, type MinimumSavings, type ToolInputs,
+///   type ToolRetention, add_protected_tool, create_tool_clearing,
+///   serialize_edited_request,
+/// }
+/// import dream_agent/failure.{type ProviderFailure}
+/// import dream_agent/provider.{type ModelRequest}
+///
+/// pub fn edited_messages(
+///   input: ModelRequest,
+///   trigger: ClearingTrigger,
+///   keep: ToolRetention,
+///   savings: MinimumSavings,
+///   inputs: ToolInputs,
+///   protected: String,
+/// ) -> Result(Continuation, ProviderFailure) {
+///   let policy =
+///     create_tool_clearing(trigger, keep, savings, inputs)
+///     |> add_protected_tool(protected)
+///   serialize_edited_request(input, policy)
+/// }
+/// ```
+pub fn serialize_edited_request(
+  request: ModelRequest,
+  policy: ToolClearing,
+) -> Result(Continuation, ProviderFailure) {
+  build_edited_request(request, [], policy)
+}
+
+/// Require a currently authorized signed summary before editing later results.
+/// Summary creation and result clearing must be separate provider requests.
+///
+/// ### Clear results after a signed summary <a href="https://github.com/TrustBound/dream_agent/blob/1.0.0/test/snippets/edited_continuation.gleam"><img align="right" alt="Tested snippet" src="https://img.shields.io/badge/%F0%9F%A7%AA_tested-snippet-lightgreen.svg?style=flat-square"></a>
+///
+/// ```gleam
+/// import dream_agent/anthropic.{
+///   type Continuation, type ToolClearing, serialize_edited_continuation,
+/// }
+/// import dream_agent/failure.{type ProviderFailure}
+/// import dream_agent/history.{type History}
+/// import dream_agent/message.{type Message}
+/// import dream_agent/provider.{type ModelRequest}
+///
+/// pub fn edited_continuation(
+///   view: History,
+///   prepare: fn(List(Message)) -> ModelRequest,
+///   policy: ToolClearing,
+/// ) -> Result(Continuation, ProviderFailure) {
+///   serialize_edited_continuation(view, prepare, policy)
+/// }
+/// ```
+pub fn serialize_edited_continuation(
+  history: History,
+  prepare: fn(List(Message)) -> ModelRequest,
+  policy: ToolClearing,
+) -> Result(Continuation, ProviderFailure) {
+  use #(request, block) <- try(load_followup(history, prepare))
+  build_edited_request(request, [block], policy)
 }
 
 /// Prepare a separate summary using the current authorized view. Preserve
@@ -408,6 +585,31 @@ pub fn serialize_compaction(
     False -> Error(StateMismatch)
     True -> build_summary_request(request, previous, delivery, schema)
   }
+}
+
+fn load_followup(
+  history: History,
+  prepare: fn(List(Message)) -> ModelRequest,
+) -> Result(#(ModelRequest, Json), ProviderFailure) {
+  use #(block, messages) <- try(load_summary(
+    get_entries(history),
+    get_messages(history),
+  ))
+  let request = prepare(messages)
+  case request.messages == messages {
+    False -> Error(StateMismatch)
+    True -> Ok(#(request, block))
+  }
+}
+
+fn build_edited_request(
+  request: ModelRequest,
+  previous: List(Json),
+  policy: ToolClearing,
+) -> Result(Continuation, ProviderFailure) {
+  use edit <- try(build_clearing(policy))
+  use body <- try(serialize_context(request, previous, edit))
+  Ok(Continuation(build_context_header(previous), body))
 }
 
 fn load_summary_input(
@@ -542,4 +744,85 @@ fn build_turns(tokens: Int) -> Decoder(ContextEdit) {
 fn build_calls(tokens: Int) -> Decoder(ContextEdit) {
   use calls <- field("cleared_tool_uses", int)
   success(ClearedTools(calls, tokens))
+}
+
+fn build_trigger(
+  trigger: ClearingTrigger,
+) -> Result(EditFields, ProviderFailure) {
+  case trigger {
+    ProviderDefault -> Ok([])
+    InputTokens(count) -> build_count("trigger", "input_tokens", count)
+    ToolUses(count) -> build_count("trigger", "tool_uses", count)
+  }
+}
+
+fn build_retention(
+  retention: ToolRetention,
+) -> Result(EditFields, ProviderFailure) {
+  case retention {
+    ProviderRetention -> Ok([])
+    KeepRecent(count) -> build_count("keep", "tool_uses", count)
+  }
+}
+
+fn build_count(
+  field_name: String,
+  unit: String,
+  count: Int,
+) -> Result(EditFields, ProviderFailure) {
+  case count > 0 {
+    True -> Ok([#(field_name, build_quantity(unit, count))])
+    False -> Error(InvalidRequest(UnsupportedContext))
+  }
+}
+
+fn build_quantity(unit: String, count: Int) -> Json {
+  object([#("type", json_string(unit)), #("value", json_int(count))])
+}
+
+fn build_savings(
+  savings: MinimumSavings,
+) -> Result(EditFields, ProviderFailure) {
+  case savings {
+    NoMinimum -> Ok([])
+    ClearAtLeast(tokens) ->
+      build_count("clear_at_least", "input_tokens", tokens)
+  }
+}
+
+fn build_protected(names: List(String)) -> EditFields {
+  case names {
+    [] -> []
+    _ -> [
+      #(
+        "exclude_tools",
+        preprocessed_array(map_list(reverse(names), json_string)),
+      ),
+    ]
+  }
+}
+
+fn build_clearing(policy: ToolClearing) -> Result(Json, ProviderFailure) {
+  use trigger <- try(build_trigger(policy.trigger))
+  use retention <- try(build_retention(policy.retention))
+  use savings <- try(build_savings(policy.savings))
+  let fields =
+    trigger
+    |> append(retention)
+    |> append(savings)
+    |> append(build_protected(policy.protected))
+  Ok(
+    object([
+      #("type", json_string("clear_tool_uses_20250919")),
+      #("clear_tool_inputs", bool(policy.inputs == ClearInputs)),
+      ..fields
+    ]),
+  )
+}
+
+fn build_context_header(previous: List(Json)) -> #(String, String) {
+  case previous {
+    [] -> #("anthropic-beta", "context-management-2025-06-27")
+    _ -> #("anthropic-beta", "compact-2026-09-04,context-management-2025-06-27")
+  }
 }
